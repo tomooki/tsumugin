@@ -26,8 +26,10 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-#: drand の公開ビーコン (League of Entropy の default chain)。chain hash は取得した info から記録する
+#: drand の公開ビーコン (League of Entropy)。**chain を hash で固定する** — api.drand.sh の既定の chain は変わりうるので、
+#   既定に任せると同じ規則から別の round・値が出る。この hash は 2026-10-18 の抽出で使った default chain (period 30 s)
 DRAND_BASE = "https://api.drand.sh"
+DRAND_CHAIN = "8990e7a9aaed2ffed73dbd7092123d6f289930540d7651336225dc172e51b2ce"
 WAIT = timedelta(hours=24)
 
 
@@ -89,7 +91,11 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--private-exclude", default="")
     ap.add_argument("--drand-json", default="", help="取得済みの round の JSON (無ければ取得する)")
+    ap.add_argument("--force", action="store_true", help="既存の抽出 manifest を上書きする (ledger には常に追記)")
     args = ap.parse_args()
+    if Path(args.out).exists() and not args.force:
+        # 抽出は 1 回だけ (P0 §3.2.1-4: 何度走らせたかを隠さない) — public の記録を黙って書き換えない
+        raise SystemExit(f"{args.out} は既にある (抽出済み)。やり直すなら --force (ledger に残る)")
 
     freeze = json.loads(Path(args.freeze).read_text(encoding="utf-8"))
     push = datetime.fromisoformat(args.push_time.replace("Z", "+00:00"))
@@ -97,10 +103,12 @@ def main() -> int:
     if datetime.now(timezone.utc) < earliest:
         raise SystemExit(f"まだ早い: {earliest.isoformat()} より後に走らせる")
 
-    info = _fetch_json(f"{DRAND_BASE}/info")
+    info = _fetch_json(f"{DRAND_BASE}/{DRAND_CHAIN}/info")
+    if info.get("hash") != DRAND_CHAIN:
+        raise SystemExit(f"drand の chain が違う: {info.get('hash')} != {DRAND_CHAIN}")
     rnd = first_round_at_or_after(earliest.timestamp(), genesis=float(info["genesis_time"]), period=float(info["period"]))
     beacon = (json.loads(Path(args.drand_json).read_text(encoding="utf-8")) if args.drand_json
-              else _fetch_json(f"{DRAND_BASE}/public/{rnd}"))
+              else _fetch_json(f"{DRAND_BASE}/{DRAND_CHAIN}/public/{rnd}"))
     if int(beacon["round"]) != rnd:
         raise SystemExit(f"round が違う: {beacon['round']} != {rnd}")
     r = str(beacon["randomness"])
@@ -152,8 +160,8 @@ def main() -> int:
         "push_time": push.isoformat(), "earliest": earliest.isoformat(),
         "drand": {"base": DRAND_BASE, "chain_hash": info.get("hash"), "round": rnd, "randomness": r,
                   "signature": beacon.get("signature")},
-        "ref": {**public(ref_adopted, ref_replaced), "k": k_ref},
-        "noref": {**public(noref_adopted, noref_replaced), "k": k_noref},
+        "ref": {**public(ref_adopted, ref_replaced), "k": k_ref, "shortfall": k_ref - len(ref_adopted)},
+        "noref": {**public(noref_adopted, noref_replaced), "k": k_noref, "shortfall": k_noref - len(noref_adopted)},
         "script_sha256": hashlib.sha256(Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
     }
     Path(args.out).write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
@@ -166,6 +174,10 @@ def main() -> int:
         }, ensure_ascii=False) + "\n")
     print(f"round={rnd} ref={len(ref_adopted)}/{k_ref} (replaced {len(ref_replaced)}) "
           f"noref={len(noref_adopted)}/{k_noref} (replaced {len(noref_replaced)})")
+    if len(ref_adopted) < k_ref or len(noref_adopted) < k_noref:
+        # 足りないまま黙って進めない: P0 §3.2.1-11 は K_noref を下げるか、不足を P2 の前に H-priv で補う
+        print("SHORTFALL: 候補が尽きた — P0 §3.2.1-11 に従って K の調整か H-priv での補充が要る")
+        return 2
     return 0
 
 

@@ -49,3 +49,28 @@ def test_select_stops_at_k_even_when_more_candidates_remain():
     m = _mod()
     adopted, replaced = m.select(["a", "b", "c", "d"], 2, lambda i: None)
     assert adopted == ["a", "b"] and replaced == []
+
+
+def test_the_pinned_chain_is_the_one_the_recorded_extraction_used():
+    import json
+
+    m = _mod()
+    manifest = _SCRIPT.parent / "extraction_manifest.json"
+    if manifest.exists():
+        assert json.loads(manifest.read_text(encoding="utf-8"))["drand"]["chain_hash"] == m.DRAND_CHAIN
+
+
+def test_an_existing_extraction_is_not_overwritten_without_force(tmp_path, monkeypatch):
+    import sys
+
+    import pytest
+
+    m = _mod()
+    out = tmp_path / "extraction_manifest.json"
+    out.write_text("{}", encoding="utf-8")
+    args = ["extract.py", "--freeze", "x", "--push-time", "2026-10-17T14:41:50Z", "--snapshot", "x",
+            "--private-candidates", "x", "--salt-file", "x", "--ledger", "x", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit, match="抽出済み"):
+        m.main()
+    assert out.read_text(encoding="utf-8") == "{}"
