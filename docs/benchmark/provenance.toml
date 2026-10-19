@@ -67,6 +67,14 @@ note = """
 パターン・CIF は results/ (gitignore)。manifest から再生成でき、sha256 で同一性を確かめる。
 """
 
+[entries."fit-then-judge-p2"]
+provenance = "public"
+source = "fit-then-judge P2 (P0 v1.7, 探索的) の準備・実行・集計のスクリプト。入力は H-pub (RRUFF + COD) と準 hold-out (GSAS-II チュートリアル)"
+note = """
+追跡するのはスクリプトと、事例を salt 付き ID でだけ示した集計の結果。事例ごとのパターン・構造・fit の値は私的な場所
+(リポジトリの外) — RRUFF のデータは再配布しない (U14)。結果は全て in-sample (探索的) と表示する。
+"""
+
 [entries."fit-then-judge-hpub"]
 provenance = "public"
 source = "fit-then-judge P0 §3.2.1 の H-pub 候補一覧の生成スクリプト (RRUFF + COD のスナップショット 2026-10-13 を読む)"

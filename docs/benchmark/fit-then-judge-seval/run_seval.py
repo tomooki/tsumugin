@@ -33,6 +33,16 @@ def probe_phase(probe: str) -> str | None:
     return "MINOR" if probe in MINOR_PROBES else ("MAIN" if probe == "uiso_grouping" else None)
 
 
+def applicability(probe: str, instrument: str) -> str | None:
+    """そのプローブが当てられない理由 (当てられるなら None)。当てられないものは分母に入れない (v1.7)。
+
+    テンプレートは Debye–Scherrer でゼロ点を既に精密化するので、ゼロ点の固定という既定が無い。
+    """
+    if probe == "zero_fixed" and instrument != "lab_bb":
+        return "debye-scherrer refines zero"
+    return None
+
+
 def probes_for(manifest: Mapping) -> tuple[str, ...]:
     return PROBE_IDS if manifest["probe"] == "clean" else (manifest["probe"],)
 
@@ -40,9 +50,14 @@ def probes_for(manifest: Mapping) -> tuple[str, ...]:
 def summarize(records: Sequence[Mapping]) -> dict:
     """R3 (i)(ii) の集計 (純関数)。``records`` は事例ごとの {probe, magnitude, outcomes: {probe: outcome}}。"""
     table: dict[str, dict] = {}
+    def applicable(o: str) -> bool:
+        return not o.startswith("not_applicable")
+
     for p in PROBE_IDS:
-        inj = [r["outcomes"].get(p, "unevaluated(missing)") for r in records if r["probe"] == p]
-        clean = [r["outcomes"].get(p, "unevaluated(missing)") for r in records if r["probe"] == "clean"]
+        inj = [o for o in (r["outcomes"].get(p, "unevaluated(missing)") for r in records if r["probe"] == p)
+               if applicable(o)]
+        clean = [o for o in (r["outcomes"].get(p, "unevaluated(missing)") for r in records if r["probe"] == "clean")
+                 if applicable(o)]
         unev_inj = sum(o.startswith("unevaluated") for o in inj)
         unev_clean = sum(o.startswith("unevaluated") for o in clean)
         ev_inj = [o for o in inj if not o.startswith("unevaluated")]
@@ -51,7 +66,8 @@ def summarize(records: Sequence[Mapping]) -> dict:
         false_alarm = sum(o == "refuted" for o in ev_clean) / len(ev_clean) if ev_clean else None
         by_mag = {}
         for m in (1.0, 3.0):
-            sub = [r["outcomes"].get(p, "unevaluated(missing)") for r in records if r["probe"] == p and r["magnitude"] == m]
+            sub = [o for o in (r["outcomes"].get(p, "unevaluated(missing)") for r in records
+                               if r["probe"] == p and r["magnitude"] == m) if applicable(o)]
             ev = [o for o in sub if not o.startswith("unevaluated")]
             by_mag[str(m)] = {"n": len(sub), "evaluated": len(ev),
                               "detected": sum(o == "refuted" for o in ev)}
@@ -108,7 +124,25 @@ def run_case(case_id: str) -> dict:
             record["outcomes"][p] = "unevaluated(template failed)"
         record["seconds"] = round(time.time() - t0, 1)
         return record
+    # v1.7: 土台の fit の収束を先に確かめる (全アーム共通の事後検査)。未収束の土台にプローブを当てない
+    try:
+        from tsumugin.autorietveld.engine import posthoc_shift_esd
+        from tsumugin.prereg_eval.adapter import posthoc_converged
+
+        shift = posthoc_shift_esd(gpx, cycles=1)
+        record["base_posthoc_shift_esd"] = shift
+        base_ok = posthoc_converged(shift) is True
+    except Exception as exc:  # noqa: BLE001 — 事後検査が回らない = 未収束扱い
+        record["base_posthoc_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        base_ok = False
     for p in probes_for(manifest):
+        why = applicability(p, manifest["instrument"])
+        if why:
+            record["outcomes"][p] = f"not_applicable({why})"
+            continue
+        if not base_ok:
+            record["outcomes"][p] = "unevaluated(base fit not converged)"
+            continue
         out = run_probe(gpx, p, phase=probe_phase(p))
         record["outcomes"][p] = out.outcome
         record["details"][p] = {"k": out.k, "statistic": out.statistic, "power": out.power, "lam": out.lam}

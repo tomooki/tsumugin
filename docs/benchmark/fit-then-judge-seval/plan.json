@@ -760,7 +760,7 @@
    "main": "4310302",
    "minor": "9015549",
    "minor_wt": 0.06915303303360613,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 100000.0,
    "mismatches": [],
    "mixed": false,
@@ -872,7 +872,7 @@
    "main": "4110909",
    "minor": "1546000",
    "minor_wt": 0.0829456585747816,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 100000.0,
    "mismatches": [],
    "mixed": false,
@@ -1061,7 +1061,7 @@
    "main": "2014783",
    "minor": "2310012",
    "minor_wt": 0.039308431551079874,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 100000.0,
    "mismatches": [
     "amorphous_hump"
@@ -1076,7 +1076,7 @@
    "main": "9008084",
    "minor": "4001283",
    "minor_wt": 0.08500634894414841,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 10000.0,
    "mismatches": [
     "asymmetry"
@@ -1280,7 +1280,7 @@
    "main": "9008349",
    "minor": "5910288",
    "minor_wt": 0.05586364250561836,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 10000.0,
    "mismatches": [
     "amorphous_hump"
@@ -1422,10 +1422,10 @@
    "main": "4336390",
    "minor": "7228636",
    "minor_wt": 0.07791566694324793,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 10000.0,
    "mismatches": [
-    "impurity_peak"
+    "amorphous_hump"
    ],
    "mixed": false,
    "seed": 608416019
@@ -1437,7 +1437,7 @@
    "main": "1575478",
    "minor": "1550463",
    "minor_wt": 0.046081261690194414,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 100000.0,
    "mismatches": [],
    "mixed": false,
@@ -1706,7 +1706,7 @@
    "main": "2002128",
    "minor": "9015549",
    "minor_wt": 0.06891218895666035,
-   "instrument": "sync_ds",
+   "instrument": "lab_bb",
    "max_counts": 10000.0,
    "mismatches": [
     "amorphous_hump"

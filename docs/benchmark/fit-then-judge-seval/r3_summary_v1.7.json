@@ -1,0 +1,140 @@
+{
+ "n_cases": 120,
+ "probes": {
+  "zero_fixed": {
+   "role": "main",
+   "floor": 0.8,
+   "injected": 20,
+   "injected_unevaluated": 0,
+   "detection_rate": 0.5,
+   "by_magnitude": {
+    "1.0": {
+     "n": 10,
+     "evaluated": 10,
+     "detected": 3
+    },
+    "3.0": {
+     "n": 10,
+     "evaluated": 10,
+     "detected": 7
+    }
+   },
+   "clean": 8,
+   "clean_unevaluated": 1,
+   "false_alarm_rate": 0.14285714285714285,
+   "unevaluated_rate": 0.03571428571428571,
+   "indeterminate": false,
+   "fired": [
+    "(i) detection below floor",
+    "(ii) false alarm above 0.10"
+   ]
+  },
+  "minor_cell_frozen": {
+   "role": "minor",
+   "floor": 0.5,
+   "injected": 20,
+   "injected_unevaluated": 1,
+   "detection_rate": 0.8421052631578947,
+   "by_magnitude": {
+    "1.0": {
+     "n": 10,
+     "evaluated": 10,
+     "detected": 10
+    },
+    "3.0": {
+     "n": 10,
+     "evaluated": 9,
+     "detected": 6
+    }
+   },
+   "clean": 20,
+   "clean_unevaluated": 0,
+   "false_alarm_rate": 0.15,
+   "unevaluated_rate": 0.025,
+   "indeterminate": false,
+   "fired": [
+    "(ii) false alarm above 0.10"
+   ]
+  },
+  "minor_coords_frozen": {
+   "role": "minor",
+   "floor": 0.5,
+   "injected": 20,
+   "injected_unevaluated": 3,
+   "detection_rate": 0.6470588235294118,
+   "by_magnitude": {
+    "1.0": {
+     "n": 10,
+     "evaluated": 7,
+     "detected": 3
+    },
+    "3.0": {
+     "n": 10,
+     "evaluated": 10,
+     "detected": 8
+    }
+   },
+   "clean": 20,
+   "clean_unevaluated": 0,
+   "false_alarm_rate": 0.1,
+   "unevaluated_rate": 0.075,
+   "indeterminate": false,
+   "fired": []
+  },
+  "minor_uiso_frozen": {
+   "role": "minor",
+   "floor": 0.5,
+   "injected": 20,
+   "injected_unevaluated": 3,
+   "detection_rate": 0.47058823529411764,
+   "by_magnitude": {
+    "1.0": {
+     "n": 10,
+     "evaluated": 8,
+     "detected": 2
+    },
+    "3.0": {
+     "n": 10,
+     "evaluated": 9,
+     "detected": 6
+    }
+   },
+   "clean": 20,
+   "clean_unevaluated": 0,
+   "false_alarm_rate": 0.1,
+   "unevaluated_rate": 0.075,
+   "indeterminate": false,
+   "fired": [
+    "(i) detection below floor"
+   ]
+  },
+  "uiso_grouping": {
+   "role": "main",
+   "floor": 0.8,
+   "injected": 20,
+   "injected_unevaluated": 2,
+   "detection_rate": 0.3888888888888889,
+   "by_magnitude": {
+    "1.0": {
+     "n": 10,
+     "evaluated": 10,
+     "detected": 4
+    },
+    "3.0": {
+     "n": 10,
+     "evaluated": 8,
+     "detected": 3
+    }
+   },
+   "clean": 20,
+   "clean_unevaluated": 0,
+   "false_alarm_rate": 0.05,
+   "unevaluated_rate": 0.05,
+   "indeterminate": false,
+   "fired": [
+    "(i) detection below floor"
+   ]
+  }
+ },
+ "r3_i_ii": "fired"
+}

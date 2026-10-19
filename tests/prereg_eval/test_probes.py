@@ -62,3 +62,18 @@ def test_outcomes(statistic, lam, expected):
 def test_failed_probe_is_unevaluated_with_its_reason():
     assert classify(statistic=None, lam=None, k=1, alpha=0.05, failure="diverged") == "unevaluated(diverged)"
     assert classify(statistic=math.nan, lam=5.0, k=1, alpha=0.05) == "unevaluated(non-finite statistic)"
+
+
+def test_a_larger_model_that_fits_worse_beyond_the_convergence_tolerance_is_unevaluated():
+    """入れ子の模型で大きい模型の χ² が収束の判定幅を超えて大きい = 反証の fit が最小に届いていない → unevaluated (P0 §5.3)。
+
+    凍結版 (v1.6) はこれを「反証なし」に数えていた (S-eval でプローブの fit 200 回中 30 回)。
+    """
+    from tsumugin.prereg_eval.probes import classify
+
+    out = classify(statistic=-49.1, lam=10.0, k=3, alpha=0.01, nonconvergence_tol=5.0)
+    assert out.startswith("unevaluated(") and "converge" in out
+    # 判定幅の内側の負は数値の揺れ — 従来どおり判定する
+    assert classify(statistic=-0.5, lam=30.0, k=1, alpha=0.01, nonconvergence_tol=5.0) == "not_refuted"
+    # 判定幅を渡さなければ従来の判定 (後方互換)
+    assert classify(statistic=-49.1, lam=30.0, k=1, alpha=0.01) == "not_refuted"

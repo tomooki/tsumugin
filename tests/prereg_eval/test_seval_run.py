@@ -67,3 +67,18 @@ def test_unevaluated_excluded_from_rates_and_over_half_makes_it_indeterminate(r)
 def test_clean_cases_get_all_five_probes_and_injected_one(r):
     assert r.probes_for({"probe": "clean"}) == r.PROBE_IDS
     assert r.probes_for({"probe": "zero_fixed"}) == ("zero_fixed",)
+
+
+def test_not_applicable_is_left_out_of_every_denominator(r):
+    recs = _records(r, detect={})
+    for rec in recs:
+        if rec["probe"] == "clean":
+            rec["outcomes"]["zero_fixed"] = "not_applicable(debye-scherrer refines zero)"
+    t = r.summarize(recs)["probes"]["zero_fixed"]
+    assert t["clean"] == 0 and t["unevaluated_rate"] == 0.0 and t["false_alarm_rate"] is None
+
+
+def test_zero_probe_is_not_applicable_to_debye_scherrer(r):
+    assert r.applicability("zero_fixed", "sync_ds") is not None
+    assert r.applicability("zero_fixed", "lab_bb") is None
+    assert r.applicability("minor_cell_frozen", "sync_ds") is None

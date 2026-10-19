@@ -162,3 +162,22 @@ def test_uiso_must_be_physical_for_the_truth(g):
     assert g.uiso_out_of_range([0.0, 0.01])
     assert g.uiso_out_of_range([0.2])
     assert not g.uiso_out_of_range([0.005, 0.03])
+
+
+def test_zero_point_cases_are_lab_bragg_brentano_only(g):
+    """v1.7: テンプレートがゼロ点を固定するのは BB だけ — DS の事例にゼロ点のプローブは当てられない。"""
+    cases, _ = g.plan_cases(_pool(150, polar_from=0, tied_from=0), np.random.default_rng(0))
+    assert all(c["instrument"] == "lab_bb" for c in cases if c["probe"] == "zero_fixed")
+
+
+def test_uiso_injection_is_never_clamped(g):
+    """v1.7: 下限 0.001 に当たる向きなら符号を反転して、名目どおりの大きさを入れる。"""
+    s = _s([Atom("O1", "O", 0.1, 0.2, 0.3, 1, 0.002), Atom("Na1", "Na", 0.3, 0.3, 0.3, 1, 0.003)])
+    for seed in range(20):
+        out = g.shift_uiso_by_element(s, 0.006, np.random.default_rng(seed))
+        assert all(abs(abs(a.uiso - b.uiso) - 0.006) < 1e-12 for a, b in zip(out.atoms, s.atoms))
+
+
+def test_signed_shift_flips_when_it_would_hit_the_floor(g):
+    assert g.unclamped_shift(0.002, -0.006) == 0.006
+    assert g.unclamped_shift(0.02, -0.006) == -0.006

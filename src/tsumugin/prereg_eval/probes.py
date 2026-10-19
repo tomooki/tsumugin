@@ -111,15 +111,23 @@ def power(lam: float, *, k: int, alpha: float) -> float:
 
 
 def classify(
-    *, statistic: float | None, lam: float | None, k: int, alpha: float, failure: str = ""
+    *, statistic: float | None, lam: float | None, k: int, alpha: float, failure: str = "",
+    nonconvergence_tol: float | None = None,
 ) -> str:
-    """P0 §5.1 の ``outcome``。"""
+    """P0 §5.1 の ``outcome``。
+
+    :param nonconvergence_tol: 統計量 (Δχ²/GOF²) がこれより**負**なら、入れ子の大きい模型が小さい模型より悪い = 反証の fit が
+        最小に届いていない → ``unevaluated`` (P0 §5.3。v1.7 — v1.6 は「反証なし」に数えていた)。GSAS の収束判定幅
+        (``min dM/M`` × χ²) より小さい負は数値の揺れとして従来どおり判定する。None なら検査しない
+    """
     from scipy.stats import chi2
 
     if failure:
         return f"unevaluated({failure})"
     if statistic is None or lam is None or not math.isfinite(statistic) or not math.isfinite(lam):
         return "unevaluated(non-finite statistic)"
+    if nonconvergence_tol is not None and statistic < -abs(nonconvergence_tol):
+        return f"unevaluated(probe fit did not converge: larger model worse by {-statistic:.3g} > tol {abs(nonconvergence_tol):.3g})"
     if statistic > chi2.ppf(1.0 - alpha, k):
         return "refuted"
     return "not_refuted" if power(lam, k=k, alpha=alpha) >= MIN_POWER else "not_refuted_low_power"
