@@ -65,7 +65,9 @@ source = "fit-then-judge P0 §3.2.1 の H-pub 候補一覧の生成スクリプ�
 note = """
 追跡するのはスクリプト (candidates.py / manifest.py) と、凍結時に commit する候補 manifest (candidates_manifest.json:
 salt 付き ID ハッシュ・件数・除外理由の種類ごとの件数) と全事例に共通の汎用装置パラメータ (hpub_generic_lab.instprm:
-S-dev の生成器で宣言した合成の値そのまま = synthetic)。入力のスナップショット・候補の平文の ID・salt・実行の ledger は
+S-dev の生成器で宣言した合成の値そのまま = synthetic)。
+凍結後の抽出 (extract.py) の結果 extraction_manifest.json も追跡する: salt 付き ID・置換の理由・採用ファイルの sha256・drand round のみ
+(平文の ID とファイル名は私的 ledger。ファイルの中身は P2 まで開かない)。入力のスナップショット・候補の平文の ID・salt・実行の ledger は
 リポジトリの外 (P0 §3.2.1-4)。RRUFF のデータは再配布しない (U14)。
 """
 
