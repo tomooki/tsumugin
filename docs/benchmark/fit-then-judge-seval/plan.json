@@ -1,0 +1,2768 @@
+{
+ "seed": 242078291,
+ "drand_round": 6563450,
+ "population": 28584,
+ "population_exclusions": {
+  "contains H/D/C": 471596,
+  "pressure": 1273,
+  "gate check": 124,
+  "element count": 8336,
+  "volume": 13839,
+  "S-dev/development/H-pub compound": 217,
+  "quasi-holdout T4 / gate check": 4,
+  "no space group number": 677,
+  "temperature": 3709,
+  "unparseable formula 'Am P'": 1,
+  "unparseable formula 'Am Sb'": 1,
+  "unparseable formula 'As Cm'": 1,
+  "quasi-holdout T1": 11,
+  "quasi-holdout T3 / gate check": 5,
+  "unparseable formula '?'": 75,
+  "unparseable formula 'Cm Ir2'": 1,
+  "unparseable formula 'Cm Pd3'": 1,
+  "unparseable formula 'Cm Pt2'": 1,
+  "unparseable formula 'Cm Pt5'": 1,
+  "unparseable formula 'Cf Pt5'": 2,
+  "unparseable formula 'Bi Cm'": 1,
+  "unparseable formula 'Cm O'": 1,
+  "unparseable formula 'Bk O'": 1,
+  "unparseable formula 'Am Br O'": 1,
+  "unparseable formula 'Cm Si'": 1,
+  "unparseable formula 'Cm Si1.5'": 1,
+  "unparseable formula 'Cm Si2'": 1,
+  "unparseable formula 'Am2.666 Mo3.999 O15.996'": 1,
+  "quasi-holdout CaTeO3": 1,
+  "unparseable formula 'Am Cl3'": 1,
+  "unparseable formula 'Cf Cl3'": 2,
+  "unparseable formula 'Am I2'": 1,
+  "unparseable formula 'Am I O'": 1,
+  "unparseable formula 'Cl3 Cm'": 1,
+  "unparseable formula 'Cf2 O2 S'": 1,
+  "unparseable formula 'Cf F O'": 1,
+  "unparseable formula 'Am F2 K O2'": 1,
+  "unparseable formula 'Am Cl O'": 1,
+  "unparseable formula 'Cf I3 O9'": 1,
+  "unparseable formula 'M4 Na2.97 Sb'": 1,
+  "unparseable formula 'Cb K O3'": 1,
+  "unparseable formula 'Cm S2'": 1,
+  "unparseable formula 'Cm Se2'": 1,
+  "unparseable formula 'Am O2'": 1,
+  "unparseable formula 'Cm O2'": 1
+ },
+ "fetched": 471,
+ "accepted": 140,
+ "rejected": {
+  "no free coordinate": 72,
+  "crystal chemistry fail on the truth": 27,
+  "partial occupancy": 194,
+  "asymmetric unit size": 37,
+  "unreadable": 1
+ },
+ "type_counts": {
+  "polar_mains": 15,
+  "tied_mains": 21,
+  "mixed_mains": 10,
+  "uiso_ok_for_grouping_and_clean": 40
+ },
+ "n_cases": 120,
+ "cases": [
+  {
+   "case_id": "seval001",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "7221196",
+   "minor": "2310310",
+   "minor_wt": 0.023671448587904816,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1913510726
+  },
+  {
+   "case_id": "seval002",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "5910288",
+   "minor": "2310012",
+   "minor_wt": 0.04568775098291302,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 449076402
+  },
+  {
+   "case_id": "seval003",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "9015549",
+   "minor": "7209406",
+   "minor_wt": 0.08725217959173509,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 982739562
+  },
+  {
+   "case_id": "seval004",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "8103897",
+   "minor": "1001720",
+   "minor_wt": 0.08190567306645655,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": true,
+   "seed": 232658730
+  },
+  {
+   "case_id": "seval005",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "1004062",
+   "minor": "1531921",
+   "minor_wt": 0.051376907464252386,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 2085493723
+  },
+  {
+   "case_id": "seval006",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "1537997",
+   "minor": "4507418",
+   "minor_wt": 0.05359271920423386,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 846842071
+  },
+  {
+   "case_id": "seval007",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1573357",
+   "minor": "1001295",
+   "minor_wt": 0.09214875831668375,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": true,
+   "seed": 1712967225
+  },
+  {
+   "case_id": "seval008",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "1538975",
+   "minor": "1530611",
+   "minor_wt": 0.04874466782271841,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 2092834130
+  },
+  {
+   "case_id": "seval009",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "9008939",
+   "minor": "7701944",
+   "minor_wt": 0.06953563793939303,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1710828441
+  },
+  {
+   "case_id": "seval010",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "1521886",
+   "minor": "1509806",
+   "minor_wt": 0.09723113651666057,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": true,
+   "seed": 1577106390
+  },
+  {
+   "case_id": "seval011",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "9008960",
+   "minor": "1525352",
+   "minor_wt": 0.08253444601495678,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 365587302
+  },
+  {
+   "case_id": "seval012",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "9014399",
+   "minor": "4001804",
+   "minor_wt": 0.06053573066752874,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": true,
+   "seed": 428044403
+  },
+  {
+   "case_id": "seval013",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1534823",
+   "minor": "8104331",
+   "minor_wt": 0.015674515980021692,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 712763023
+  },
+  {
+   "case_id": "seval014",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "7215439",
+   "minor": "1510722",
+   "minor_wt": 0.08814633394941362,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1881444406
+  },
+  {
+   "case_id": "seval015",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "8104331",
+   "minor": "2106543",
+   "minor_wt": 0.016956403447054413,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1066542336
+  },
+  {
+   "case_id": "seval016",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "2230800",
+   "minor": "1521319",
+   "minor_wt": 0.05291647789304724,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1679125700
+  },
+  {
+   "case_id": "seval017",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "4001283",
+   "minor": "1535808",
+   "minor_wt": 0.04721996978838175,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 661526670
+  },
+  {
+   "case_id": "seval018",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "1510472",
+   "minor": "9011085",
+   "minor_wt": 0.03610279122923669,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 777541409
+  },
+  {
+   "case_id": "seval019",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "1531954",
+   "minor": "2106580",
+   "minor_wt": 0.08356935801622682,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1848512273
+  },
+  {
+   "case_id": "seval020",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "9017295",
+   "minor": "1537069",
+   "minor_wt": 0.027308796843146306,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": true,
+   "seed": 678110796
+  },
+  {
+   "case_id": "seval021",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "2106942",
+   "minor": "1527357",
+   "minor_wt": 0.06315421254854413,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": true,
+   "seed": 2102281753
+  },
+  {
+   "case_id": "seval022",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "2106543",
+   "minor": "1542230",
+   "minor_wt": 0.04946961145078155,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": true,
+   "seed": 1619370505
+  },
+  {
+   "case_id": "seval023",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "4507418",
+   "minor": "9011784",
+   "minor_wt": 0.0831003747484916,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1154560693
+  },
+  {
+   "case_id": "seval024",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "7222858",
+   "minor": "1521447",
+   "minor_wt": 0.05631600131001709,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1590217582
+  },
+  {
+   "case_id": "seval025",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "4341768",
+   "minor": "1537069",
+   "minor_wt": 0.09437341994656355,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": true,
+   "seed": 327593718
+  },
+  {
+   "case_id": "seval026",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "2002339",
+   "minor": "9008939",
+   "minor_wt": 0.03361672047050903,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": true,
+   "seed": 78275317
+  },
+  {
+   "case_id": "seval027",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "9011104",
+   "minor": "1535385",
+   "minor_wt": 0.04828441113482055,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 2031877002
+  },
+  {
+   "case_id": "seval028",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "2106764",
+   "minor": "1538430",
+   "minor_wt": 0.084867479680517,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 118437644
+  },
+  {
+   "case_id": "seval029",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "2105803",
+   "minor": "1534823",
+   "minor_wt": 0.05931011329228314,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": true,
+   "seed": 81894828
+  },
+  {
+   "case_id": "seval030",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1509785",
+   "minor": "1004132",
+   "minor_wt": 0.05542123182118046,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 2053200220
+  },
+  {
+   "case_id": "seval031",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "9008936",
+   "minor": "9016067",
+   "minor_wt": 0.09820606044640574,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 10057969
+  },
+  {
+   "case_id": "seval032",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "4123966",
+   "minor": "7031789",
+   "minor_wt": 0.07446044993460457,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1874370003
+  },
+  {
+   "case_id": "seval033",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "9007791",
+   "minor": "2105437",
+   "minor_wt": 0.08715378519019033,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 320292557
+  },
+  {
+   "case_id": "seval034",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1537527",
+   "minor": "7016236",
+   "minor_wt": 0.0750908381927426,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 2004837885
+  },
+  {
+   "case_id": "seval035",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "4517910",
+   "minor": "8103999",
+   "minor_wt": 0.046164968920141575,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 829962073
+  },
+  {
+   "case_id": "seval036",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1538438",
+   "minor": "8104331",
+   "minor_wt": 0.07459170041985291,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1064082020
+  },
+  {
+   "case_id": "seval037",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "1001720",
+   "minor": "7209406",
+   "minor_wt": 0.011177277103645777,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 794649503
+  },
+  {
+   "case_id": "seval038",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1510592",
+   "minor": "1528359",
+   "minor_wt": 0.010329254971358004,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 364645994
+  },
+  {
+   "case_id": "seval039",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1525500",
+   "minor": "8103421",
+   "minor_wt": 0.08458819431483246,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1865706471
+  },
+  {
+   "case_id": "seval040",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "2106580",
+   "minor": "2106764",
+   "minor_wt": 0.08323022556948051,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 2056194901
+  },
+  {
+   "case_id": "seval041",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "1542230",
+   "minor": "2101680",
+   "minor_wt": 0.04887963323087899,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 311181267
+  },
+  {
+   "case_id": "seval042",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "9009094",
+   "minor": "9009162",
+   "minor_wt": 0.038558243459599205,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1628541521
+  },
+  {
+   "case_id": "seval043",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1538580",
+   "minor": "9007439",
+   "minor_wt": 0.02820294799166676,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1623625387
+  },
+  {
+   "case_id": "seval044",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1527357",
+   "minor": "1524298",
+   "minor_wt": 0.0216434454163507,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 137039843
+  },
+  {
+   "case_id": "seval045",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "9011085",
+   "minor": "1524298",
+   "minor_wt": 0.0254051815775203,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1128030375
+  },
+  {
+   "case_id": "seval046",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "9007590",
+   "minor": "1531954",
+   "minor_wt": 0.06198763182977371,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 469860188
+  },
+  {
+   "case_id": "seval047",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1536671",
+   "minor": "4341768",
+   "minor_wt": 0.018867721594169076,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1322947156
+  },
+  {
+   "case_id": "seval048",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "2018565",
+   "minor": "7016236",
+   "minor_wt": 0.08157130635838822,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1101624965
+  },
+  {
+   "case_id": "seval049",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "1532884",
+   "minor": "5910288",
+   "minor_wt": 0.06915303303360613,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 844639342
+  },
+  {
+   "case_id": "seval050",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "2016027",
+   "minor": "1524009",
+   "minor_wt": 0.06219362020538092,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 711177857
+  },
+  {
+   "case_id": "seval051",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "4030913",
+   "minor": "1521635",
+   "minor_wt": 0.026751851436486805,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1051188296
+  },
+  {
+   "case_id": "seval052",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "1539202",
+   "minor": "1524298",
+   "minor_wt": 0.06163012230236969,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 816439413
+  },
+  {
+   "case_id": "seval053",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "1001295",
+   "minor": "1525500",
+   "minor_wt": 0.06219506159326728,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1018290000
+  },
+  {
+   "case_id": "seval054",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "4001804",
+   "minor": "1510123",
+   "minor_wt": 0.03258721996574883,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 560730298
+  },
+  {
+   "case_id": "seval055",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1000347",
+   "minor": "1509785",
+   "minor_wt": 0.07094531199276995,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1541392450
+  },
+  {
+   "case_id": "seval056",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "4327588",
+   "minor": "1004062",
+   "minor_wt": 0.08217937356823947,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1888243980
+  },
+  {
+   "case_id": "seval057",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "1539346",
+   "minor": "1538430",
+   "minor_wt": 0.0829456585747816,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1731035665
+  },
+  {
+   "case_id": "seval058",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1560630",
+   "minor": "1008544",
+   "minor_wt": 0.06315873877666306,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1984641527
+  },
+  {
+   "case_id": "seval059",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "9016067",
+   "minor": "1509785",
+   "minor_wt": 0.07395939579641365,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1611302128
+  },
+  {
+   "case_id": "seval060",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "9014952",
+   "minor": "2016027",
+   "minor_wt": 0.08005701248510382,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 42403615
+  },
+  {
+   "case_id": "seval061",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "2310310",
+   "minor": "2106942",
+   "minor_wt": 0.01929003368531394,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1088835187
+  },
+  {
+   "case_id": "seval062",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1510722",
+   "minor": "9009162",
+   "minor_wt": 0.07756367030982586,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1916351191
+  },
+  {
+   "case_id": "seval063",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "1509806",
+   "minor": "1534344",
+   "minor_wt": 0.01799366282741722,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 945133230
+  },
+  {
+   "case_id": "seval064",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1521319",
+   "minor": "1560630",
+   "minor_wt": 0.09834773970433128,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1339208465
+  },
+  {
+   "case_id": "seval065",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "9009120",
+   "minor": "1524298",
+   "minor_wt": 0.047836079783782424,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1051086436
+  },
+  {
+   "case_id": "seval066",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1541201",
+   "minor": "9015549",
+   "minor_wt": 0.09813066840481376,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1582378044
+  },
+  {
+   "case_id": "seval067",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "1529122",
+   "minor": "2101680",
+   "minor_wt": 0.0704044276696664,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1775336888
+  },
+  {
+   "case_id": "seval068",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "1510729",
+   "minor": "1536671",
+   "minor_wt": 0.03444196886357727,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1283979563
+  },
+  {
+   "case_id": "seval069",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1538430",
+   "minor": "1524298",
+   "minor_wt": 0.0772053623810073,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1427105878
+  },
+  {
+   "case_id": "seval070",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "9009162",
+   "minor": "1001295",
+   "minor_wt": 0.039308431551079874,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 821086317
+  },
+  {
+   "case_id": "seval071",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1008544",
+   "minor": "1521886",
+   "minor_wt": 0.08500634894414841,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1886883983
+  },
+  {
+   "case_id": "seval072",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "1528359",
+   "minor": "1524298",
+   "minor_wt": 0.03826637992179424,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 633056780
+  },
+  {
+   "case_id": "seval073",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "1509679",
+   "minor": "1510986",
+   "minor_wt": 0.07991206933498063,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1493830899
+  },
+  {
+   "case_id": "seval074",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1535542",
+   "minor": "7215439",
+   "minor_wt": 0.0845885731173571,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1237802982
+  },
+  {
+   "case_id": "seval075",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "2002532",
+   "minor": "1535542",
+   "minor_wt": 0.09088627123389752,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 785598160
+  },
+  {
+   "case_id": "seval076",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1524298",
+   "minor": "1533569",
+   "minor_wt": 0.028302311221263657,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 436566604
+  },
+  {
+   "case_id": "seval077",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1536268",
+   "minor": "9008939",
+   "minor_wt": 0.06290014235897509,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1844756901
+  },
+  {
+   "case_id": "seval078",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "8102994",
+   "minor": "1530236",
+   "minor_wt": 0.042509618533867255,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 524853336
+  },
+  {
+   "case_id": "seval079",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1521722",
+   "minor": "1524480",
+   "minor_wt": 0.07542932015041676,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1130256605
+  },
+  {
+   "case_id": "seval080",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "2310659",
+   "minor": "7031789",
+   "minor_wt": 0.0288016425314844,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1447685654
+  },
+  {
+   "case_id": "seval081",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "7031789",
+   "minor": "1573357",
+   "minor_wt": 0.08150730017982787,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1110382540
+  },
+  {
+   "case_id": "seval082",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "2105437",
+   "minor": "8103897",
+   "minor_wt": 0.055014604869339775,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1747495220
+  },
+  {
+   "case_id": "seval083",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "2106382",
+   "minor": "1538580",
+   "minor_wt": 0.0640471898073578,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 521601547
+  },
+  {
+   "case_id": "seval084",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1510986",
+   "minor": "1534057",
+   "minor_wt": 0.08155481192483253,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1200001624
+  },
+  {
+   "case_id": "seval085",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1534344",
+   "minor": "7221196",
+   "minor_wt": 0.05586364250561836,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 832411088
+  },
+  {
+   "case_id": "seval086",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "2230307",
+   "minor": "1534344",
+   "minor_wt": 0.04546239892652294,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 435321656
+  },
+  {
+   "case_id": "seval087",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "2310549",
+   "minor": "2105341",
+   "minor_wt": 0.08655608162495522,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1299266078
+  },
+  {
+   "case_id": "seval088",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "1510518",
+   "minor": "1561413",
+   "minor_wt": 0.03238456951336822,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 999622389
+  },
+  {
+   "case_id": "seval089",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "1561413",
+   "minor": "1560630",
+   "minor_wt": 0.0428632602429579,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1716371746
+  },
+  {
+   "case_id": "seval090",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "1528972",
+   "minor": "9014952",
+   "minor_wt": 0.037522182784278255,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 292797204
+  },
+  {
+   "case_id": "seval091",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "2101680",
+   "minor": "7209406",
+   "minor_wt": 0.043468352138625835,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 841320997
+  },
+  {
+   "case_id": "seval092",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1530236",
+   "minor": "1521319",
+   "minor_wt": 0.0691714548461616,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 945459418
+  },
+  {
+   "case_id": "seval093",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1536946",
+   "minor": "4001804",
+   "minor_wt": 0.037035108065090305,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 755515050
+  },
+  {
+   "case_id": "seval094",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "4335951",
+   "minor": "8103999",
+   "minor_wt": 0.09541070344318206,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1334387932
+  },
+  {
+   "case_id": "seval095",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "1524009",
+   "minor": "9007439",
+   "minor_wt": 0.07791566694324793,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 608416019
+  },
+  {
+   "case_id": "seval096",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "9011784",
+   "minor": "1536671",
+   "minor_wt": 0.046081261690194414,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 2139493822
+  },
+  {
+   "case_id": "seval097",
+   "probe": "minor_cell_frozen",
+   "magnitude": 3.0,
+   "main": "3000122",
+   "minor": "1510729",
+   "minor_wt": 0.010228216834258154,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 724650624
+  },
+  {
+   "case_id": "seval098",
+   "probe": "uiso_grouping",
+   "magnitude": 3.0,
+   "main": "1531921",
+   "minor": "1528359",
+   "minor_wt": 0.06854488983576351,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 70826319
+  },
+  {
+   "case_id": "seval099",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 3.0,
+   "main": "1521447",
+   "minor": "2106580",
+   "minor_wt": 0.08065468540646054,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1867207833
+  },
+  {
+   "case_id": "seval100",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "9007587",
+   "minor": "9014952",
+   "minor_wt": 0.09650342889562297,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 757865521
+  },
+  {
+   "case_id": "seval101",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "8103999",
+   "minor": "2106543",
+   "minor_wt": 0.027637598726594083,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 737960654
+  },
+  {
+   "case_id": "seval102",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "4027808",
+   "minor": "9009120",
+   "minor_wt": 0.024793776897431667,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 307468219
+  },
+  {
+   "case_id": "seval103",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "9007723",
+   "minor": "2230800",
+   "minor_wt": 0.07501264089114741,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 824675976
+  },
+  {
+   "case_id": "seval104",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "1537069",
+   "minor": "2004123",
+   "minor_wt": 0.0792427218170524,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 811046709
+  },
+  {
+   "case_id": "seval105",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "1529606",
+   "minor": "9017295",
+   "minor_wt": 0.020341084652105684,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 346572314
+  },
+  {
+   "case_id": "seval106",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "1535808",
+   "minor": "2106942",
+   "minor_wt": 0.06100138036794948,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1246717463
+  },
+  {
+   "case_id": "seval107",
+   "probe": "minor_coords_frozen",
+   "magnitude": 3.0,
+   "main": "7209406",
+   "minor": "4517910",
+   "minor_wt": 0.04788160577652747,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1077811889
+  },
+  {
+   "case_id": "seval108",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "1546417",
+   "minor": "1530611",
+   "minor_wt": 0.06167162491044945,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 751665912
+  },
+  {
+   "case_id": "seval109",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "1008133",
+   "minor": "2310012",
+   "minor_wt": 0.027484317855542284,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 939540303
+  },
+  {
+   "case_id": "seval110",
+   "probe": "uiso_grouping",
+   "magnitude": 1.0,
+   "main": "1533569",
+   "minor": "2105803",
+   "minor_wt": 0.08375887097074064,
+   "instrument": "sync_ds",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1876165760
+  },
+  {
+   "case_id": "seval111",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "2004123",
+   "minor": "4310302",
+   "minor_wt": 0.03915572270499288,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "asymmetry"
+   ],
+   "mixed": false,
+   "seed": 1609541364
+  },
+  {
+   "case_id": "seval112",
+   "probe": "clean",
+   "magnitude": null,
+   "main": "9007439",
+   "minor": "1527568",
+   "minor_wt": 0.04638819302140867,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 988088603
+  },
+  {
+   "case_id": "seval113",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "9012803",
+   "minor": "1535808",
+   "minor_wt": 0.08730507645117554,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 967291320
+  },
+  {
+   "case_id": "seval114",
+   "probe": "zero_fixed",
+   "magnitude": 1.0,
+   "main": "9015918",
+   "minor": "2310549",
+   "minor_wt": 0.06154966461382269,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 136365398
+  },
+  {
+   "case_id": "seval115",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "1532692",
+   "minor": "5910288",
+   "minor_wt": 0.06891218895666035,
+   "instrument": "sync_ds",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 1954184777
+  },
+  {
+   "case_id": "seval116",
+   "probe": "minor_coords_frozen",
+   "magnitude": 1.0,
+   "main": "7016236",
+   "minor": "9009094",
+   "minor_wt": 0.03572521213839856,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 2040628198
+  },
+  {
+   "case_id": "seval117",
+   "probe": "minor_cell_frozen",
+   "magnitude": 1.0,
+   "main": "1540010",
+   "minor": "8103897",
+   "minor_wt": 0.014911379826887502,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "amorphous_hump"
+   ],
+   "mixed": false,
+   "seed": 2072611491
+  },
+  {
+   "case_id": "seval118",
+   "probe": "zero_fixed",
+   "magnitude": 3.0,
+   "main": "1530611",
+   "minor": "1004062",
+   "minor_wt": 0.09526919102740163,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [
+    "kalpha2_ratio"
+   ],
+   "mixed": false,
+   "seed": 1649399407
+  },
+  {
+   "case_id": "seval119",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "1534057",
+   "minor": "1535385",
+   "minor_wt": 0.02460157575227407,
+   "instrument": "lab_bb",
+   "max_counts": 100000.0,
+   "mismatches": [],
+   "mixed": false,
+   "seed": 1345523763
+  },
+  {
+   "case_id": "seval120",
+   "probe": "minor_uiso_frozen",
+   "magnitude": 1.0,
+   "main": "2105341",
+   "minor": "2106382",
+   "minor_wt": 0.042701613104732195,
+   "instrument": "lab_bb",
+   "max_counts": 10000.0,
+   "mismatches": [
+    "impurity_peak"
+   ],
+   "mixed": false,
+   "seed": 1196905331
+  }
+ ],
+ "pool": [
+  {
+   "id": "7221196",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "5910288",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9015549",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "8103897",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1004062",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1537997",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1573357",
+   "polar": true,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1538975",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9008939",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1521886",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "9008960",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9014399",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1534823",
+   "polar": true,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "7215439",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "8104331",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2230800",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "4001283",
+   "polar": true,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510472",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1531954",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "9017295",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "2106942",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "2106543",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "4507418",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "7222858",
+   "polar": true,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "4341768",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "2002339",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "9011104",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2106764",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "2105803",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1509785",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "9008936",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "4123966",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9007791",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1537527",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "4517910",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1538438",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1001720",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510592",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1525500",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "2106580",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1542230",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "9009094",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1538580",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1527357",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9011085",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "9007590",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1536671",
+   "polar": true,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "2018565",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1532884",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "2016027",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "4030913",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1539202",
+   "polar": true,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1001295",
+   "polar": true,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "4001804",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1000347",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "4327588",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1539346",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1560630",
+   "polar": true,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "9016067",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "9014952",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "2310310",
+   "polar": true,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510722",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1509806",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1521319",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "9009120",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1541201",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1529122",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510729",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1538430",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9009162",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1008544",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1528359",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1509679",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1535542",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "2002532",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1524298",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1536268",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "8102994",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1521722",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "2310659",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "7031789",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2105437",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2106382",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510986",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1534344",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "2230307",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2310549",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510518",
+   "polar": true,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1561413",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1528972",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2101680",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1530236",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1536946",
+   "polar": true,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "4335951",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1524009",
+   "polar": true,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "9011784",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "3000122",
+   "polar": true,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1531921",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1521447",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "9007587",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "8103999",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "4027808",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9007723",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1537069",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1529606",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1535808",
+   "polar": true,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "7209406",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1546417",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1008133",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1533569",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "2004123",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "9007439",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "9012803",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "9015918",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1532692",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "7016236",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1540010",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1530611",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1534057",
+   "polar": true,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2105341",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1527568",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1004132",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510249",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "8103421",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "1550463",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  },
+  {
+   "id": "2201770",
+   "polar": false,
+   "tied": true,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1535385",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "4310302",
+   "polar": true,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1523242",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "4307582",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1510123",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "7701944",
+   "polar": true,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "2310907",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "4001641",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "2310012",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1521635",
+   "polar": false,
+   "tied": true,
+   "mixable": false,
+   "uiso_ok": true
+  },
+  {
+   "id": "1524480",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1001653",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": true
+  },
+  {
+   "id": "1006044",
+   "polar": false,
+   "tied": false,
+   "mixable": false,
+   "uiso_ok": false
+  },
+  {
+   "id": "1525352",
+   "polar": false,
+   "tied": false,
+   "mixable": true,
+   "uiso_ok": false
+  }
+ ]
+}
