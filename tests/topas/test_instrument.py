@@ -328,13 +328,11 @@ def _neutron_spec(tmp_path):
 
 
 def test_seeding_is_opt_in(tmp_path):
-    """**既定では種付けしない**。
+    """**変換層は既定を決めない** — 種付けは ``seed_profile`` の明示でだけ起きる。
 
-    TCHZ マクロの箱は ``Val`` を毎回評価する**移動する**箱なので、汎用初期値からでも
-    十分遠くまで歩ける (実 garnet で w 0.003 → 0.143)。一方 GSAS 同梱の装置ファイルは
-    "DUMMY" と自称する公称値のことがあり、実 D1A では較正値 w=0.361 が実データの好む
-    0.143 の 2.5 倍だった。そこから始めると移動箱が届かず**種付けの方が悪くなる**
-    (garnet 12.3% → 14.9%)。較正済みの実装置ファイルを持つ側が明示的に有効化する。
+    TOPAS 経路の既定 (ON, #221) は `engine.run_topas_rietveld` が持つ
+    (`tests/topas/test_engine.py::test_the_profile_is_seeded_from_the_instrument_file_by_default`)。
+    純粋な変換関数に既定を持たせると、既定の所在が 2 か所に割れる。
     """
     assert histogram_to_topas(_neutron_spec(tmp_path), workdir=tmp_path).profile_seed is None
 

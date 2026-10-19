@@ -1278,8 +1278,11 @@ _M7 = Path("docs/benchmark/testdata/m7")
 #: **2026-10-19 (#250) で 32.95 → 32.74%**。NAC (I2₁3) の Al1/Na1/F3 は結束した特殊位置
 #: (x,x,x) で、それまで TOPAS は一度も解放していなかった (GSAS は解放する)。S4 coords の母数が
 #: 3 増え (40 → 43)、3 原子に座標 esd が付くようになった。validity は変わらず fail (CaF2 Uiso)。
-_T4_RWP_MEASURED = 32.74
-_T4_RWP_CEILING = 34.0
+#:
+#: **2026-10-20 (#221) で 32.74 → 20.13%**。プロファイルの種付けが既定 ON になった (11BM 放射光の
+#: 内訳 30.97 → 9.33%)。種付けなしの値 (32.74%) は ``seed_profile=False`` で再現する。
+_T4_RWP_MEASURED = 20.13
+_T4_RWP_CEILING = 21.5
 #: 同条件での観測点数 (11BM 2.5-32° + PG3-1066 11750-103794 µs + PG3-2665 全域)。
 _T4_N_OBS = 40150
 
@@ -1380,7 +1383,7 @@ def test_benchmark_t3_joint_reports_the_global_rwp():
     )
     assert len(result.histogram_rwp) == 2, "内訳が取れていない"
     assert result.final_rwp >= min(result.histogram_rwp) - 1e-9
-    assert result.final_rwp < 8.0, f"Rwp {result.final_rwp:.2f} (実測 7.13, GSAS 6.66)"
+    assert result.final_rwp < 8.0, f"Rwp {result.final_rwp:.2f} (実測 7.14, GSAS 6.66)"
     assert result.validity.passed
     # 【段が実際に走ったことを見る】: 温度差の段が落ちて revert されても総合 Rwp は
     #   8.29% で「基準の近く」に見えてしまう (実測: ε の箱が広すぎると tc.exe が
@@ -1688,3 +1691,58 @@ def test_unreleased_axes_are_not_reported_when_nothing_would_release_them(
     )
     assert not [w for w in result.validity.warnings if "解放できなかった" in w]
     assert not [e for e in ledger.entries if e.kind == "m12_topas_unreleased_coords"]
+
+
+# ---------------- 種付けの既定 (#221) ----------------
+
+
+def _seedable_histogram(tmp_path) -> HistogramSpec:
+    """Caglioti 係数を持つ CW 装置ファイル (種付けの材料がある) のヒストグラム。"""
+    prm = tmp_path / "seed.instprm"
+    prm.write_text(
+        "".join(f"{line}\n" for line in (
+            "#GSAS-II instrument parameter file",
+            "Type:PXC",
+            "Bank:1.0",
+            "Lam:1.540600",
+            "Zero:0.0",
+            "Polariz.:0.7",
+            "U:2.0",
+            "V:-2.0",
+            "W:5.0",
+            "X:0.0",
+            "Y:0.0",
+            "Z:0.0",
+            "SH/L:0.002",
+        )),
+        encoding="ascii",
+    )
+    return replace(_histogram(), instrument_path=str(prm))
+
+
+def _first_inp(monkeypatch, tmp_path, **kw) -> str:
+    sent: list[str] = []
+
+    def fake_run_tc(inp_text, **kwargs):
+        sent.append(inp_text)
+        return _FakeRun(30.0)
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    eng.run_topas_rietveld(
+        [_seedable_histogram(tmp_path)], [_phase()], recipe=_stages(("S0", 0)), **kw
+    )
+    return sent[0]
+
+
+def test_the_profile_is_seeded_from_the_instrument_file_by_default(monkeypatch, tmp_path):
+    """★#221: TOPAS 経路は既定で装置ファイルの Caglioti 係数から TCHZ を始める。
+
+    #218 後の実測で種付けが悪化させる構成は無く (9 構成、Rwp の差は最大 +0.017 ポイント・
+    validity は不変)、放射光では桁で効く (T4 32.74 → 20.13%)。GSAS は装置ファイルの
+    U,V,W から始めるので、既定 ON は両エンジンの出発点を揃えることでもある。
+    """
+    default = _first_inp(monkeypatch, tmp_path)
+    seeded = _first_inp(monkeypatch, tmp_path, seed_profile=True)
+    unseeded = _first_inp(monkeypatch, tmp_path, seed_profile=False)
+    assert default == seeded
+    assert default != unseeded, "種付けしても INP が変わらない — 材料のある装置ファイルではない"

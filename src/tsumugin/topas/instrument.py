@@ -29,7 +29,9 @@ Thompson-Cox-Hastings 擬 Voigt だが、**同名の係数が同じ意味とは�
 GSAS の ``Z`` はローレンツ幅の定数項、TOPAS の ``z`` はガウスの 1/cos²θ 項で**別物**なので
 写さない。:func:`gsas_cw_profile_to_tchz` がこの換算を持つ。
 
-**種付けは opt-in (既定 off)**: 換算そのものは検証済みだが、実測では既定にする根拠が無い。
+**種付けの既定 (engine 側, #221 で ON)**: この換算関数と :func:`histogram_to_topas` は
+``seed_profile`` を明示で受けるだけで、既定は `engine.run_topas_rietveld` が持つ。
+以下は 2026-08 に既定 OFF とした当時の根拠で、#218 後は再現しない (下の ⚠)。
 TCHZ マクロの箱 ``min = Max(-1, Val-.1); max = Min(2, Val+.1)`` は **``Val`` を毎回評価する
 移動する箱**なので、汎用初期値 (w=0.003) から出発しても十分遠くまで歩ける (実 garnet で
 w 0.003 → 0.143)。一方 GSAS が配る装置ファイルは "DUMMY" と自称する**公称値**のことがあり、
@@ -40,8 +42,10 @@ w 0.003 → 0.143)。一方 GSAS が配る装置ファイルは "DUMMY" と自�
 
 ⚠ **#218 (段の間の値の持ち越し) 後の再測では garnet の悪化は消えた** (5.557 → 5.557%)。
 以前は種付けた S1 profile が悪化 → revert され、後段が公称値のプロファイルのまま解かれて
-いた (段を出発値から解き直していたため)。既定 OFF の根拠はこれで弱まったが、既定を
-動かすのはベンチ全体の再測定を要する別の判断として据え置いている。
+いた (段を出発値から解き直していたため)。2026-10-20 にベンチ全体 (T1/T2/T3/T3-joint/
+T4×2・実 CaTeO3・放射光 CeO2/NaCuHCF の公称装置ファイル) を種付けあり/なしで測り直し、
+validity を変える構成も目立って悪化する構成も無かったので engine の既定を ON にした (#221,
+`docs/benchmark/m12-topas/README.md` §#221)。
 """
 
 from __future__ import annotations
@@ -323,8 +327,8 @@ def histogram_to_topas(
 
     :param workdir: ``.xye`` を書き出す作業ディレクトリ (driver の cwd と同じ)
     :param seed_profile: 装置ファイルの Caglioti 係数を TCHZ の初期値へ換算して渡すか。
-        **既定 False** — 公称値の装置ファイルでは種付けの方が悪い (モジュール docstring)。
-        TOF は Caglioti でないので対象外。
+        この関数の既定は False (純粋な変換層は既定を決めない) — **TOPAS 経路の既定は
+        `engine.run_topas_rietveld` の True** (#221)。TOF は Caglioti でないので対象外。
     """
     from ..reference.io import load_pattern
 

@@ -694,7 +694,7 @@ def auto_rietveld(
     multistart: Mapping[str, object] | None = None,
     seed: int = 0,
     backend: str = "gsasii",
-    seed_profile: bool = False,
+    seed_profile: bool | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
     template: Mapping[str, object] | None = None,
@@ -723,15 +723,16 @@ def auto_rietveld(
         Rwp/BIC の比較が成り立たなくなる。返り値の ``backend`` キーで出所を確認できる。
     :param seed_profile: **``backend="topas"`` 専用**。装置ファイルの Caglioti 係数を TCHZ の
         初期値へ換算して渡す (TOPAS は装置ファイルのプロファイルを読まないため)。
-        **放射光では効果が大きい** (実測 T4 背景 6 項の 11BM 31.2% → 9.35%)。CW 中性子では
-        効かない (T2 garnet 5.557 → 5.557%)。既定は False のまま (見直しは Issue #221)。
-        ⚠ 以前ここに書いていた「CW 中性子では悪化する (5.54 → 9.76%)」は段を出発値から
-        解き直していた頃 (#218 以前) の産物で、再現しない。``backend="gsasii"``
-        に渡すと黙って無視せず ``{"error","error_type"}`` を返す (GSAS は装置ファイルの
-        U,V,W をそのまま読むので種付けの概念が無い)。
-        ⚠ **``specs`` ハンドルには載らない** (`AnalysisInput` の項目ではないため)。
-        ``refine_with_revisions`` へ改訂を回すときは**そちらにも同じ値を渡すこと** —
-        渡し忘れると種付けなしのフィットになり、Rwp の変化が改訂の効果に見えてしまう。
+        **放射光では効果が大きい** (実測 T4 32.74 → 20.13%)。CW 中性子・ラボ X 線では
+        ほぼ変わらない (T2 garnet 5.557 → 5.557% / T1 10.454 → 10.452%)。
+        **既定 null = バックエンドの既定に従う** — TOPAS は種付けあり (#221)。外したいときだけ
+        ``false`` を渡す。``backend="gsasii"`` に ``true`` を渡すと黙って無視せず
+        ``{"error","error_type"}`` を返す (GSAS は装置ファイルの U,V,W をそのまま読むので
+        種付けの概念が無い)。
+        ⚠ **``specs`` ハンドルには載らない** (`AnalysisInput` の項目ではないため)。明示値
+        (特に ``false``) で精密化した結果へ改訂を回すときは ``refine_with_revisions`` に
+        **同じ値を渡すこと** — 渡し忘れると既定 (種付けあり) のフィットになり、Rwp の変化が
+        改訂の効果に見えてしまう。
     :param max_cyc: 各段階の最大精密化サイクル (エンジンへ転送。既定 12 は非回帰)。
         ``runner`` を明示注入した場合はそちらの責務になり本引数は無視される。
     :param gpx_dir: **精密化成果物の保存先の根** (2026-08-20 規定「全解析で保存する」)。
@@ -954,17 +955,18 @@ def refine_with_revisions(
     stability: Mapping[str, object] | None = None,
     seed: int = 0,
     backend: str = "gsasii",
-    seed_profile: bool = False,
+    seed_profile: bool | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
     runner: Runner | None = None,
 ) -> dict:
     """③ が決めた AnalysisAction[] を spec に適用して再実行する (アクチュエータ)。
 
-    ⚠ ``seed_profile`` は ``auto_rietveld`` と**同じ意味**で、``specs`` ハンドルには
-    載らない (`AnalysisInput` の項目ではないため)。種付きで得た結果へ改訂を掛けるときは
-    **ここでも明示的に渡すこと** — 渡し忘れると種付けなしのフィットになり、Rwp の変化が
-    改訂の効果に見えてしまう。
+    ⚠ ``seed_profile`` は ``auto_rietveld`` と**同じ意味** (既定 null = バックエンドの既定;
+    TOPAS は種付けあり, #221) で、``specs`` ハンドルには載らない (`AnalysisInput` の項目では
+    ないため)。``auto_rietveld`` に明示値 (特に ``false``) を渡して得た結果へ改訂を掛けるときは
+    **ここでも同じ値を渡すこと** — 渡し忘れると既定のフィットになり、Rwp の変化が改訂の
+    効果に見えてしまう。
 
     SafeAction (背景/パラメータ) も ModelAction (リミット/相追加/構造改訂) も適用できる。
     採否の判断は ③ が済ませた前提 (このツールは適用+再実行のみ)。
