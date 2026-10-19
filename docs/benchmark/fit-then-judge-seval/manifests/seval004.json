@@ -1,0 +1,49 @@
+{
+ "case_id": "seval004",
+ "case_set": "S-eval",
+ "generator_commit": "a635e650b3c0d143a502a2f2de26e1bcca41c77b",
+ "phases": [
+  {
+   "db": "COD",
+   "entry_id": "1573357",
+   "revision": "296163",
+   "sha256": "db4bdc6f6d057d48399099d330192d7deb22e3de27adfdd32992103ad450e5c2",
+   "license": "CC0",
+   "role": "main",
+   "wt_fraction": 0.9180943269335434,
+   "mixed": [
+    "Zn1",
+    "ComZn1"
+   ]
+  },
+  {
+   "db": "COD",
+   "entry_id": "9011784",
+   "revision": "291877",
+   "sha256": "cd6a7d3d411ad7a3bad415c60be9f46f7f2a80b5613c26906b2b9ba30601ec42",
+   "license": "CC0",
+   "role": "minor",
+   "wt_fraction": 0.08190567306645655,
+   "cell_frozen": true
+  }
+ ],
+ "instrument": "lab_bb",
+ "max_counts": 10000.0,
+ "seed": 232658730,
+ "probe": "minor_cell_frozen",
+ "magnitude": 3.0,
+ "injected": {
+  "cell_factors": [
+   0.985,
+   0.985,
+   1.015
+  ]
+ },
+ "mismatches": [
+  "asymmetry"
+ ],
+ "expected": {
+  "minor_cell_frozen": "refuted"
+ },
+ "pattern_sha256": "82fe713ca86dd5b45c0effed32f7f6994b15d92ddcf54cf2d473a93790b0be71"
+}

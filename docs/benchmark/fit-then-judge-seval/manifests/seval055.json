@@ -1,0 +1,42 @@
+{
+ "case_id": "seval055",
+ "case_set": "S-eval",
+ "generator_commit": "a635e650b3c0d143a502a2f2de26e1bcca41c77b",
+ "phases": [
+  {
+   "db": "COD",
+   "entry_id": "2009816",
+   "revision": "278244",
+   "sha256": "e3250d3f4fa79c16d25602e70e1b2a76a4774817addff37fe0f9399fad9805a5",
+   "license": "CC0",
+   "role": "main",
+   "wt_fraction": 0.92905468800723,
+   "mixed": null
+  },
+  {
+   "db": "COD",
+   "entry_id": "9009162",
+   "revision": "291735",
+   "sha256": "c3b6d341d365651aaf866e6cd25f67a26fc3bca4f6319bef49d825f1cdba6ae3",
+   "license": "CC0",
+   "role": "minor",
+   "wt_fraction": 0.07094531199276995,
+   "cell_frozen": true
+  }
+ ],
+ "instrument": "lab_bb",
+ "max_counts": 100000.0,
+ "seed": 1541392450,
+ "probe": "minor_uiso_frozen",
+ "magnitude": 3.0,
+ "injected": {
+  "uiso_shift": 0.006
+ },
+ "mismatches": [
+  "kalpha2_ratio"
+ ],
+ "expected": {
+  "minor_uiso_frozen": "refuted"
+ },
+ "pattern_sha256": "d9282b67f2f97413433b842fd35285e043f290eee5c93863a57c063c0cdec06d"
+}
