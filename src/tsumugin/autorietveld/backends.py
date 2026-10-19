@@ -67,26 +67,23 @@ def resolve_backend(name: "str | None") -> Callable[..., object]:
 
 
 def _run_topas_refusing_gsas_only_features(histograms, phases, *args, **kwargs):
-    """`run_topas_rietveld` の前に、GSAS 経路にしか無い段フラグの形を拒否する。
+    """`run_topas_rietveld` の前に、TOPAS が GSAS と同じ意味で読めない段フラグを拒否する。
+
+    段フラグの名前と値の検査は `topas.flags.check_stage_flags` が持つ (#222: 値を真偽で読まず、
+    GSAS と同じ意味で翻訳できない値は理由付きで止める — 例 ``profile_lorentzian: ["Zero"]``)。
+    `run_topas_rietveld` 自身も精密化の前に同じ検査を掛けるが、ここでも掛けるのはエンジンを
+    差し替えた経路 (テストの注入) でも同じ入口で止めるため。
 
     GSAS 経路にしか無い**相の機能** (`uiso_equiv_groups` / `fix_polar_origin`) は
     `topas.structure.PHASE_SPEC_FIELDS` で ``refused`` に分類してあり、TOPAS エンジン自身が
     構造を読む前に `InvalidPhaseSpecError` で拒否する (全フィールドの分類はテストが強制する)。
 
-    :raises UnsupportedStageFlagError: ``profile_lorentzian`` にキー列を渡したとき
+    :raises UnsupportedStageFlagError: 段フラグの名前か値を TOPAS が翻訳できないとき
     """
-    # `profile_lorentzian` のキー列 (GSAS 経路で Zero を束ねないための形) は TOPAS が解釈しない:
-    # TOPAS の翻訳は値の真偽だけを見て x,y を解放するので、["Zero"] でも Lorentzian 幅が動く。
-    from ..topas.flags import UnsupportedStageFlagError
+    from ..topas.flags import check_stage_flags
 
     for stage in kwargs.get("recipe") or ():
-        value = getattr(stage, "flags", {}).get("profile_lorentzian")
-        if isinstance(value, (list, tuple)):
-            raise UnsupportedStageFlagError(
-                f"(段 {getattr(stage, 'label', '?')!r}) TOPAS は profile_lorentzian のキー列 "
-                f"{list(value)} を解釈しません (真偽値で x,y を解放するだけ)。true/false を使って"
-                "ください"
-            )
+        check_stage_flags(stage, len(histograms))
     # 解決は呼び出し時 (`monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", …)`
     # の注入経路を素通りしない)。
     from ..topas import engine as topas_engine

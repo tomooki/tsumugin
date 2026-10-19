@@ -48,7 +48,7 @@ from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
 from .carry import carry_refined_values
 from .driver import run_tc
-from .flags import apply_stage
+from .flags import apply_stage, check_stage_flags
 from .inp import TopasDocument, _slug
 from .instrument import histogram_to_topas
 from .parse import (
@@ -326,6 +326,10 @@ def run_topas_rietveld(
     stages = tuple(recipe) if recipe is not None else build_topas_recipe(
         histograms, phases, background_coeffs=background_coeffs
     )
+    # 【段フラグの名前と値も精密化の前に検める】 (#222): 段の中で投げると相の指定と同じく
+    #   「その段だけ revert」に吸われ、残りの段が回って完走してしまう。
+    for stage in stages:
+        check_stage_flags(stage, len(histograms))
 
     with tempfile.TemporaryDirectory(prefix="tsumugin-topas-") as tmp:
         work = Path(tmp)

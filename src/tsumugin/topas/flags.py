@@ -53,6 +53,7 @@ __all__ = [
     "SUPPORTED_FLAGS",
     "UnsupportedStageFlagError",
     "apply_stage",
+    "check_stage_flags",
     "po_line_key",
 ]
 
@@ -136,8 +137,9 @@ _PROFILE_NAMES = {"profile": ("u", "v", "w"), "profile_lorentzian": ("x", "y")}
 #: ``Simple_Axial_Model`` で、どちらもキー列からは解放しない (段の対応が崩れる)。
 _GSAS_TO_TCHZ = {"U": "u", "V": "v", "W": "w", "X": "y", "Y": "x"}
 
-#: 段フラグで解放しうる TCHZ の項 (``z`` = ガウスの 1/cos²θ 項は GSAS に対応物が無く解放しない)。
-_TCHZ_RELEASABLE = ("u", "v", "w", "x", "y")
+#: 段フラグで解放しうる TCHZ の項 = `freeze_others` が凍結する項 (``z`` = ガウスの 1/cos²θ 項は
+#: GSAS に対応物が無く、どの段も解放しない)。
+_TCHZ_RELEASABLE = tuple(key for keys in _PROFILE_NAMES.values() for key in keys)
 
 _AXIAL_MACRO = "Simple_Axial_Model("
 
@@ -639,36 +641,52 @@ def _release_atoms(
     return out
 
 
-def apply_stage(doc: TopasDocument, stage: RefinementStage) -> TopasDocument:
-    """段階フラグを適用した新しい文書を返す (純粋変換)。
+def check_stage_flags(stage: RefinementStage, n_histograms: int) -> None:
+    """段のフラグの**名前と値**を、文書に触らずに検める (精密化の前に段列全体へ掛ける)。
 
-    :raises UnsupportedStageFlagError: 未翻訳のフラグ、または GSAS と同じ意味で読めない値が
-        含まれるとき
+    名前と値だけで決まる誤り (未知・概念が無い・GSAS と同じ意味で読めない値) は、段のループの
+    中で投げると「その段だけ rwp=inf → revert」に吸われ、残りの段は回って完走してしまう。
+    engine/backends はこれを精密化の前に段列全体へ掛けて**入力の誤りとして**止める
+    (`structure.check_phase_spec_supported` と同じ位置づけ)。文書に依存する誤り (単一
+    ヒストグラムの静水圧歪みなど) は `apply_stage` が段の中で投げる。
+
+    :raises UnsupportedStageFlagError: 上記のとき (1 回でまとめて報告する)
     """
-    flags = dict(stage.flags)
-    phases = list(doc.phases)
-    histograms = list(doc.histograms)
+    flags = stage.flags
     # 【1 回でまとめて報告する】: 「概念が無い」「未知」「値が読めない」を別々に投げると、
     #   全部入った段で 1 つ直すたびに実データの精密化をやり直す羽目になる (③ から見て往復が増える)。
     inapplicable = sorted(set(flags) & set(NOT_APPLICABLE_FLAGS))
     unknown = sorted(set(flags) - SUPPORTED_FLAGS - set(NOT_APPLICABLE_FLAGS))
-    bad_values = _value_problems(flags, len(histograms))
-    if inapplicable or unknown or bad_values:
-        parts: list[str] = []
-        if inapplicable:
-            reasons = " / ".join(NOT_APPLICABLE_FLAGS[name] for name in inapplicable)
-            parts.append(f"TOPAS に対応物が無い段階フラグです: {inapplicable}。{reasons}")
-        if unknown:
-            parts.append(
-                f"TOPAS バックエンドが未対応の段階フラグです: {unknown}。"
-                "黙って無視すると「解放されていない段」が完走してしまうため停止します。"
-            )
-        if bad_values:
-            parts.append(
-                "GSAS と同じ意味で読めない値です (真偽として読むと別の手順に化けるため停止します): "
-                + " / ".join(bad_values)
-            )
-        raise UnsupportedStageFlagError(f"(段 '{stage.label}') " + " ".join(parts))
+    bad_values = _value_problems(flags, n_histograms)
+    if not (inapplicable or unknown or bad_values):
+        return
+    parts: list[str] = []
+    if inapplicable:
+        reasons = " / ".join(NOT_APPLICABLE_FLAGS[name] for name in inapplicable)
+        parts.append(f"TOPAS に対応物が無い段階フラグです: {inapplicable}。{reasons}")
+    if unknown:
+        parts.append(
+            f"TOPAS バックエンドが未対応の段階フラグです: {unknown}。"
+            "黙って無視すると「解放されていない段」が完走してしまうため停止します。"
+        )
+    if bad_values:
+        parts.append(
+            "GSAS と同じ意味で読めない値です (真偽として読むと別の手順に化けるため停止します): "
+            + " / ".join(bad_values)
+        )
+    raise UnsupportedStageFlagError(f"(段 '{stage.label}') " + " ".join(parts))
+
+
+def apply_stage(doc: TopasDocument, stage: RefinementStage) -> TopasDocument:
+    """段階フラグを適用した新しい文書を返す (純粋変換)。
+
+    :raises UnsupportedStageFlagError: 未翻訳のフラグ、または GSAS と同じ意味で読めない値が
+        含まれるとき (:func:`check_stage_flags`)
+    """
+    flags = dict(stage.flags)
+    phases = list(doc.phases)
+    histograms = list(doc.histograms)
+    check_stage_flags(stage, len(histograms))
 
     keep = flags.get("freeze_others", False)
     if keep:
@@ -806,7 +824,7 @@ def apply_stage(doc: TopasDocument, stage: RefinementStage) -> TopasDocument:
 
     if "preferred_orientation" in flags:
         histograms = _apply_preferred_orientation(
-            histograms, phases, flags["preferred_orientation"]
+            histograms, phases, flags["preferred_orientation"], stage.label
         )
 
     shared = tuple(doc.shared_params)
@@ -875,14 +893,19 @@ def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
 
 
 def _toggle_preferred_orientation(
-    hist: TopasHistogram, enable: bool, stage_label: str
+    hist: TopasHistogram, enable: bool, stage_label: str,
+    only: "tuple[str, int] | None" = None,
 ) -> TopasHistogram:
-    """全相の選択配向の行を凍結/解放する (凍結で短い形は落とす — 上の理由)。"""
+    """選択配向の行を凍結/解放する (凍結で短い形は落とす — 上の理由)。
+
+    ``only`` = ``(名前, 次数)`` ならその行だけ (再適用の解放)。行の位置は変えない。
+    """
     terms = {}
     for phase_name, term in hist.phase_terms.items():
         extras = []
         for line in term.extras:
-            if po_line_key(line) is None:
+            key = po_line_key(line)
+            if key is None or (only is not None and key != only):
                 extras.append(line)
                 continue
             try:
@@ -907,7 +930,8 @@ def po_line_key(line: str) -> "tuple[str, int] | None":
 
 
 def _apply_preferred_orientation(
-    histograms: "list[TopasHistogram]", phases: "list[TopasPhase]", value: object
+    histograms: "list[TopasHistogram]", phases: "list[TopasPhase]", value: object,
+    stage_label: str,
 ) -> "list[TopasHistogram]":
     """選択配向を球面調和で入れる。
 
@@ -930,14 +954,7 @@ def _apply_preferred_orientation(
             #   ``!`` を付けた行をそのまま保つと**係数が二度と動かない** (#222)。
             current = _terms_for(hist, phase.phase_name).extras
             if any(po_line_key(line) == (name, order) for line in current):
-                hist = _with_terms(
-                    hist, phase.phase_name,
-                    _terms_for(hist, phase.phase_name).with_updates(extras=tuple(
-                        _po_line_with_coefficients(line, True)
-                        if po_line_key(line) == (name, order) else line
-                        for line in current
-                    )),
-                )
+                hist = _toggle_preferred_orientation(hist, True, stage_label, only=(name, order))
                 continue
             hist = _phase_extras(
                 hist,

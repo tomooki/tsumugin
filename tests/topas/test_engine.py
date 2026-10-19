@@ -197,6 +197,23 @@ def test_unsupported_flag_is_reported_not_ignored(stub_driver):
     assert "UnsupportedStageFlagError" in stage.note
 
 
+def test_untranslatable_flag_value_stops_the_run_before_any_refinement(stub_driver):
+    """#222: 名前と値だけで決まる誤りは段の revert に吸わせない — 吸わせると残りの段が回って
+    「座標段の無い結果」が完走する。精密化の前に入力の誤りとして止める。"""
+    from tsumugin.topas.flags import UnsupportedStageFlagError
+
+    calls = stub_driver([30.0, 20.0])
+    with pytest.raises(UnsupportedStageFlagError, match="heavy_first"):
+        eng.run_topas_rietveld(
+            [_histogram()], [_phase()],
+            recipe=(
+                RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+                RefinementStage(label="S1", flags={"coords": "heavy_first"}),
+            ),
+        )
+    assert not calls, "誤りのある段列で tc.exe を回した"
+
+
 # ---------------- 実 tc.exe + 実データ ----------------
 
 

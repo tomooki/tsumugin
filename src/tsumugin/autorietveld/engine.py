@@ -59,7 +59,6 @@ from .diagnostics import (
     split_weak_variables,
 )
 from .model import (
-    ELEMENT_Z,
     AutoRietveldResult,
     CellEsd,
     CoordEsd,
@@ -814,10 +813,6 @@ def _phase_atom_info(ph, spec: PhaseSpec) -> dict:
         # 原子ラベル→元素記号 (重原子から順に解放する "本気フィット" 手順で使う)
         "element_of": element_of,
     }
-
-
-#: 原子番号順の元素記号 (本体は `model.ELEMENT_Z` — TOPAS 経路と共有する 1 箇所, #222)。
-_Z_ORDER: dict[str, int] = ELEMENT_Z
 
 
 def _element_rank_labels(info: dict, labels: "list[str]", rank: object) -> "list[str]":
