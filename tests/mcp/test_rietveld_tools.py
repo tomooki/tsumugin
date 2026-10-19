@@ -91,10 +91,19 @@ def test_an_explicit_false_still_reaches_the_topas_engine():
     assert _captured_engine_kwargs("topas", seed_profile=False).get("seed_profile") is False
 
 
-@pytest.mark.parametrize("value", [None, False])
-def test_gsas_never_receives_seed_profile(value):
-    """GSAS の `run_auto_rietveld` は seed_profile を受けない — 既定/False で渡すと TypeError。"""
-    assert "seed_profile" not in _captured_engine_kwargs("gsasii", seed_profile=value)
+def test_gsas_never_receives_seed_profile():
+    """GSAS の `run_auto_rietveld` は seed_profile を受けない — 既定 (None) では渡さない。"""
+    assert "seed_profile" not in _captured_engine_kwargs("gsasii")
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_an_explicit_seed_profile_on_gsas_is_an_error(value):
+    """★#221: 既定が None になったので false も「頼んだ」値。GSAS は常に装置ファイルの
+    U,V,W から始めるので「種付けしない」も実現できない — 黙って無視せず止める。"""
+    from tsumugin.refine_loop.orchestrator import _default_gsas_runner
+
+    with pytest.raises(ValueError, match="seed_profile"):
+        _default_gsas_runner(0, backend="gsasii", seed_profile=value)
 
 
 def test_default_seed_profile_does_not_trip_the_search_guard():

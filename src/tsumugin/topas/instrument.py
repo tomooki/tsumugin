@@ -321,14 +321,15 @@ def histogram_to_topas(
     workdir: "str | Path",
     index: int = 0,
     background_coeffs: int = 6,
-    seed_profile: bool = False,
+    seed_profile: bool,
 ) -> TopasHistogram:
     """`HistogramSpec` を TOPAS 用に変換する (データを ``.xye`` へ落とし装置行を組む)。
 
     :param workdir: ``.xye`` を書き出す作業ディレクトリ (driver の cwd と同じ)
     :param seed_profile: 装置ファイルの Caglioti 係数を TCHZ の初期値へ換算して渡すか。
-        この関数の既定は False (純粋な変換層は既定を決めない) — **TOPAS 経路の既定は
-        `engine.run_topas_rietveld` の True** (#221)。TOF は Caglioti でないので対象外。
+        **既定を持たない** (必須) — 既定の所在は `engine.run_topas_rietveld` (True, #221)
+        の 1 か所だけにする。ここにも既定を置くと、直接呼んだ経路だけが黙って種付けなしに
+        なる。TOF は Caglioti でないので対象外。
     """
     from ..reference.io import load_pattern
 

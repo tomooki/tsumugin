@@ -131,7 +131,7 @@ def test_histogram_conversion_writes_data_and_builds_emission(tmp_path):
         data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
     )
-    hist = histogram_to_topas(spec, workdir=tmp_path, index=0)
+    hist = histogram_to_topas(spec, workdir=tmp_path, index=0, seed_profile=False)
     assert hist.data_path == "hist0.xye"
     assert (tmp_path / "hist0.xye").is_file()
     joined = "\n".join(hist.preamble)
@@ -149,7 +149,7 @@ def test_missing_wavelength_raises_rather_than_defaulting_to_cu(tmp_path):
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
     )
     with pytest.raises(ValueError, match="波長"):
-        histogram_to_topas(spec, workdir=tmp_path)
+        histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
 
 
 def test_neutron_omits_the_xray_polarisation_factor(tmp_path):
@@ -159,7 +159,7 @@ def test_neutron_omits_the_xray_polarisation_factor(tmp_path):
         data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
         radiation=Radiation.NEUTRON_CW, geometry=Geometry.DEBYE_SCHERRER, data_format="XYE",
     )
-    hist = histogram_to_topas(spec, workdir=tmp_path)
+    hist = histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
     # 偏光項 (LP_Factor) は入れないが、Lorentz 因子は入れる (下の専用テスト)。
     assert not any("LP_Factor" in line for line in hist.preamble)
     assert hist.is_neutron
@@ -173,7 +173,7 @@ def test_range_and_exclusions_are_carried_through(tmp_path):
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
         two_theta_limits=(10.2, 10.8), excluded_regions=((10.4, 10.5),), weight=2.0,
     )
-    hist = histogram_to_topas(spec, workdir=tmp_path)
+    hist = histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
     assert hist.two_theta_limits == (10.2, 10.8)
     assert hist.excluded_regions == ((10.4, 10.5),)
     assert hist.weight == 2.0
@@ -327,14 +327,18 @@ def _neutron_spec(tmp_path):
     )
 
 
-def test_seeding_is_opt_in(tmp_path):
-    """**変換層は既定を決めない** — 種付けは ``seed_profile`` の明示でだけ起きる。
+def test_seeding_must_be_chosen_explicitly(tmp_path):
+    """**変換層は既定を持たない** — ``seed_profile`` を省くと TypeError。
 
-    TOPAS 経路の既定 (ON, #221) は `engine.run_topas_rietveld` が持つ
+    TOPAS 経路の既定 (ON, #221) は `engine.run_topas_rietveld` の 1 か所だけが持つ
     (`tests/topas/test_engine.py::test_the_profile_is_seeded_from_the_instrument_file_by_default`)。
-    純粋な変換関数に既定を持たせると、既定の所在が 2 か所に割れる。
+    ここにも既定があると、直接呼んだ経路だけが黙って種付けなしになる (以前の既定 False)。
     """
-    assert histogram_to_topas(_neutron_spec(tmp_path), workdir=tmp_path).profile_seed is None
+    with pytest.raises(TypeError, match="seed_profile"):
+        histogram_to_topas(_neutron_spec(tmp_path), workdir=tmp_path)  # type: ignore[call-arg]
+    assert histogram_to_topas(
+        _neutron_spec(tmp_path), workdir=tmp_path, seed_profile=False
+    ).profile_seed is None
 
 
 def test_seeding_when_asked_carries_the_converted_values(tmp_path):
@@ -365,7 +369,7 @@ def test_zero_point_is_written_with_an_explicit_box(tmp_path):
         data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
     )
-    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path).preamble)
+    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path, seed_profile=False).preamble)
     assert "th2_offset = ze0;" in joined
     assert f"min {0.0125 - ZERO_POINT_LIMIT_DEG!r}" in joined  # 装置の宣言値が箱の中心
     assert f"max {0.0125 + ZERO_POINT_LIMIT_DEG!r}" in joined
@@ -399,7 +403,7 @@ def test_cw_neutron_gets_the_lorentz_factor(tmp_path):
     TOPAS の Tutorial (Magnetic Refinement/lamno3.inp) は ``LP_Factor(90)`` = 偏光項が
     消える角度、で同じ式を作っている。
     """
-    hist = histogram_to_topas(_neutron_spec(tmp_path), workdir=tmp_path)
+    hist = histogram_to_topas(_neutron_spec(tmp_path), workdir=tmp_path, seed_profile=False)
     joined = "\n".join(hist.preamble)
     assert "Lorentz_Factor" in joined
     assert "LP_Factor(" not in joined  # X 線の偏光項は入れない
@@ -412,7 +416,7 @@ def test_xray_keeps_the_polarised_lp_factor(tmp_path):
         data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
     )
-    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path).preamble)
+    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path, seed_profile=False).preamble)
     assert "LP_Factor(26.4)" in joined and "Lorentz_Factor" not in joined
 
 
@@ -437,7 +441,7 @@ def test_tof_gets_the_d_fourth_lorentz_factor(tmp_path):
     強度が系統的に足りなくなる (CW 中性子で Lorentz を落としていたのと同じ病理)。
     TOPAS Tutorial (Tof Neutron Data/ZrW2O8.inp) が同じ式を書いている。
     """
-    hist = histogram_to_topas(_tof_spec(tmp_path), workdir=tmp_path)
+    hist = histogram_to_topas(_tof_spec(tmp_path), workdir=tmp_path, seed_profile=False)
     joined = "\n".join(hist.preamble)
     assert "scale_pks = D_spacing^4;" in joined
     assert "Lorentz_Factor" not in joined and "LP_Factor" not in joined
@@ -445,7 +449,7 @@ def test_tof_gets_the_d_fourth_lorentz_factor(tmp_path):
 
 def test_tof_declares_a_flat_emission_profile(tmp_path):
     """白色ビームなので単色の ``lam`` ではなく ``TOF_LAM``。"""
-    assert any("TOF_LAM" in x for x in histogram_to_topas(_tof_spec(tmp_path), workdir=tmp_path).preamble)
+    assert any("TOF_LAM" in x for x in histogram_to_topas(_tof_spec(tmp_path), workdir=tmp_path, seed_profile=False).preamble)
 
 
 def test_tof_peak_width_is_seeded_from_a_relative_resolution(tmp_path):
@@ -486,7 +490,7 @@ def test_tof_calculation_step_is_the_minimum_bin_width(tmp_path):
         data_path=str(src), instrument_path=str(prm),
         radiation=Radiation.NEUTRON_TOF, geometry=Geometry.DEBYE_SCHERRER, data_format="XYE",
     )
-    assert histogram_to_topas(spec, workdir=tmp_path).calculation_step == pytest.approx(3.0)
+    assert histogram_to_topas(spec, workdir=tmp_path, seed_profile=False).calculation_step == pytest.approx(3.0)
 
 
 def test_synchrotron_uses_the_lorentz_factor_only(tmp_path):
@@ -503,7 +507,7 @@ def test_synchrotron_uses_the_lorentz_factor_only(tmp_path):
         radiation=Radiation.XRAY_SYNCHROTRON, geometry=Geometry.DEBYE_SCHERRER,
         data_format="XYE",
     )
-    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path).preamble)
+    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path, seed_profile=False).preamble)
     assert "Lorentz_Factor" in joined and "LP_Factor(" not in joined
 
 
@@ -520,7 +524,7 @@ def test_zero_point_derivative_step_matches_the_ze_macro(tmp_path):
         data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
     )
-    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path).preamble)
+    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path, seed_profile=False).preamble)
     assert "del = .01 Yobs_dx_at(X1);" in joined
     assert "Yobs_dx_at(Xo)" not in joined
 

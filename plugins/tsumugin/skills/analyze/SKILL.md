@@ -209,8 +209,8 @@ operando 経路 (`sequential_rietveld` / `anchored_sequential`) は GSAS-II 固�
   CW 中性子・ラボ X 線ではほぼ変わらない (garnet 5.557 → 5.557% / T1 10.454 → 10.452%)。
   通常は**指定しない**。装置ファイルの U,V,W が明らかにおかしい (別装置のものを流用した等) と
   きだけ `seed_profile: false` で汎用初期値から始める。
-  `backend="gsasii"` に `true` を渡すとエラーになる (GSAS は装置ファイルをそのまま読むので
-  概念が無い)。
+  `backend="gsasii"` に `true`/`false` を渡すとエラーになる (GSAS は常に装置ファイルの値から
+  始めるので選べない) — GSAS では指定しない。
   ⚠ **`specs` ハンドルには載らない**。`false` を明示して得た結果へ `refine_with_revisions` で
   改訂を回すときは**そちらにも同じ値を渡すこと** — 渡し忘れると既定 (種付けあり) のフィットに
   なり、Rwp の変化が改訂の効果に見えてしまう。
