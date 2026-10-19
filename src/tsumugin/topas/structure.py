@@ -240,15 +240,8 @@ def _site(
     classes = site_coord_classes(symops, raw, coord_error=atom.coord_error)
     # 【結束した軸は主軸 1 変数で解放する】 (#250): 以前は (x,x,x) 等を解放せず、CIF の値に
     #   固定したまま占有率を精密化していた (GSAS は GetCSxinel で拘束付きで動かす)。
-    #   定数は**吸着後**の座標で決め直す — 吸着前の端数を式に残すと、主軸を動かした瞬間に
-    #   従属軸が特殊位置から外れる。
-    snapped = {"x": x, "y": y, "z": z}
-    ties = tuple(
-        tie._replace(
-            offset=round(snapped[tie.dependent] - tie.coefficient * snapped[tie.lead], 10) + 0.0
-        )
-        for tie in classes.ties
-    )
+    #   結束の定数は `site_coord_classes` が上と同じ吸着後の点から決めている。
+    ties = classes.ties
     leads = {tie.lead for tie in ties}
     free_axes = tuple(axis for axis in "xyz" if axis in classes.free or axis in leads)
     return TopasSite(

@@ -69,6 +69,7 @@ def test_topas_symmetry_reexports_the_same_functions():
     for name in (
         "parse_symop", "site_symmetry_projector", "snap_to_special_position",
         "site_coord_axes", "free_coord_axes", "fixed_coord_axes", "site_symmetry_residual",
+        "site_coord_classes", "CoordTie", "SiteCoordClasses",
     ):
         assert getattr(symmetry, name) is getattr(site_symmetry, name), name
 

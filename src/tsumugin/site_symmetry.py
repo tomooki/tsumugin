@@ -234,8 +234,8 @@ def site_coord_axes(
 class CoordTie(NamedTuple):
     """結束した座標 1 本: ``dependent = coefficient · lead + offset`` (#250)。
 
-    ``offset`` は分類に渡した座標から決めた定数 (``(x, -x, z)`` を ``(0.2, 0.8, z)`` と書いた
-    CIF なら格子並進ぶんの ``1.0``)。特殊位置へ吸着した座標で決め直すのは呼び出し側の責任。
+    ``offset`` は分類に渡した座標を**特殊位置へ吸着してから**決めた定数 (``(x, -x, z)`` を
+    ``(0.2, 0.8, z)`` と書いた CIF なら格子並進ぶんの ``1.0``)。
     """
 
     dependent: str
@@ -281,7 +281,8 @@ def site_coord_classes(
     自由軸の行と列は他軸と混ざらず、固定軸の行は 0 なので、残りの軸 T の変位は
     ``P[T, :]`` の列空間に閉じる。その階数が 1 なら基底 ``v`` で
     ``d_j = (v_j / v_lead)·d_lead`` と書ける — 主軸は ``|v|`` 最大の軸 (係数が 1 を超えない;
-    同じ大きさなら x→y→z の順の先)。定数は ``position`` から ``p_j − 係数·p_lead``。
+    同じ大きさなら x→y→z の順の先)。定数は ``position`` を吸着した点 ``p`` から
+    ``p_j − 係数·p_lead`` (:func:`snap_to_special_position` と同じ ``tol``/``coord_error``)。
 
     GSAS-II の ``GetCSxinel`` が返す結束 (シフトの等値 ``dAy = (cy/cx)·dAx``) と同じ自由度で、
     TOPAS 経路はこれを ``=主軸 * 係数 + 定数;`` の参照式で書く (#250)。以前は結束した軸を
@@ -320,7 +321,13 @@ def site_coord_classes(
     #   任せると主軸が y/z に揺れて INP が非決定的になる。
     lead_pos = next(k for k, m in enumerate(magnitudes) if m >= magnitudes.max() - 1e-9)
     lead = tied[lead_pos]
-    point = np.asarray(position, dtype=float)
+    # 【定数は特殊位置へ吸着した座標から】: 4 桁の CIF の端数 (``(0.2000, 0.8001)``) で決めると
+    #   定数が 1.0001 になり、主軸を動かした瞬間に従属軸が特殊位置から外れる。同じ許容差で
+    #   吸着するので、呼び出し側が先に吸着していても結果は変わらない。
+    point = np.asarray(
+        snap_to_special_position(symops, position, tol=tol, coord_error=coord_error),
+        dtype=float,
+    )
     ties = []
     for k, index in enumerate(tied):
         if index == lead:

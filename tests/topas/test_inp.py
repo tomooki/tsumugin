@@ -1027,3 +1027,31 @@ def test_tied_members_of_a_position_group_follow_the_shared_lead():
     assert "prm Ph_pos_g0_x 0.3\n" in text
     assert "site K1 x =Ph_pos_g0_x; y =Ph_pos_g0_x; z =Ph_pos_g0_x; " in text
     assert "site K2 x =Ph_pos_g0_x + 0.01; y =Ph_pos_g0_x + 0.01; z =Ph_pos_g0_x + 0.01; " in text
+
+
+def test_a_negative_tie_on_a_compound_lead_is_parenthesised():
+    """主軸が式 (座標の等値の組の ``P + 0.01``) で係数が負/非 1 のとき、主軸を括弧で包む。
+
+    包まないと ``1 - P + 0.01`` (= 1 − P + 0.01) になり、従属軸が 0.02 ずれて特殊位置から外れる。
+    """
+    def member(label, x):
+        return TopasSite(
+            label, "O", Param(x, refine=True), Param(1.0 - x), Param(0.3),
+            free_coord_axes=("x", "z"), coord_ties=(CoordTie("y", "x", -1.0, 1.0),),
+        )
+
+    def doubled(label, x):
+        return TopasSite(
+            label, "O", Param(x / 2), Param(x, refine=True), Param(0.25),
+            free_coord_axes=("y",), coord_ties=(CoordTie("x", "y", 0.5, 0.0),),
+        )
+
+    phase = _tied_phase(
+        member("A", 0.2), member("B", 0.21), doubled("C", 0.4), doubled("D", 0.42),
+        position_groups=(("A", "B"), ("C", "D")),
+    )
+    text = TopasDocument(
+        histograms=(_histogram(),), phases=(phase,), results_path="r.txt",
+    ).render()
+    assert "site B x =Ph_pos_g0_x + 0.01; y =1 - (Ph_pos_g0_x + 0.01); " in text
+    assert "site D x =0.5 * (Ph_pos_g1_y + 0.02); y =Ph_pos_g1_y + 0.02; " in text

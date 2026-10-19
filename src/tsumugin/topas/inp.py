@@ -489,14 +489,15 @@ def _offset_expression(name: str, offset: float) -> str:
     if rounded == 0.0:
         return name
     sign = "+" if rounded > 0 else "-"
-    # 【固定小数で書く】: ``repr`` は小さな値を ``5e-05`` と指数表記にする。TOPAS の式で指数表記が
-    #   通るかは実測していないので、検証済みの形 (``0.1``) と同じ固定小数に揃える。
-    magnitude = f"{abs(rounded):.10f}".rstrip("0").rstrip(".")
-    return f"{name} {sign} {magnitude}"
+    return f"{name} {sign} {_plain_number(rounded)}"
 
 
 def _plain_number(value: float) -> str:
-    """式に埋める非負の数 (固定小数・末尾の 0 を落とす; `_offset_expression` と同じ書き方)。"""
+    """式に埋める ``|value|`` (10 桁で丸めた固定小数・末尾の 0 を落とす)。
+
+    【固定小数で書く】: ``repr`` は小さな値を ``5e-05`` と指数表記にする。TOPAS の式で指数表記が
+    通るかは実測していないので、検証済みの形 (``0.1``) と同じ固定小数に揃える。
+    """
     return f"{abs(round(value, 10)):.10f}".rstrip("0").rstrip(".")
 
 

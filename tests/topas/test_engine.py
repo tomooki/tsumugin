@@ -1564,19 +1564,30 @@ def test_coords_stage_moves_a_tied_site_through_its_lead_axis(monkeypatch, tmp_p
     assert "site K1 x T_K1_x 0.3 y =T_K1_x; z =T_K1_x; " in sent[1]
 
 
-def test_tied_axes_that_cannot_be_released_are_warned_not_silently_fixed(stub_driver, tmp_path):
-    """主軸 1 本で書けない結束 (像が 2 次元) は解放しない — が、**黙らない**:
-    ``ValidityReport.warnings`` と ledger に「解放できなかった軸」を残す (#250)。"""
-    stub_driver([30.0, 20.0])
-    ledger = Ledger()
+def _plane_tied_spec(tmp_path, **kw) -> PhaseSpec:
+    """A は 3 軸が平面 z = (x+y)/2 に結束 (主軸 1 本で書けない)、B は一般位置。"""
     spec = _tied_spec(
         tmp_path,
         ("x,y,z", "x,y,x+y-z"),
         ("A O 0.10000 0.30000 0.20000 1.000 0.01000",
          "B O 0.12300 0.45600 0.78900 1.000 0.01000"),
     )
+    return replace(spec, **kw)
+
+
+_WITH_COORDS = (
+    RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+    RefinementStage(label="S1", flags={"coords": True}),
+)
+
+
+def test_tied_axes_that_cannot_be_released_are_warned_not_silently_fixed(stub_driver, tmp_path):
+    """主軸 1 本で書けない結束 (像が 2 次元) は解放しない — が、**黙らない**:
+    ``ValidityReport.warnings`` と ledger に「解放できなかった軸」を残す (#250)。"""
+    stub_driver([30.0, 20.0])
+    ledger = Ledger()
     result = eng.run_topas_rietveld(
-        [_histogram()], [spec], recipe=_stages(("S0", 0), ("S1", 0)), ledger=ledger,
+        [_histogram()], [_plane_tied_spec(tmp_path)], recipe=_WITH_COORDS, ledger=ledger,
     )
     warned = [w for w in result.validity.warnings if "解放できなかった" in w]
     assert len(warned) == 1 and "T/A (x,y,z)" in warned[0], result.validity.warnings
@@ -1584,3 +1595,26 @@ def test_tied_axes_that_cannot_be_released_are_warned_not_silently_fixed(stub_dr
     entries = [e for e in ledger.entries if e.kind == "m12_topas_unreleased_coords"]
     assert len(entries) == 1
     assert entries[0].payload["atoms"] == ["T/A (x,y,z)"]
+
+
+@pytest.mark.parametrize(
+    ("spec_kw", "recipe"),
+    [
+        ({"frozen_coord_labels": ("A",)}, _WITH_COORDS),
+        ({}, (RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+              RefinementStage(label="S1", flags={"uiso": True}))),
+    ],
+    ids=["frozen by the user", "no coords stage"],
+)
+def test_unreleased_axes_are_not_reported_when_nothing_would_release_them(
+    stub_driver, tmp_path, spec_kw, recipe
+):
+    """利用者が凍結した原子・座標段の無いレシピでは、どちらのエンジンでも座標は動かない —
+    「エンジンの限界」として警告しない (意図した凍結をノイズで覆わない)。"""
+    stub_driver([30.0, 20.0])
+    ledger = Ledger()
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_plane_tied_spec(tmp_path, **spec_kw)], recipe=recipe, ledger=ledger,
+    )
+    assert not [w for w in result.validity.warnings if "解放できなかった" in w]
+    assert not [e for e in ledger.entries if e.kind == "m12_topas_unreleased_coords"]
