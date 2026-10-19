@@ -59,6 +59,14 @@ note = """
 決まるので空のまま (抽出 manifest の側に記録する)。
 """
 
+[entries."fit-then-judge-seval"]
+provenance = "synthetic"
+source = "fit-then-judge P0 §6.3 の S-eval (凍結後・H-pub 抽出後に生成): COD (CC0) の構造から GSAS-II calc-only で合成したパターンの生成器・計画・事例ごとの manifest"
+note = """
+種は drand round 6563450 の値から (凍結した規則)。計画は生成前に docs/tasks/fit-then-judge/s-eval.md で固定。
+パターン・CIF は results/ (gitignore)。manifest から再生成でき、sha256 で同一性を確かめる。
+"""
+
 [entries."fit-then-judge-hpub"]
 provenance = "public"
 source = "fit-then-judge P0 §3.2.1 の H-pub 候補一覧の生成スクリプト (RRUFF + COD のスナップショット 2026-10-13 を読む)"
