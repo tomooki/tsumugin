@@ -557,6 +557,66 @@ def resolve_uiso_targets(
     return [label for label in targets if label not in frozen] if frozen else targets
 
 
+#: 原子番号順の元素記号 (重原子から順に解放する "本気フィット" 手順の並び替えに使う)。
+ELEMENT_Z: "dict[str, int]" = {
+    sym: i + 1
+    for i, sym in enumerate(
+        "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
+        "Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce "
+        "Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn "
+        "Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf".split()
+    )
+}
+
+
+def atomic_number(raw: object) -> int:
+    """原子の type (例 ``"Fe+2"``) から原子番号を返す (不明は 0)。
+
+    元素記号は先頭 2 文字までを見て正規化する (価数付きの type があるため)。
+    """
+    sym = str(raw)[:2].strip().capitalize()
+    return ELEMENT_Z.get(sym, ELEMENT_Z.get(sym[:1].upper(), 0))
+
+
+def element_rank_labels(
+    element_of: "Mapping[str, object]", labels: "Sequence[str]", rank: object
+) -> "list[str]":
+    """``labels`` のうち **重い方から rank 番目の元素**に属するものだけを返す — **両エンジン共通**。
+
+    ``rank`` が bool (``{"coords": True}`` = 全解放) なら ``labels`` をそのまま返す。int なら
+    そのランクの元素だけ (存在しない rank は空 = その段は no-op)。順位は ``labels`` (= その段の
+    解放候補) に現れる元素の中で数える。
+
+    **それ以外の値は `ValueError`**。ここは以前 catch-all で ``labels`` を返していたが、
+    `recipe.build_serious_recipe` が用意する**未実装の展開宣言** (``element_expansion=
+    "heavy_first"`` の ``"heavy_first"``、``uiso_tiers`` の ``"shared"``/``"by_element"``/
+    ``"individual"``) がそこへ落ち、「重原子から順に 1 元素ずつ」と宣言した段が**黙って
+    1 段で全原子を解放する別物**になっていた (WS-3 3-3 未実装)。エンジンが解釈できない宣言は
+    大声で失敗させる (CLAUDE.md「呼べるが黙って間違う」の禁止)。② 入口でも
+    `mcp._recipe_spec` が同じ語彙を弾く。
+
+    GSAS (`engine._element_rank_labels`) と TOPAS (`topas.flags`) が別々に数えると、同じ
+    ``{"coords": 0}`` がバックエンドで別の原子を解放しうるので 1 つにしてある (#222)。
+    """
+    if isinstance(rank, bool):
+        return list(labels)
+    if not isinstance(rank, int):
+        raise ValueError(
+            f"元素ランクとして解釈できない値です: {rank!r}。bool (全解放) か int (ランク) の"
+            " いずれかを指定してください"
+            " (engine 側の展開が未実装の宣言値なら WS-3 3-3 の完了まで使えません)"
+        )
+
+    def _z(label: str) -> int:
+        return atomic_number(element_of.get(label, ""))
+
+    order = sorted({_z(lab) for lab in labels}, reverse=True)
+    if rank >= len(order):
+        return []
+    target = order[rank]
+    return [lab for lab in labels if _z(lab) == target]
+
+
 #: 原子ラベルを 1 つずつ並べる `PhaseSpec` のフィールド (`check_phase_spec_labels` の対象)。
 PHASE_SPEC_LABEL_FIELDS: "tuple[str, ...]" = (
     "free_occupancy_labels", "free_uiso_labels", "frozen_coord_labels", "frozen_uiso_labels",

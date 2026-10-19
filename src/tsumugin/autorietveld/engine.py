@@ -59,6 +59,7 @@ from .diagnostics import (
     split_weak_variables,
 )
 from .model import (
+    ELEMENT_Z,
     AutoRietveldResult,
     CellEsd,
     CoordEsd,
@@ -71,8 +72,10 @@ from .model import (
     StabilityOptions,
     StageResult,
     ValidityReport,
+    atomic_number,
     check_phase_spec_labels,
     check_unique_atom_labels,
+    element_rank_labels,
     resolve_uiso_targets,
 )
 from .blas import blas_thread_report, with_blas_threads
@@ -813,53 +816,18 @@ def _phase_atom_info(ph, spec: PhaseSpec) -> dict:
     }
 
 
-#: 原子番号順の元素記号 (重原子から順に解放する "本気フィット" 手順の並び替えに使う)。
-_Z_ORDER: dict[str, int] = {
-    sym: i + 1
-    for i, sym in enumerate(
-        "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
-        "Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce "
-        "Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn "
-        "Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf".split()
-    )
-}
+#: 原子番号順の元素記号 (本体は `model.ELEMENT_Z` — TOPAS 経路と共有する 1 箇所, #222)。
+_Z_ORDER: dict[str, int] = ELEMENT_Z
 
 
 def _element_rank_labels(info: dict, labels: "list[str]", rank: object) -> "list[str]":
     """``labels`` のうち **重い方から rank 番目の元素**に属するものだけを返す。
 
-    ``rank`` が bool (``{"coords": True}`` = 全解放) なら ``labels`` をそのまま返す。int なら
-    そのランクの元素だけ (存在しない rank は空 = その段は no-op)。元素記号は先頭 2 文字までを
-    見て正規化する (GSAS の type は "Fe+2" のように価数付きのことがある)。
-
-    **それ以外の値は `ValueError`**。ここは以前 catch-all で ``labels`` を返していたが、
-    `recipe.build_serious_recipe` が用意する**未実装の展開宣言** (``element_expansion=
-    "heavy_first"`` の ``"heavy_first"``、``uiso_tiers`` の ``"shared"``/``"by_element"``/
-    ``"individual"``) がそこへ落ち、「重原子から順に 1 元素ずつ」と宣言した段が**黙って
-    1 段で全原子を解放する別物**になっていた (WS-3 3-3 未実装)。engine が解釈できない宣言は
-    大声で失敗させ、既存の例外 → chi2=inf → revert → ledger ``m7_stage_error`` 経路に載せる
-    (CLAUDE.md「呼べるが黙って間違う」の禁止)。② 入口でも `mcp._recipe_spec` が同じ語彙を弾く。
+    規約の本体は `model.element_rank_labels` (TOPAS 経路と共有する 1 箇所, #222)。bool は全解放、
+    int はそのランクの元素だけ、それ以外は `ValueError` (未実装の展開宣言を黙って全解放に
+    化けさせない)。
     """
-    if isinstance(rank, bool):
-        return list(labels)
-    if not isinstance(rank, int):
-        raise ValueError(
-            f"元素ランクとして解釈できない値です: {rank!r}。bool (全解放) か int (ランク) の"
-            " いずれかを指定してください"
-            " (engine 側の展開が未実装の宣言値なら WS-3 3-3 の完了まで使えません)"
-        )
-    element_of = info.get("element_of") or {}
-
-    def _z(label: str) -> int:
-        raw = str(element_of.get(label, ""))
-        sym = raw[:2].strip().capitalize()
-        return _Z_ORDER.get(sym, _Z_ORDER.get(sym[:1].upper(), 0))
-
-    order = sorted({_z(lab) for lab in labels}, reverse=True)
-    if rank >= len(order):
-        return []
-    target = order[rank]
-    return [lab for lab in labels if _z(lab) == target]
+    return element_rank_labels(info.get("element_of") or {}, labels, rank)
 
 
 
@@ -1575,8 +1543,7 @@ def _setup_constraints(gpx, g2phases, g2hists, specs, getcsxinel=None) -> None:
 
 def _atomic_number(raw: str) -> int:
     """GSAS の原子 type (例 "Fe+2") から原子番号を返す (不明は 0)。"""
-    sym = str(raw)[:2].strip().capitalize()
-    return _Z_ORDER.get(sym, _Z_ORDER.get(sym[:1].upper(), 0))
+    return atomic_number(raw)
 
 
 def _polar_origin_plan(g2phases, specs, getcsxinel=None) -> list[tuple]:
