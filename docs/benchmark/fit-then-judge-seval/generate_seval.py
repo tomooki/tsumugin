@@ -283,6 +283,30 @@ def missing_form_factors(symbols: Sequence[str], lookup: Callable[[str], bool] |
     return sorted({sym for sym in symbols if not lookup(sym)})
 
 
+#: 真値の Uiso の許す範囲 (Å²)。0 (異方性しか無い CIF の読み残し) では Uiso の注入が下限 0.001 で潰れる
+UISO_RANGE = (0.001, 0.1)
+
+
+def uiso_out_of_range(values: Sequence[float]) -> bool:
+    lo, hi = UISO_RANGE
+    return any(not (lo < float(u) < hi) for u in values)
+
+
+def gsas_can_read(cif_path: Path) -> bool:
+    """GSAS-II の CIF の読み込みが通るか (非標準のセッティング記号などで読めない CIF を採らない)。"""
+    import tempfile
+
+    from GSASII import GSASIIscriptable as G2sc
+
+    with tempfile.TemporaryDirectory(prefix="tsumugin-seval-read-") as tmp:
+        try:
+            gpx = G2sc.G2Project(newgpx=str(Path(tmp) / "probe.gpx"))
+            gpx.add_phase(str(cif_path), phasename="P", fmthint="CIF")
+        except Exception:  # noqa: BLE001
+            return False
+    return True
+
+
 def examine(cif: Path, sg_number: int) -> tuple[object | None, dict | str]:
     """CIF を検査して (射影した構造, 型) か (None, 理由)。中身の値は表示しない。"""
     from tsumugin.autorietveld.cif_normalize import read_structure_cif, write_gsas_cif
@@ -303,6 +327,8 @@ def examine(cif: Path, sg_number: int) -> tuple[object | None, dict | str]:
         return None, "partial occupancy"
     if missing_form_factors([a.type_symbol for a in s.atoms]):
         return None, "no X-ray form factor in GSAS"
+    if uiso_out_of_range([a.uiso for a in s.atoms]):
+        return None, "Uiso out of range"
     try:
         s = _snap(s)
     except Exception as exc:  # noqa: BLE001
@@ -313,6 +339,8 @@ def examine(cif: Path, sg_number: int) -> tuple[object | None, dict | str]:
     tied = any(has_tied_axes(s.symops, (a.x, a.y, a.z)) for a in s.atoms)
     tmp = cif.with_suffix(".snap.cif")
     write_gsas_cif(s, tmp, phase_name="P")
+    if not gsas_can_read(tmp):
+        return None, "GSAS cannot read the CIF"
     fake = SimpleNamespace(
         refined_cells={"P": (s.a, s.b, s.c, s.alpha, s.beta, s.gamma)},
         atom_coords={"P": {a.label: (a.x, a.y, a.z) for a in s.atoms}},

@@ -156,3 +156,9 @@ def test_type_symbols_without_a_gsas_form_factor_are_reported(g):
     norm = {"Pt3+": "Pt+3", "O2-": "O-2", "Pt": "Pt"}
     missing = g.missing_form_factors(["Pt3+", "O2-", "Pt"], lookup=lambda s: norm.get(s, s) in table)
     assert missing == ["Pt3+"]
+
+
+def test_uiso_must_be_physical_for_the_truth(g):
+    assert g.uiso_out_of_range([0.0, 0.01])
+    assert g.uiso_out_of_range([0.2])
+    assert not g.uiso_out_of_range([0.005, 0.03])
