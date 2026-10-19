@@ -1204,7 +1204,11 @@ _M7 = Path("docs/benchmark/testdata/m7")
 #: S7 Lorentzian / S8 非対称が受理されるようになった。⚠ その結果 **validity は fail に
 #: なった** (CaF2 の Uiso < 0) — 以前 pass だったのは Uiso 段が revert されていたからで、
 #: 調整済み設定と同じ既知の状態が既定でも表に出ただけである (Rwp だけで合格にしない)。
-_T4_RWP_MEASURED = 32.95
+#:
+#: **2026-10-19 (#250) で 32.95 → 32.74%**。NAC (I2₁3) の Al1/Na1/F3 は結束した特殊位置
+#: (x,x,x) で、それまで TOPAS は一度も解放していなかった (GSAS は解放する)。S4 coords の母数が
+#: 3 増え (40 → 43)、3 原子に座標 esd が付くようになった。validity は変わらず fail (CaF2 Uiso)。
+_T4_RWP_MEASURED = 32.74
 _T4_RWP_CEILING = 34.0
 #: 同条件での観測点数 (11BM 2.5-32° + PG3-1066 11750-103794 µs + PG3-2665 全域)。
 _T4_N_OBS = 40150
@@ -1443,7 +1447,7 @@ def test_benchmark_t4_tuned_configuration():
         background_coeffs=20,
         seed_profile=True,
     )
-    assert result.final_rwp < 21.0, f"Rwp {result.final_rwp:.2f} (実測 19.25, GSAS ~12.8)"
+    assert result.final_rwp < 21.0, f"Rwp {result.final_rwp:.2f} (実測 19.23, GSAS ~12.8)"
     assert result.histogram_rwp[0] < 10.0, "放射光の種付けが効いていない (実測 8.68)"
     assert not result.validity.passed, (
         "CaF2 の Uiso が負でなくなった — 記録を更新すること (この赤旗は既知の状態の固定)"
@@ -1497,3 +1501,120 @@ def test_ledger_uses_the_same_revert_reason_vocabulary_as_the_result(stub_driver
     entries = [e.payload for e in ledger.entries if e.kind == "m12_topas_stage"]
     assert [e["revert_reason"] for e in entries] == [s.revert_reason for s in result.stage_results]
     assert [e["revert_reason"] for e in entries] == [None, "error"]
+
+
+# ---------------- 結束した特殊位置 (#250) ----------------
+
+_TIED_CIF = """\
+data_tied
+_cell_length_a    10.20000
+_cell_length_b    10.20000
+_cell_length_c    10.20000
+_cell_angle_alpha 90.0000
+_cell_angle_beta  90.0000
+_cell_angle_gamma 90.0000
+_symmetry_space_group_name_H-M   'P 1'
+_symmetry_Int_Tables_number      1
+loop_
+ _symmetry_equiv_pos_as_xyz
+ {ops}
+loop_
+ _atom_site_label
+ _atom_site_type_symbol
+ _atom_site_fract_x
+ _atom_site_fract_y
+ _atom_site_fract_z
+ _atom_site_occupancy
+ _atom_site_U_iso_or_equiv
+ {atoms}
+"""
+
+
+def _tied_spec(tmp_path, ops, atoms) -> PhaseSpec:
+    path = tmp_path / "tied.cif"
+    path.write_text(
+        _TIED_CIF.format(ops="\n ".join(f"'{op}'" for op in ops), atoms="\n ".join(atoms)),
+        encoding="ascii",
+    )
+    return PhaseSpec(structure_path=str(path), phase_name="T")
+
+
+def test_coords_stage_moves_a_tied_site_through_its_lead_axis(monkeypatch, tmp_path):
+    """★実行経路で: 座標段の INP は (x,x,x) の主軸を解放し、従属軸を式で書く (#250)。"""
+    sent: list[str] = []
+
+    def fake_run_tc(inp_text, **kwargs):
+        sent.append(inp_text)
+        return _FakeRun(30.0 - len(sent))
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    spec = _tied_spec(
+        tmp_path,
+        ("x,y,z", "z,x,y", "y,z,x", "y,x,z", "x,z,y", "z,y,x"),
+        ("K1 K 0.30000 0.30000 0.30000 0.250 0.02000",),
+    )
+    eng.run_topas_rietveld(
+        [_histogram()], [spec],
+        recipe=(
+            RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+            RefinementStage(label="S1", flags={"coords": True}),
+        ),
+    )
+    assert "site K1 x !T_K1_x 0.3 y =T_K1_x; z =T_K1_x; " in sent[0]
+    assert "site K1 x T_K1_x 0.3 y =T_K1_x; z =T_K1_x; " in sent[1]
+
+
+def _plane_tied_spec(tmp_path, **kw) -> PhaseSpec:
+    """A は 3 軸が平面 z = (x+y)/2 に結束 (主軸 1 本で書けない)、B は一般位置。"""
+    spec = _tied_spec(
+        tmp_path,
+        ("x,y,z", "x,y,x+y-z"),
+        ("A O 0.10000 0.30000 0.20000 1.000 0.01000",
+         "B O 0.12300 0.45600 0.78900 1.000 0.01000"),
+    )
+    return replace(spec, **kw)
+
+
+_WITH_COORDS = (
+    RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+    RefinementStage(label="S1", flags={"coords": True}),
+)
+
+
+def test_tied_axes_that_cannot_be_released_are_warned_not_silently_fixed(stub_driver, tmp_path):
+    """主軸 1 本で書けない結束 (像が 2 次元) は解放しない — が、**黙らない**:
+    ``ValidityReport.warnings`` と ledger に「解放できなかった軸」を残す (#250)。"""
+    stub_driver([30.0, 20.0])
+    ledger = Ledger()
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_plane_tied_spec(tmp_path)], recipe=_WITH_COORDS, ledger=ledger,
+    )
+    warned = [w for w in result.validity.warnings if "解放できなかった" in w]
+    assert len(warned) == 1 and "T/A (x,y,z)" in warned[0], result.validity.warnings
+    assert "T/B" not in warned[0]
+    entries = [e for e in ledger.entries if e.kind == "m12_topas_unreleased_coords"]
+    assert len(entries) == 1
+    assert entries[0].payload["atoms"] == ["T/A (x,y,z)"]
+
+
+@pytest.mark.parametrize(
+    ("spec_kw", "recipe"),
+    [
+        ({"frozen_coord_labels": ("A",)}, _WITH_COORDS),
+        ({}, (RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+              RefinementStage(label="S1", flags={"uiso": True}))),
+    ],
+    ids=["frozen by the user", "no coords stage"],
+)
+def test_unreleased_axes_are_not_reported_when_nothing_would_release_them(
+    stub_driver, tmp_path, spec_kw, recipe
+):
+    """利用者が凍結した原子・座標段の無いレシピでは、どちらのエンジンでも座標は動かない —
+    「エンジンの限界」として警告しない (意図した凍結をノイズで覆わない)。"""
+    stub_driver([30.0, 20.0])
+    ledger = Ledger()
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_plane_tied_spec(tmp_path, **spec_kw)], recipe=recipe, ledger=ledger,
+    )
+    assert not [w for w in result.validity.warnings if "解放できなかった" in w]
+    assert not [e for e in ledger.entries if e.kind == "m12_topas_unreleased_coords"]

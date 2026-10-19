@@ -512,3 +512,21 @@ def test_po_line_key_reads_both_the_short_and_the_refined_form():
     ) == ("po_P_h0", 4)
     assert po_line_key("PO_Spherical_Harmonics(po_P_h0, 40)") == ("po_P_h0", 40)
     assert po_line_key("scale_pks = AL_Cyl_Corr(mur_h0) Cos(Th)^2;") is None
+
+
+def test_coords_release_the_lead_of_a_tied_site_and_leave_its_dependents_as_equations():
+    """★(x,x,x): 座標段は主軸 x だけを解放し、y・z は主軸の式のまま (#250)。
+
+    以前は自由軸が空で、座標段を通っても (x,x,x) は CIF の値から一度も動かなかった。
+    """
+    from tsumugin.site_symmetry import CoordTie
+
+    site = TopasSite(
+        "K1", "K", Param(0.3), Param(0.3), Param(0.3), free_coord_axes=("x",),
+        coord_ties=(CoordTie("y", "x", 1.0, 0.0), CoordTie("z", "x", 1.0, 0.0)),
+    )
+    doc = _doc(phase=_phase(sites=(site,)))
+    out = apply_stage(doc, RefinementStage(label="S", flags={"coords": True}))
+    (released,) = out.phases[0].sites
+    assert (released.x.refine, released.y.refine, released.z.refine) == (True, False, False)
+    assert " x P_K1_x 0.3 y =P_K1_x; z =P_K1_x; " in out.render()

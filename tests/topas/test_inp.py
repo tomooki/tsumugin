@@ -914,3 +914,144 @@ def test_carried_values_do_not_reach_across_line_breaks():
     text = doc.render()
     assert "   prm !foo_h0 0.7 min 0 max 1\n" in text
     assert "   foo_h0\n   2.0\n" in text, "次の行の数値を書き換えた"
+
+
+# ---------------- 結束した特殊位置 (#250) ----------------
+
+from tsumugin.site_symmetry import CoordTie  # noqa: E402
+
+
+def _tied_phase(*sites: TopasSite, **kw) -> TopasPhase:
+    return TopasPhase(
+        phase_name="Ph",
+        space_group="Fm-3m",
+        cell={"a": Param(10.2), "b": Param.reference("Get(a)"), "c": Param.reference("Get(a)")},
+        sites=sites,
+        **kw,
+    )
+
+
+def _xxx(label="K1", value=0.3, *, refine=False, **kw) -> TopasSite:
+    """(x,x,x): 主軸 x、y = x・z = x。"""
+    return TopasSite(
+        label, "K", Param(value, refine=refine), Param(value), Param(value),
+        free_coord_axes=("x",),
+        coord_ties=(CoordTie("y", "x", 1.0, 0.0), CoordTie("z", "x", 1.0, 0.0)),
+        **kw,
+    )
+
+
+def test_tied_axes_are_written_as_equations_of_the_lead_axis():
+    """★従属軸は主軸の**式**で書く — 主軸 1 変数が動けば全軸が特殊位置の上を動く (#250)。"""
+    text = TopasDocument(
+        histograms=(_histogram(),), phases=(_tied_phase(_xxx(refine=True)),),
+        results_path="r.txt",
+    ).render()
+    assert "      site K1 x Ph_K1_x 0.3 y =Ph_K1_x; z =Ph_K1_x; " in text
+
+
+def test_the_lead_axis_is_named_even_without_a_results_file():
+    """従属軸が名前で参照するので、主軸には結果出力の有無によらず名前が要る。
+
+    無名の ``@ 0.3`` だと ``y =?;`` の参照先が無く、INP が書けない。
+    """
+    text = TopasDocument(
+        histograms=(_histogram(),), phases=(_tied_phase(_xxx(refine=True)),),
+    ).render()
+    assert "      site K1 x Ph_K1_x 0.3 y =Ph_K1_x; z =Ph_K1_x; " in text
+
+
+@pytest.mark.parametrize(
+    ("tie", "x", "y", "expected"),
+    [
+        (CoordTie("y", "x", -1.0, 1.0), 0.2, 0.8, "y =1 - Ph_A_x;"),
+        (CoordTie("y", "x", -1.0, 0.0), 0.2, -0.2, "y =0 - Ph_A_x;"),
+        (CoordTie("x", "y", 0.5, 0.0), 0.2, 0.4, "x =0.5 * Ph_A_y;"),
+        (CoordTie("y", "x", 1.0, 0.5), 0.1, 0.6, "y =Ph_A_x + 0.5;"),
+        (CoordTie("y", "x", 2.0, -0.25), 0.2, 0.15, "y =2 * Ph_A_x - 0.25;"),
+    ],
+)
+def test_tie_equations_keep_coefficient_and_offset(tie, x, y, expected):
+    """係数と定数 (格子並進ぶん) を式に残す。符号を数値にくっつけない — 持ち越しの置換
+    (「名前 + 空白 + 数値」= 宣言) と誤認されないため (`_offset_expression` と同じ規律)。"""
+    lead = tie.lead
+    site = TopasSite(
+        "A", "O", Param(x, refine=lead == "x"), Param(y, refine=lead == "y"), Param(0.3),
+        free_coord_axes=(lead, "z"), coord_ties=(tie,),
+    )
+    text = TopasDocument(
+        histograms=(_histogram(),), phases=(_tied_phase(site),), results_path="r.txt",
+        carried_values={f"Ph_A_{lead}": 0.21},
+    ).render()
+    assert f" {expected} " in text, text
+    assert f"{lead} Ph_A_{lead} 0.21 " in text, "主軸の宣言に持ち越し値が入っていない"
+
+
+def test_released_lead_publishes_every_tied_axis_with_an_esd():
+    """主軸を解放した段では、従属軸も ``coord`` (値 + esd) で出す — ``Out`` は式を取り、
+    esd は主軸から伝播する。凍結中は ``coord_unrefined`` (値だけ)。"""
+    for refine, kind in ((True, "coord"), (False, "coord_unrefined")):
+        text = TopasDocument(
+            histograms=(_histogram(),), phases=(_tied_phase(_xxx(refine=refine)),),
+            results_path="r.txt",
+        ).render()
+        records = re.findall(
+            r'Out\(([^,]+), "(coord(?:_unrefined)?)\\tPh\\tK1\\t([xyz])\\t', text
+        )
+        assert sorted(records) == sorted(
+            [("Ph_K1_x", kind, "x"), ("Ph_K1_x", kind, "y"), ("Ph_K1_x", kind, "z")]
+        ), records
+
+
+def test_joint_hoists_only_the_lead_axis():
+    """joint は主軸だけを大域 ``prm`` に持ち上げ、従属軸はその名前の式。従属軸の ``prm`` を
+    宣言すると、どこからも参照されない座標変数が残る (解放されれば結果に効かない精密化対象)。"""
+    text = TopasDocument(
+        histograms=(_histogram(), TopasHistogram(data_path="n.xye", background=Param(0.0))),
+        phases=(_tied_phase(_xxx(refine=True)),), results_path="r.txt",
+    ).render()
+    assert "prm Ph_K1_x 0.3\n" in text
+    assert "Ph_K1_y" not in text and "Ph_K1_z" not in text
+    assert text.count(" x =Ph_K1_x; y =Ph_K1_x; z =Ph_K1_x; ") == 2
+
+
+def test_tied_members_of_a_position_group_follow_the_shared_lead():
+    """座標の等値の組: 主軸は組の共有 ``prm`` (相対位置つき)、従属軸はその式に従う。"""
+    phase = _tied_phase(
+        _xxx("K1", 0.3, refine=True), _xxx("K2", 0.31, refine=True),
+        position_groups=(("K1", "K2"),),
+    )
+    text = TopasDocument(
+        histograms=(_histogram(),), phases=(phase,), results_path="r.txt",
+    ).render()
+    assert "prm Ph_pos_g0_x 0.3\n" in text
+    assert "site K1 x =Ph_pos_g0_x; y =Ph_pos_g0_x; z =Ph_pos_g0_x; " in text
+    assert "site K2 x =Ph_pos_g0_x + 0.01; y =Ph_pos_g0_x + 0.01; z =Ph_pos_g0_x + 0.01; " in text
+
+
+def test_a_negative_tie_on_a_compound_lead_is_parenthesised():
+    """主軸が式 (座標の等値の組の ``P + 0.01``) で係数が負/非 1 のとき、主軸を括弧で包む。
+
+    包まないと ``1 - P + 0.01`` (= 1 − P + 0.01) になり、従属軸が 0.02 ずれて特殊位置から外れる。
+    """
+    def member(label, x):
+        return TopasSite(
+            label, "O", Param(x, refine=True), Param(1.0 - x), Param(0.3),
+            free_coord_axes=("x", "z"), coord_ties=(CoordTie("y", "x", -1.0, 1.0),),
+        )
+
+    def doubled(label, x):
+        return TopasSite(
+            label, "O", Param(x / 2), Param(x, refine=True), Param(0.25),
+            free_coord_axes=("y",), coord_ties=(CoordTie("x", "y", 0.5, 0.0),),
+        )
+
+    phase = _tied_phase(
+        member("A", 0.2), member("B", 0.21), doubled("C", 0.4), doubled("D", 0.42),
+        position_groups=(("A", "B"), ("C", "D")),
+    )
+    text = TopasDocument(
+        histograms=(_histogram(),), phases=(phase,), results_path="r.txt",
+    ).render()
+    assert "site B x =Ph_pos_g0_x + 0.01; y =1 - (Ph_pos_g0_x + 0.01); " in text
+    assert "site D x =0.5 * (Ph_pos_g1_y + 0.02); y =Ph_pos_g1_y + 0.02; " in text

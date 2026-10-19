@@ -482,3 +482,98 @@ def test_atoms_built_in_code_keep_the_default_tolerance():
     )
     site = structure_to_topas_phase(struct, "FAP").sites[0]
     assert (site.x.value, site.y.value) == (0.333, 0.667)
+
+
+# ---------------- 結束した特殊位置 (#250) ----------------
+
+#: 立方晶 3m のサイト対称 (Fm-3m の 32f (x,x,x) を生成する 3 回軸 [111] + 鏡映)。
+_CUBIC_3M = ("x,y,z", "z,x,y", "y,z,x", "y,x,z", "x,z,y", "z,y,x")
+
+
+def _cubic(atoms, symops=_CUBIC_3M) -> Structure:
+    return Structure(
+        a=10.2, b=10.2, c=10.2, alpha=90.0, beta=90.0, gamma=90.0,
+        spacegroup_hm="F m -3 m", it_number=225, atoms=atoms, symops=symops,
+    )
+
+
+def test_tied_site_releases_its_lead_axis_and_records_the_ties():
+    """★(x,x,x) は**主軸 x を解放対象**にし、y・z は x への結束として運ぶ (#250)。
+
+    以前は自由軸が空 (= 座標段で一度も動かない) で、TOPAS だけが K を CIF の値に固定したまま
+    占有率を精密化し、GSAS と K 量が系統的にずれた。
+    """
+    site = structure_to_topas_phase(
+        _cubic((Atom(label="K1", type_symbol="K", x=0.3, y=0.3, z=0.3, occ=0.25, uiso=0.02),)),
+        "KMnHCF",
+    ).sites[0]
+    assert site.free_coord_axes == ("x",)
+    assert site.fixed_coord_axes == ()
+    assert {(t.dependent, t.lead, t.coefficient, t.offset) for t in site.coord_ties} == {
+        ("y", "x", 1.0, 0.0), ("z", "x", 1.0, 0.0),
+    }
+    assert site.unreleased_coord_axes == ()
+
+
+def test_tie_offsets_come_from_the_snapped_coordinates():
+    """定数は**吸着後**の座標から決める — 4 桁の CIF の端数を式に持ち込まない。
+
+    ``(0.2000, 0.8001, z)`` を鏡映 ``-y,-x,z`` 上の点として吸着すると ``(0.19995, 0.80005)`` で、
+    y = 1 − x の定数は**ちょうど 1**。吸着前の値で決めると 1.0001 になり、主軸を動かした瞬間に
+    特殊位置から外れる。
+    """
+    struct = _cubic(
+        (Atom(label="A", type_symbol="O", x=0.2, y=0.8001, z=0.3, occ=1.0, uiso=0.01,
+              coord_error=(0.5e-4, 0.5e-4, 0.5e-4)),),
+        symops=("x,y,z", "-y,-x,z"),
+    )
+    site = structure_to_topas_phase(struct, "P").sites[0]
+    (tie,) = site.coord_ties
+    assert (tie.dependent, tie.lead, tie.coefficient) == ("y", "x", -1.0)
+    assert tie.offset == pytest.approx(1.0, abs=1e-12)
+    assert site.y.value == pytest.approx(tie.coefficient * site.x.value + tie.offset, abs=1e-12)
+    assert site.free_coord_axes == ("x", "z")
+
+
+def test_a_tie_that_cannot_be_written_is_carried_as_unreleased():
+    """像が 2 次元の結束は書けない — **解放できなかった軸**としてサイトに残す (警告の材料)。"""
+    site = structure_to_topas_phase(
+        _cubic(
+            (Atom(label="A", type_symbol="O", x=0.1, y=0.3, z=0.2, occ=1.0, uiso=0.01),),
+            symops=("x,y,z", "x,y,x+y-z"),
+        ),
+        "P",
+    ).sites[0]
+    assert site.free_coord_axes == ()
+    assert site.coord_ties == ()
+    assert site.unreleased_coord_axes == ("x", "y", "z")
+
+
+def test_position_groups_refuse_members_tied_differently():
+    """座標の等値を張る組は、自由軸だけでなく**結束の形も**揃っていなければならない。
+
+    (x,-x,z) と (x,x,z) は自由軸 (x の主軸と z) が同じでも、主軸を 1 つの共有変数にすると
+    従属軸が逆向きに動き、どちらかが特殊位置から外れる。定数だけ違う結束 (格子並進ぶん) は
+    同じ形なので組めてよい。
+    """
+    from tsumugin.autorietveld.model import PhaseSpec
+    from tsumugin.errors import InvalidPhaseSpecError
+
+    ops = ("x,y,z", "-y,-x,z", "y,x,z", "-x,-y,z")
+    atoms = {
+        "A": Atom(label="A", type_symbol="O", x=0.2, y=-0.2, z=0.3, occ=1.0, uiso=0.01),
+        "B": Atom(label="B", type_symbol="O", x=0.2, y=0.8, z=0.3, occ=1.0, uiso=0.01),
+        "C": Atom(label="C", type_symbol="O", x=0.3, y=0.3, z=0.3, occ=1.0, uiso=0.01),
+    }
+
+    def build(*labels):
+        return structure_to_topas_phase(
+            _cubic(tuple(atoms.values()), symops=ops),
+            "P",
+            spec=PhaseSpec(structure_path="unused.cif", phase_name="P",
+                           position_equiv_groups=(labels,)),
+        )
+
+    assert build("A", "B").position_groups == (("A", "B"),)
+    with pytest.raises(InvalidPhaseSpecError, match="結束"):
+        build("A", "C")

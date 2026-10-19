@@ -347,6 +347,33 @@ def run_topas_rietveld(
             #   境界を越える。段のループの外 (精密化の前) なので段の revert には吸われない。
             raise TopasInputError(f"TOPAS の入力から INP を組めません: {exc}") from exc
 
+        # 【解放できない結束軸を黙らない】 (#250): 主軸 1 本に書けない結束 (像が 2 次元以上) は
+        #   座標段でも動かない。GSAS は GetCSxinel で動かすので、エンジン間で精密化される変数が
+        #   食い違う — 以前の (x,x,x) と同じ欠陥を、せめて結果と ledger に見えるようにする。
+        #   座標を解放する段が無い・利用者が凍結した原子は、どちらのエンジンでも動かないので
+        #   言わない (意図した凍結を「エンジンの限界」と読ませない)。
+        releases_coords = any(
+            stage.flags.get("coords") not in (None, False) for stage in stages
+        )
+        unreleased = [
+            f"{phase.phase_name}/{site.label} ({','.join(site.unreleased_coord_axes)})"
+            for phase in doc.phases
+            for site in phase.sites
+            if releases_coords
+            and site.unreleased_coord_axes
+            and site.label not in phase.frozen_coord_labels
+        ]
+        if unreleased:
+            unsupported_warnings.append(
+                "サイト対称で結束した座標軸のうち、主軸 1 本の式で書けず解放できなかったものが"
+                "あります (座標段でも動かず、GSAS とは精密化される変数が違います): "
+                + "; ".join(unreleased)
+            )
+            if ledger is not None:
+                ledger.append(
+                    "m12_topas_unreleased_coords", {"atoms": unreleased, "backend": _BACKEND}
+                )
+
         stage_results: list[StageResult] = []
         inf_cause: str | None = None  # rwp を inf にした原因 (revert 理由の記録用)
         # 【直前の**受理済み**状態】: 段方針 (`autorietveld.stagepolicy`) は gof/母数も見る —

@@ -30,6 +30,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Sequence
 
+from ..site_symmetry import CoordTie
+
 __all__ = [
     "Param",
     "PhaseHistogramTerms",
@@ -180,19 +182,34 @@ class TopasSite:
     beq: Param = field(default_factory=lambda: Param(1.0))
     """等方性温度因子 B。**Uiso とは B = 8π²·Uiso の関係** (換算は topas.structure が担う)。"""
     free_coord_axes: tuple[str, ...] = ()
-    """**独立に解放してよい**座標軸 (``"x"``/``"y"``/``"z"``)。
+    """**独立に解放してよい**座標軸 (``"x"``/``"y"``/``"z"``)。結束の**主軸**を含む。
 
     サイト対称で固定される成分 (鏡面上の ``y = 1/4`` など) や、他軸と結束する成分を
-    解放すると**対称性が壊れる**。しかも Rwp は下がることがあるので静かに間違った構造へ
+    独立に解放すると**対称性が壊れる**。しかも Rwp は下がることがあるので静かに間違った構造へ
     行き着く。GSAS 経路の ``GSASIIspc.GetCSxinel`` に相当する情報で、`topas.symmetry` が
     対称操作から求める。空なら座標を解放しない (判定できないときは触らない)。
+
+    結束した軸 (``(x,x,x)`` の y/z) はここに入らず :attr:`coord_ties` の従属軸として主軸の式で
+    書かれる — 主軸を解放すれば特殊位置の上を動く (#250)。
     """
     fixed_coord_axes: tuple[str, ...] = ()
     """サイト対称で**値が厳密に固定される**座標軸 (``GetCSxinel`` の ``0``)。
 
     結果の座標 esd で ``0.0`` (「厳密にこの値」= 真の陳述) を名乗ってよい軸
     (`AutoRietveldResult.atom_coord_esd` の 3 状態)。:attr:`free_coord_axes` の補集合では
-    ない — 結束した軸は解放しないが固定でもない。空なら固定とは言わない (判定できないとき)。
+    ない — 結束した軸は独立に解放しないが固定でもない。空なら固定とは言わない (判定できないとき)。
+    """
+    coord_ties: tuple[CoordTie, ...] = ()
+    """主軸に結束した従属軸 (``dependent = coefficient·lead + offset``, #250)。
+
+    INP では従属軸を ``=主軸 * 係数 + 定数;`` の参照式で書く (主軸の名前は描画時に決まる —
+    joint の持ち上げや座標の等値の組で変わるため)。主軸は :attr:`free_coord_axes` に入る。
+    定数は特殊位置へ吸着した座標から決めたもの (`structure._site`)。
+    """
+    unreleased_coord_axes: tuple[str, ...] = ()
+    """結束しているが主軸 1 本で書けず、**解放できなかった**軸 (結束が 2 次元以上 — 稀)。
+
+    黙って固定しない: engine が ``ValidityReport.warnings`` と ledger に残す (#250)。
     """
 
     def with_updates(self, **kw: object) -> "TopasSite":
@@ -405,11 +422,13 @@ def _shared_prm_plan(
             declare(name, param)
         for site in phase.sites:
             label = site_slugs[site.label]
+            dependents = _dependent_axes(site)
             for axis, param in (("x", site.x), ("y", site.y), ("z", site.z)):
                 # 【結束した座標は持ち上げない】: `_group_prm_plan` が組の共有 prm にしている。
                 #   個別にも宣言すると、どこからも参照されない座標 prm が残る (解放されれば
                 #   結果に効かない精密化対象になり、結束が二重に書かれた INP になる)。
-                if param.is_reference or (site.label, axis) in grouped:
+                #   サイト対称の従属軸 (#250) も同じ — 主軸の式で書くので変数を持たない。
+                if param.is_reference or (site.label, axis) in grouped or axis in dependents:
                     continue
                 name = f"{stem}_{label}_{axis}"
                 mapping[(phase.phase_name, f"site.{site.label}.{axis}")] = name
@@ -470,10 +489,44 @@ def _offset_expression(name: str, offset: float) -> str:
     if rounded == 0.0:
         return name
     sign = "+" if rounded > 0 else "-"
-    # 【固定小数で書く】: ``repr`` は小さな値を ``5e-05`` と指数表記にする。TOPAS の式で指数表記が
-    #   通るかは実測していないので、検証済みの形 (``0.1``) と同じ固定小数に揃える。
-    magnitude = f"{abs(rounded):.10f}".rstrip("0").rstrip(".")
-    return f"{name} {sign} {magnitude}"
+    return f"{name} {sign} {_plain_number(rounded)}"
+
+
+def _plain_number(value: float) -> str:
+    """式に埋める ``|value|`` (10 桁で丸めた固定小数・末尾の 0 を落とす)。
+
+    【固定小数で書く】: ``repr`` は小さな値を ``5e-05`` と指数表記にする。TOPAS の式で指数表記が
+    通るかは実測していないので、検証済みの形 (``0.1``) と同じ固定小数に揃える。
+    """
+    return f"{abs(round(value, 10)):.10f}".rstrip("0").rstrip(".")
+
+
+def _tie_expression(lead: str, tie: CoordTie) -> str:
+    """結束した従属軸の式 ``係数·lead + 定数`` (``lead`` は主軸の名前または式)。
+
+    【単項マイナスを書かない】: 負の係数は ``定数 - 項`` の形にする (``1 - x`` / ``0 - x``)。
+    TOPAS の式で単項マイナスが通るかに依存しない。
+    【符号を数値にくっつけない】: `_offset_expression` と同じ — 持ち越しの置換 (「名前 + 空白
+    + 数値」= 宣言) と誤認されないよう、演算子と数値の間に空白を置く。
+    """
+    wrapped = f"({lead})" if " " in lead else lead
+    magnitude = abs(tie.coefficient)
+    if abs(magnitude - 1.0) < 1e-12:
+        term = lead if tie.coefficient > 0 else wrapped
+    else:
+        term = f"{_plain_number(magnitude)} * {wrapped}"
+    if tie.coefficient > 0:
+        return _offset_expression(term, tie.offset)
+    offset = round(tie.offset, 10)
+    if offset > 0:
+        return f"{_plain_number(offset)} - {term}"
+    tail = f" - {_plain_number(offset)}" if offset < 0 else ""
+    return f"0 - {term}{tail}"
+
+
+def _dependent_axes(site: "TopasSite") -> "dict[str, CoordTie]":
+    """従属軸 → 結束 (主軸は含まない)。"""
+    return {tie.dependent: tie for tie in site.coord_ties}
 
 
 def _difference(total: str, others: Sequence[str]) -> str:
@@ -590,6 +643,23 @@ def _group_prm_plan(phases: Sequence[TopasPhase]) -> "tuple[list[str], dict[tupl
     return lines, mapping
 
 
+def _coord_symbol(
+    phase: TopasPhase,
+    site: TopasSite,
+    axis: str,
+    shared: Mapping[tuple[str, str], str],
+    stem: str,
+) -> str:
+    """座標 ``axis`` を式から参照するときの字面 (共有 ``prm`` の名前/式、なければサイトの名前)。
+
+    `TopasDocument._site_line` が主軸を描く名前と同じ規則 (``param.name`` か ``{stem}_{axis}``)。
+    """
+    hoisted = shared.get((phase.phase_name, f"site.{site.label}.{axis}"))
+    if hoisted:
+        return hoisted
+    return getattr(site, axis).name or f"{stem}_{axis}"
+
+
 # ---------------------------------------------------------------- 文書
 
 
@@ -687,10 +757,20 @@ class TopasDocument:
                 return param
             return replace(param, name=f"{stem}_{suffix}")
 
+        dependents = _dependent_axes(site)
+        leads = {tie.lead for tie in site.coord_ties}
+
         def coord(axis: str, param: Param) -> str:
+            tie = dependents.get(axis)
+            if tie is not None:
+                lead = _coord_symbol(phase, site, tie.lead, shared, stem)
+                return render_param(Param.reference(_tie_expression(lead, tie)))
             name = shared.get((phase.phase_name, f"site.{site.label}.{axis}"))
             if name:
                 return render_param(Param.reference(name))
+            if axis in leads and not param.name:
+                # 【主軸には常に名前】: 従属軸が名前で参照する (#250)。結果出力が無くても要る。
+                return render_param(replace(param, name=f"{stem}_{axis}"))
             return render_param(named(param, axis))
 
         occ_expr = shared.get((phase.phase_name, f"occ.{site.label}"))
@@ -877,8 +957,17 @@ class TopasDocument:
         grouped = _grouped_labels(phase)  # 相ごとに 1 回 (サイトごとに組み直さない)
         for site in phase.sites:
             stem = f"{_slug(name)}_{site_slugs[site.label]}"
+            dependents = _dependent_axes(site)
             for axis, param in (("x", site.x), ("y", site.y), ("z", site.z)):
-                prm = prm_for(f"site.{site.label}.{axis}", param, f"{stem}_{axis}")
+                tie = dependents.get(axis)
+                if tie is not None:
+                    # 【従属軸は主軸の式で出す】 (#250): ``Out`` は式を取り esd も伝播する。
+                    #   精密化したかは主軸の解放で決まる (従属軸の `Param` は解放されない)。
+                    lead = _coord_symbol(phase, site, tie.lead, shared, stem)
+                    param = replace(param, refine=getattr(site, tie.lead).refine)
+                    prm: "str | None" = _tie_expression(lead, tie)
+                else:
+                    prm = prm_for(f"site.{site.label}.{axis}", param, f"{stem}_{axis}")
                 if not prm and param.is_reference:
                     # 【参照式の座標も値は出す】: ``x =式;`` の式を ``Out`` にそのまま渡す
                     #   (``Out`` は式を取る — 混合占有の ``1-x`` と同じ)。格子の従属軸と違い
