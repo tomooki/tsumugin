@@ -1,7 +1,7 @@
 {
  "case_id": "seval095",
  "case_set": "S-eval",
- "generator_commit": "a635e650b3c0d143a502a2f2de26e1bcca41c77b",
+ "generator_commit": "f5c5a019145b9af79223c9d32ecf77f0bbdd4285",
  "phases": [
   {
    "db": "COD",
@@ -24,7 +24,7 @@
    "cell_frozen": true
   }
  ],
- "instrument": "sync_ds",
+ "instrument": "lab_bb",
  "max_counts": 10000.0,
  "seed": 608416019,
  "probe": "zero_fixed",
@@ -33,10 +33,10 @@
   "zero_deg": -0.01
  },
  "mismatches": [
-  "impurity_peak"
+  "amorphous_hump"
  ],
  "expected": {
   "zero_fixed": "refuted"
  },
- "pattern_sha256": "b56cc5e1970898afd3b4baec786af1480d1a3cc1900986d953fc1f2094b07d13"
+ "pattern_sha256": "992936229314b233feeb9888e8a2b4588cb9adf25903661211d9287298ca6cbe"
 }
