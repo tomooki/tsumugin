@@ -7,7 +7,9 @@ CIF の対称操作から**サイト対称群**を作り、許される変位方
    その部分空間になる。
 3. 軸 ``e_i`` を**独立に**解放してよいのは ``P`` が第 i 行・列で対角 (``P[i,i]≈1`` かつ
    非対角が ``0``) のときだけ。三方晶の ``(x, -x, z)`` のように軸が**結束**している場合は
-   1 変数として拘束式を書く必要があるので、v1 では**解放しない** (誤って独立に動かすより安全)。
+   独立には動かせない。結束した部分空間が 1 次元なら「主軸 1 変数 + 従属軸 = 係数·主軸 + 定数」
+   で書ける (:func:`site_coord_classes` の ``ties``, #250)。2 次元以上は書けないので
+   ``unresolved`` として呼び出し側に返す (黙って固定しない)。
 
 例: Pnma の Pb (0.188, 1/4, 0.167) は ``x, -y+1/2, z`` で不変 → ``P = diag(1, 0, 1)`` →
 x と z のみ解放、y は 1/4 に固定。
@@ -21,14 +23,18 @@ from __future__ import annotations
 
 import re
 from fractions import Fraction
+from typing import NamedTuple
 
 import numpy as np
 
 __all__ = [
+    "CoordTie",
+    "SiteCoordClasses",
     "fixed_coord_axes",
     "free_coord_axes",
     "parse_symop",
     "site_coord_axes",
+    "site_coord_classes",
     "site_symmetry_projector",
     "site_symmetry_residual",
     "snap_to_special_position",
@@ -221,8 +227,71 @@ def site_coord_axes(
     射影だけ桁数を見ると、(1/3, 2/3, z) へ載せた原子を既定の 1e-4 で m サイトと読み、対称で
     値が固定される x/y を固定と言えない (3 桁の 1/3 で起きる)。
     """
+    classes = site_coord_classes(symops, position, tol=tol, coord_error=coord_error)
+    return classes.free, classes.fixed
+
+
+class CoordTie(NamedTuple):
+    """結束した座標 1 本: ``dependent = coefficient · lead + offset`` (#250)。
+
+    ``offset`` は分類に渡した座標から決めた定数 (``(x, -x, z)`` を ``(0.2, 0.8, z)`` と書いた
+    CIF なら格子並進ぶんの ``1.0``)。特殊位置へ吸着した座標で決め直すのは呼び出し側の責任。
+    """
+
+    dependent: str
+    lead: str
+    coefficient: float
+    offset: float
+
+
+class SiteCoordClasses(NamedTuple):
+    """座標軸の分類 (:func:`site_coord_classes`)。各軸はどれか 1 つに入る (``lead`` は ``ties`` 側)。
+
+    - ``free``: 独立に解放してよい軸
+    - ``fixed``: サイト対称で値が厳密に固定される軸
+    - ``ties``: 主軸 1 本に結束した従属軸 (主軸は ``tie.lead``; free にも fixed にも入らない)
+    - ``unresolved``: 結束しているが主軸 1 本では書けない軸 (結束が 2 次元以上 — 稀)
+    """
+
+    free: tuple[str, ...]
+    fixed: tuple[str, ...]
+    ties: tuple[CoordTie, ...]
+    unresolved: tuple[str, ...]
+
+
+def _simple_ratio(value: float) -> float:
+    """射影子から出た比を、近い単純な分数に揃える (``0.49999999999999994`` → ``0.5``)。
+
+    比は回転行列 (整数行列) の平均から出るので本来は有理数。浮動小数の末尾を INP の式に
+    持ち込まない。近い分数が無ければ値のまま返す。
+    """
+    fraction = Fraction(value).limit_denominator(12)
+    return float(fraction) if abs(float(fraction) - value) < 1e-9 else value
+
+
+def site_coord_classes(
+    symops: "tuple[str, ...]",
+    position: "tuple[float, float, float]",
+    *,
+    tol: float = 1e-4,
+    coord_error: "tuple[float, float, float] | None" = None,
+) -> SiteCoordClasses:
+    """座標軸を ``(自由, 固定, 結束, 書けない結束)`` に分ける (**1 回の射影子計算**)。
+
+    自由軸の行と列は他軸と混ざらず、固定軸の行は 0 なので、残りの軸 T の変位は
+    ``P[T, :]`` の列空間に閉じる。その階数が 1 なら基底 ``v`` で
+    ``d_j = (v_j / v_lead)·d_lead`` と書ける — 主軸は ``|v|`` 最大の軸 (係数が 1 を超えない;
+    同じ大きさなら x→y→z の順の先)。定数は ``position`` から ``p_j − 係数·p_lead``。
+
+    GSAS-II の ``GetCSxinel`` が返す結束 (シフトの等値 ``dAy = (cy/cx)·dAx``) と同じ自由度で、
+    TOPAS 経路はこれを ``=主軸 * 係数 + 定数;`` の参照式で書く (#250)。以前は結束した軸を
+    解放せず、``(x,x,x)`` の座標を CIF の値に固定したまま占有率を精密化していた。
+
+    階数が 2 以上 (3 軸が平面に結束する等) は主軸 1 本で書けないので ``unresolved`` に入れる —
+    呼び出し側が「解放できなかった軸」として警告に残す。対称操作が無ければ全部空。
+    """
     if not symops:
-        return (), ()
+        return SiteCoordClasses((), (), (), ())
     projector = site_symmetry_projector(symops, position, tol=tol, coord_error=coord_error)
     free: list[str] = []
     fixed: list[str] = []
@@ -237,7 +306,29 @@ def site_coord_axes(
         # 値が動けないのは、許される変位の第 i 成分が常に 0 (= 行が 0) のときだけ。
         if np.abs(row).max() < 1e-6:
             fixed.append(axis)
-    return tuple(free), tuple(fixed)
+    tied = [i for i, axis in enumerate(_AXES) if axis not in free and axis not in fixed]
+    if not tied:
+        return SiteCoordClasses(tuple(free), tuple(fixed), (), ())
+    basis, singular, _ = np.linalg.svd(projector[tied, :])
+    if int((singular > 1e-6).sum()) != 1:
+        return SiteCoordClasses(
+            tuple(free), tuple(fixed), (), tuple(_AXES[i] for i in tied)
+        )
+    vector = basis[:, 0]
+    magnitudes = np.abs(vector)
+    # 【同じ大きさなら軸順の先】: (x,x,x) の基底は 3 成分が浮動小数の末尾だけ違う — argmax に
+    #   任せると主軸が y/z に揺れて INP が非決定的になる。
+    lead_pos = next(k for k, m in enumerate(magnitudes) if m >= magnitudes.max() - 1e-9)
+    lead = tied[lead_pos]
+    point = np.asarray(position, dtype=float)
+    ties = []
+    for k, index in enumerate(tied):
+        if index == lead:
+            continue
+        coefficient = _simple_ratio(float(vector[k] / vector[lead_pos]))
+        offset = round(float(point[index] - coefficient * point[lead]), 10) + 0.0
+        ties.append(CoordTie(_AXES[index], _AXES[lead], coefficient, offset))
+    return SiteCoordClasses(tuple(free), tuple(fixed), tuple(ties), ())
 
 
 

@@ -11,7 +11,9 @@ TOPAS には同等の scriptable API が無く、**特殊位置の座標をそ�
    その部分空間になる。
 3. 軸 ``e_i`` を**独立に**解放してよいのは ``P`` が第 i 行・列で対角 (``P[i,i]≈1`` かつ
    非対角が ``0``) のときだけ。三方晶の ``(x, -x, z)`` のように軸が**結束**している場合は
-   1 変数として拘束式を書く必要があるので、v1 では**解放しない** (誤って独立に動かすより安全)。
+   主軸 1 変数を解放し、従属軸を ``=主軸 * 係数 + 定数;`` の参照式で書く (#250; 以前は
+   解放しておらず、GSAS と精密化される変数が食い違っていた)。結束が 2 次元以上で主軸 1 本に
+   書けない軸は解放せず、engine が警告に残す。
 
 例: Pnma の Pb (0.188, 1/4, 0.167) は ``x, -y+1/2, z`` で不変 → ``P = diag(1, 0, 1)`` →
 x と z のみ解放、y は 1/4 に固定。
@@ -27,10 +29,13 @@ from pathlib import Path
 
 # 射影の本体はバックエンド非依存 (GSAS 経路も使う)。ここは同じ実体を再エクスポートする。
 from ..site_symmetry import (
+    CoordTie,
+    SiteCoordClasses,
     fixed_coord_axes,
     free_coord_axes,
     parse_symop,
     site_coord_axes,
+    site_coord_classes,
     site_symmetry_projector,
     site_symmetry_residual,
     snap_to_special_position,
@@ -38,12 +43,15 @@ from ..site_symmetry import (
 
 __all__ = [
     "SITE_MERGE_TOLERANCE",
+    "CoordTie",
+    "SiteCoordClasses",
     "ensure_symops",
     "fixed_coord_axes",
     "free_coord_axes",
     "parse_symop",
     "read_sg_symops",
     "site_coord_axes",
+    "site_coord_classes",
     "site_symmetry_projector",
     "site_symmetry_residual",
     "snap_to_special_position",

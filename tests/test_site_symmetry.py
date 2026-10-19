@@ -16,6 +16,11 @@ P63MC = (
     "-y,-x,z", "-x+y,y,z", "x,x-y,z", "y,x,z+1/2", "x-y,-y,z+1/2", "-x,-x+y,z+1/2",
 )
 FOUR_DECIMALS = (0.5e-4, 0.5e-4, 0.5e-4)
+#: Pnma (No. 62) の一般位置 8 個。
+PNMA = (
+    "x,y,z", "1/2-x,1/2+y,1/2+z", "x,1/2-y,z", "1/2-x,-y,1/2+z",
+    "-x,-y,-z", "1/2+x,1/2-y,1/2-z", "-x,1/2+y,-z", "1/2+x,y,1/2-z",
+)
 
 
 def test_four_decimal_third_is_snapped_when_precision_is_given():
@@ -96,3 +101,108 @@ def test_site_axes_use_the_written_precision():
     assert site_coord_axes(P63MC, position, coord_error=(0.5e-3, 0.5e-3, 0.5e-2)) == (
         ("z",), ("x", "y"),
     )
+
+
+# ---------------- 結束した軸 (#250) ----------------
+#
+# 軸が結束した特殊位置 — (x,x,x)・(x,-x,z)・(x,2x,1/4) — は「独立に解放してよい軸」(free) にも
+# 「値が固定される軸」(fixed) にも入らない。以前の TOPAS 経路はこれを解放しないまま黙って
+# 精密化し、GSAS (GetCSxinel で拘束付きで動かす) と変数集合が食い違った (#250)。
+# 射影子の像が 1 次元なら「主軸 1 変数 + 従属軸 = 係数·主軸 + 定数」で書ける。
+
+#: 立方晶の 3 回軸 [111] と鏡映 — Fm-3m の 32f (x,x,x) のサイト対称 3m を生成する。
+CUBIC_3M = ("x,y,z", "z,x,y", "y,z,x", "y,x,z", "x,z,y", "z,y,x")
+#: 三方晶の鏡映 ``-y,-x,z`` — (x,-x,z) を不変にする。
+MIRROR_X_MINUS_X = ("x,y,z", "-y,-x,z")
+#: 六方の鏡映 ``-x+y,y,z`` と z=1/4 の鏡映 (群として閉じた 4 操作) — P6₃/mmc の 6h (x,2x,1/4)。
+HEX_6H = ("x,y,z", "-x+y,y,z", "x,y,-z+1/2", "-x+y,y,-z+1/2")
+#: 1 つの操作で x,y,z の 3 軸が 2 次元の平面 (z = (x+y)/2) に結束する — 主軸 1 本では書けない。
+PLANE_TIE = ("x,y,z", "x,y,x+y-z")
+
+
+def _ties(classes):
+    return {(t.dependent, t.lead): (t.coefficient, t.offset) for t in classes.ties}
+
+
+def test_cubic_xxx_ties_y_and_z_to_x():
+    """★(x,x,x): 主軸 x を 1 変数で解放し、y = x・z = x。どの軸も固定ではない。"""
+    from tsumugin.site_symmetry import site_coord_classes
+
+    classes = site_coord_classes(CUBIC_3M, (0.3, 0.3, 0.3))
+    assert classes.free == ()
+    assert classes.fixed == ()
+    assert classes.unresolved == ()
+    assert _ties(classes) == {("y", "x"): (1.0, 0.0), ("z", "x"): (1.0, 0.0)}
+
+
+def test_mirror_x_minus_x_ties_y_with_a_negative_coefficient_and_a_lattice_offset():
+    """★(x,-x,z) を CIF が ``(0.2, 0.8, z)`` と書いても、y = -x + 1 (格子並進は定数に入る)。"""
+    from tsumugin.site_symmetry import site_coord_classes
+
+    classes = site_coord_classes(MIRROR_X_MINUS_X, (0.2, 0.8, 0.3))
+    assert classes.free == ("z",)
+    assert classes.fixed == ()
+    coefficient, offset = _ties(classes)[("y", "x")]
+    assert coefficient == -1.0
+    assert offset == pytest.approx(1.0, abs=1e-12)
+
+
+def test_hexagonal_x_2x_takes_the_largest_component_as_the_lead():
+    """★(x,2x,1/4): 像の基底は (1,2,0)。|成分| 最大の y を主軸にし、x = ½·y (係数 ≤ 1)。z は固定。"""
+    from tsumugin.site_symmetry import site_coord_classes
+
+    classes = site_coord_classes(HEX_6H, (0.2, 0.4, 0.25))
+    assert classes.free == ()
+    assert classes.fixed == ("z",)
+    assert _ties(classes) == {("x", "y"): (0.5, 0.0)}
+
+
+@pytest.mark.parametrize(
+    ("ops", "position"),
+    [(CUBIC_3M, (0.3, 0.3, 0.3)), (MIRROR_X_MINUS_X, (0.2, 0.8, 0.3)), (HEX_6H, (0.2, 0.4, 0.25))],
+)
+def test_every_allowed_displacement_obeys_the_ties(ops, position):
+    """結束は射影子の像そのもの: 許される変位 ``P·w`` はどれも ``d_dep = 係数·d_lead`` を満たし、
+    主軸は実際に動く (像が主軸方向に 0 でない)。"""
+    import numpy as np
+
+    from tsumugin.site_symmetry import site_coord_classes, site_symmetry_projector
+
+    classes = site_coord_classes(ops, position)
+    projector = site_symmetry_projector(ops, position)
+    axes = {"x": 0, "y": 1, "z": 2}
+    rng = np.random.default_rng(250)
+    for _ in range(5):
+        shift = projector @ rng.normal(size=3)
+        for tie in classes.ties:
+            assert shift[axes[tie.dependent]] == pytest.approx(
+                tie.coefficient * shift[axes[tie.lead]], abs=1e-12
+            )
+            assert abs(shift[axes[tie.lead]]) > 1e-6
+
+
+def test_a_tie_of_rank_two_is_reported_not_silently_fixed():
+    """像が 2 次元以上の結束は主軸 1 本で書けない — 黙って固定扱いにせず ``unresolved`` で返す。"""
+    from tsumugin.site_symmetry import site_coord_classes
+
+    classes = site_coord_classes(PLANE_TIE, (0.1, 0.3, 0.2))
+    assert classes.ties == ()
+    assert classes.unresolved == ("x", "y", "z")
+    assert classes.free == ()
+    assert classes.fixed == ()
+
+
+def test_untied_sites_have_no_ties():
+    """一般位置・鏡面上の点・反転中心には結束が無い (分類は従来どおり)。"""
+    from tsumugin.site_symmetry import site_coord_axes, site_coord_classes
+
+    for position in ((0.123, 0.456, 0.789), (0.1882, 0.25, 0.167), (0.0, 0.0, 0.0)):
+        classes = site_coord_classes(PNMA, position)
+        assert classes.ties == () and classes.unresolved == ()
+        assert (classes.free, classes.fixed) == site_coord_axes(PNMA, position)
+
+
+def test_no_symops_means_no_ties():
+    from tsumugin.site_symmetry import site_coord_classes
+
+    assert site_coord_classes((), (0.3, 0.3, 0.3)) == ((), (), (), ())

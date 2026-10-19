@@ -20,7 +20,7 @@ import re
 from typing import TYPE_CHECKING, NoReturn
 
 from .inp import Param, TopasPhase, TopasSite, _group_prm_plan
-from .symmetry import site_coord_axes, snap_to_special_position
+from .symmetry import site_coord_classes, snap_to_special_position
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..autorietveld.cif_normalize import Atom, Structure
@@ -237,7 +237,20 @@ def _site(
     #   から出るので)、判定の入力を吸着後にすると「吸着が自分の判定根拠を作る」循環に
     #   なる。拾えなかったサイトが吸着で拾えるようになる、という取りこぼしの隠蔽を避ける。
     #   同じサイト対称群を引くために**同じ許容差** (coord_error) を渡す。
-    free_axes, fixed_axes = site_coord_axes(symops, raw, coord_error=atom.coord_error)
+    classes = site_coord_classes(symops, raw, coord_error=atom.coord_error)
+    # 【結束した軸は主軸 1 変数で解放する】 (#250): 以前は (x,x,x) 等を解放せず、CIF の値に
+    #   固定したまま占有率を精密化していた (GSAS は GetCSxinel で拘束付きで動かす)。
+    #   定数は**吸着後**の座標で決め直す — 吸着前の端数を式に残すと、主軸を動かした瞬間に
+    #   従属軸が特殊位置から外れる。
+    snapped = {"x": x, "y": y, "z": z}
+    ties = tuple(
+        tie._replace(
+            offset=round(snapped[tie.dependent] - tie.coefficient * snapped[tie.lead], 10) + 0.0
+        )
+        for tie in classes.ties
+    )
+    leads = {tie.lead for tie in ties}
+    free_axes = tuple(axis for axis in "xyz" if axis in classes.free or axis in leads)
     return TopasSite(
         label=atom.label,
         element=to_topas_element(atom.type_symbol, ionic=ionic_scattering),
@@ -247,7 +260,9 @@ def _site(
         occupancy=Param(atom.occ),
         beq=Param(atom.uiso * BEQ_PER_UISO),
         free_coord_axes=free_axes,
-        fixed_coord_axes=fixed_axes,
+        fixed_coord_axes=classes.fixed,
+        coord_ties=ties,
+        unreleased_coord_axes=classes.unresolved,
     )
 
 
@@ -427,14 +442,25 @@ def _resolve_phase_spec(spec: "PhaseSpec", sites: "tuple[TopasSite, ...]") -> di
     for members in components.values():
         if len(members) < 2:
             continue
-        axes = {by_label[label].free_coord_axes for label in members}
+        # 結束の形 (従属軸・主軸・係数) も揃っていなければならない (#250) — 主軸を 1 つの共有
+        #   変数にすると、係数の違う従属軸は特殊位置から外れる。定数 (格子並進ぶん) は違ってよい。
+        axes = {
+            (
+                by_label[label].free_coord_axes,
+                tuple((t.dependent, t.lead, t.coefficient) for t in by_label[label].coord_ties),
+            )
+            for label in members
+        }
         if len(axes) > 1:
-            detail = {label: by_label[label].free_coord_axes for label in members}
+            detail = {
+                label: (by_label[label].free_coord_axes, by_label[label].coord_ties)
+                for label in members
+            }
             refuse(
-                f"座標を結束する組 {members} のサイト対称が揃っていません (自由軸 {detail})。"
+                f"座標を結束する組 {members} のサイト対称が揃っていません (自由軸と軸の結束 {detail})。"
                 "結束すると特殊位置の原子が特殊位置から外れるため止めます"
             )
-        if not next(iter(axes)):
+        if not next(iter(axes))[0]:
             continue  # 全員が特殊位置で動かない — 結束する変数が無い
         frozen = [label for label in members if label in frozen_coords]
         if frozen and len(frozen) != len(members):
