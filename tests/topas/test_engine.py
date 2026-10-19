@@ -24,6 +24,8 @@ from tsumugin.errors import TopasRunError
 from tsumugin.store import Ledger
 from tsumugin.topas import engine as eng
 
+from .conftest import requires_real_data
+
 _DATA = Path("docs/benchmark/testdata")
 _PBSO4_CIF = _DATA / "PbSO4-Wyckoff.cif"
 _PBSO4_XRA = _DATA / "PBSO4.XRA"
@@ -193,6 +195,23 @@ def test_unsupported_flag_is_reported_not_ignored(stub_driver):
     stage = result.stage_results[0]
     assert stage.reverted is True
     assert "UnsupportedStageFlagError" in stage.note
+
+
+def test_untranslatable_flag_value_stops_the_run_before_any_refinement(stub_driver):
+    """#222: 名前と値だけで決まる誤りは段の revert に吸わせない — 吸わせると残りの段が回って
+    「座標段の無い結果」が完走する。精密化の前に入力の誤りとして止める。"""
+    from tsumugin.topas.flags import UnsupportedStageFlagError
+
+    calls = stub_driver([30.0, 20.0])
+    with pytest.raises(UnsupportedStageFlagError, match="heavy_first"):
+        eng.run_topas_rietveld(
+            [_histogram()], [_phase()],
+            recipe=(
+                RefinementStage(label="S0", flags={"background": {"coeffs": 6}}),
+                RefinementStage(label="S1", flags={"coords": "heavy_first"}),
+            ),
+        )
+    assert not calls, "誤りのある段列で tc.exe を回した"
 
 
 # ---------------- 実 tc.exe + 実データ ----------------
@@ -1001,6 +1020,57 @@ def test_hydrostatic_strain_produces_inp_that_tc_actually_accepts():
         "ε が 1 つも増えていない — 段が無言 no-op になっている"
     )
     _assert_n_params_is_topas_own_count(result)
+
+
+@pytest.mark.topas
+@requires_real_data
+def test_freeze_others_inp_is_accepted_and_really_freezes_then_releases(tmp_path):
+    """#222: ``freeze_others`` の新しい INP (選択配向の係数・``Simple_Axial_Model`` の ``!``) を
+    実 tc.exe が受理し、**凍結した値が本当に動かず**、再適用で**本当に動き出す**こと。
+
+    段のループ (受理/revert) を通さず文書を直接回す — 合成データだと段が revert されて
+    選択配向の係数展開形 (精密化後の形) が次段に届かず、凍結の INP を検められないため。
+    """
+    from tsumugin.topas.carry import carry_refined_values
+    from tsumugin.topas.driver import run_tc
+    from tsumugin.topas.flags import apply_stage
+    from tsumugin.topas.parse import named_refined_values_from_out
+
+    hist = HistogramSpec(
+        data_path=str(_PBSO4_XRA), instrument_path=str(_PBSO4_PRM),
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="GSAS",
+    )
+    doc = eng._build_document(
+        [hist], [PhaseSpec(structure_path=str(_PBSO4_CIF), phase_name="PbSO4")], tmp_path,
+        background_coeffs=6, max_cyc=12,
+    )
+
+    def run(doc, label, flags):
+        doc = apply_stage(doc, RefinementStage(label=label, flags=flags))
+        inp = doc.render()
+        out = run_tc(inp, workdir=tmp_path, basename=label)
+        rwp, _, _ = eng._metrics(out.out_text, out.results_text)
+        assert math.isfinite(rwp), f"{label}: tc.exe が INP を受理していない"
+        refined = named_refined_values_from_out(out.out_text)
+        doc, _ = carry_refined_values(doc, out.out_text)
+        return doc, inp, refined
+
+    doc, _, _ = run(doc, "s0", {"background": {"coeffs": 6}, "scale": True, "cell": True})
+    doc, _, refined = run(doc, "s1", {
+        "preferred_orientation": 4, "profile_asymmetry": True, "size_strain": True,
+        "profile": True, "displacement": True,
+    })
+    po = sorted(name for name in refined if name.startswith("po_PbSO4_h0_c"))
+    released = {"axial_h0", "csl_PbSO4_h0", "strl_PbSO4_h0", "ze0", *po}
+    assert po and released <= set(refined), "前提: 凍結する対象が s1 で精密化されている"
+
+    doc, inp, refined = run(doc, "s2", {"freeze_others": True})
+    assert all(f"!{name} " in inp for name in po), "選択配向の係数が ! 付きで残っていない"
+    assert "Simple_Axial_Model(!axial_h0," in inp
+    assert not released & set(refined), f"凍結したのに動いた: {sorted(released & set(refined))}"
+
+    _, _, refined = run(doc, "s3", {"preferred_orientation": 4, "profile_asymmetry": True})
+    assert set(po) | {"axial_h0"} <= set(refined), "再適用で係数が解放されていない"
 
 
 # ---------------- joint の総合指標 (#174) ----------------

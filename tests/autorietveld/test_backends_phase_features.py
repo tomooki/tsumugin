@@ -57,16 +57,35 @@ def test_gsas_backend_is_not_wrapped():
     assert resolve_backend("gsasii") is autorietveld.run_auto_rietveld
 
 
-def test_topas_refuses_lorentzian_key_lists(stub_topas):
-    """TOPAS は profile_lorentzian の値の真偽で x,y を解放するだけ — ["Zero"] でも幅が動く (M3)。"""
+def test_topas_refuses_lorentzian_key_lists_it_cannot_translate(stub_topas):
+    """TOPAS のゼロ点 ze は displacement 段の担当 — ["Zero"] をローレンツ段で解放しない (#222)。
+
+    以前は TOPAS がキー列を真偽でしか読まなかったので列そのものを拒否していた。今は
+    X/Y を TCHZ の y/x へ写すので、翻訳できる列は通し、できない列だけをエンジンの前で止める。
+    """
     from tsumugin.autorietveld.model import RefinementStage
     from tsumugin.topas.flags import UnsupportedStageFlagError
 
     engine = resolve_backend("topas")
     stage = RefinementStage("l", {"profile_lorentzian": ["Zero"]})
-    with pytest.raises(UnsupportedStageFlagError, match="キー列"):
+    with pytest.raises(UnsupportedStageFlagError, match="Zero"):
         engine([], [PhaseSpec("x.cif", "x")], recipe=(stage,))
     assert stub_topas == []
-    # 真偽値は従来どおり通す
-    ok = RefinementStage("l", {"profile_lorentzian": True})
-    assert engine([], [PhaseSpec("x.cif", "x")], recipe=(ok,)) == "ran"
+    for value in (True, ["X"], ["X", "Y"]):
+        ok = RefinementStage("l", {"profile_lorentzian": value})
+        assert engine([], [PhaseSpec("x.cif", "x")], recipe=(ok,)) == "ran"
+
+
+def test_topas_refuses_untranslatable_flag_values_before_refining(stub_topas):
+    """名前と値だけで決まる誤りはエンジンを呼ぶ前に止める (段の revert に吸わせない, #222)。"""
+    from tsumugin.autorietveld.model import RefinementStage
+    from tsumugin.topas.flags import UnsupportedStageFlagError
+
+    engine = resolve_backend("topas")
+    stages = (
+        RefinementStage("ok", {"coords": True}),
+        RefinementStage("bad", {"coords": "heavy_first"}),
+    )
+    with pytest.raises(UnsupportedStageFlagError, match="heavy_first"):
+        engine([], [PhaseSpec("x.cif", "x")], recipe=stages)
+    assert stub_topas == []

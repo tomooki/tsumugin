@@ -353,13 +353,6 @@ def test_preferred_orientation_is_added_once():
     assert sum("PO_Spherical" in x for x in _extras(twice)) == 1
 
 
-def test_freeze_others_removes_preferred_orientation():
-    """球面調和は**宣言そのものが解放**なので、凍結は行を落とすことで表す。"""
-    released = _apply({"preferred_orientation": 4})
-    frozen = apply_stage(released, RefinementStage(label="S", flags={"freeze_others": True}))
-    assert not any("PO_Spherical" in x for x in _extras(frozen))
-
-
 def test_absorption_is_a_shared_cylindrical_correction():
     """吸収は**試料**の性質なので、多相でも 1 つの µR を共有する。
 
