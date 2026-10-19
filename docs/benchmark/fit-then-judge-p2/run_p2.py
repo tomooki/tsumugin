@@ -57,9 +57,14 @@ def frozen_identity() -> dict:
     if now["components"] != frozen["components"]:
         raise SystemExit("凍結した部品のファイルが v1.7 の凍結 manifest と違う — 凍結版で回せない")
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=root).stdout.strip()
+    dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True,
+                           cwd=root).stdout.strip()
+    here = Path(__file__).resolve().parent
     return {"p0_commit": frozen["p0_commit"], "freeze_manifest": FREEZE.name,
             "freeze_manifest_sha256": content_sha256(FREEZE),
-            "code_commit": commit}
+            "code_commit": commit, "worktree_dirty": bool(dirty),
+            # P2 の駆動スクリプトは凍結の部品の外 (凍結後に書いた) — 版はその sha256 で残す
+            "driver_sha256": {f.name: content_sha256(f) for f in sorted(here.glob("*.py"))}}
 
 
 def build_inputs(spec: dict):
