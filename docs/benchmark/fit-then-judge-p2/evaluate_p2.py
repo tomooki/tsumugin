@@ -46,7 +46,11 @@ def claims_of(rec: Mapping, arm: str) -> dict:
 
 
 def split_row(rec: Mapping):
-    """R1-4 の 1 事例 (P0 §7.1 の注): 構造クラスで開始点が割れた、**または そのアームでそのクラスを凍結していた**。"""
+    """R1-4 の 1 事例 (P0 §7.1 の注): 構造クラスで開始点が割れた、**または そのアームでそのクラスを凍結していた**。
+
+    「凍結していた」の解釈 (v1.7 で明記): そのクラスを**もう一方のアームは精密化したのに、このアームは精密化しなかった**こと。
+    両アームとも精密化しなかったクラス (例: 自由座標の無い構造の座標) は、どちらの傍証にもならず差も生まないので数えない。
+    """
     from tsumugin.prereg_eval.falsify import SplitRow
 
     ms_t, ms_b = (rec.get("multistart") or {}).get("T-AB"), (rec.get("multistart") or {}).get("B-AB")
@@ -224,7 +228,8 @@ def main() -> int:
                         "ab": json.loads(json.dumps(ab, default=lambda o: o.__dict__))},
         "falsifications": fals,
         "conclusion_1B": json.loads(json.dumps(conclusion, default=lambda o: o.__dict__)),
-        "onea": onea(h, refs),
+        # 1A は H 単独と H ∪ 準 hold-out の両方 (§2.2 — R1A-2 は参照のある値が 30 以上要る)
+        "onea": {"holdout": onea(h, refs), "combined": onea(recs, refs)},
         "per_case": per_case,
     }
     Path(args.out).write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str) + "\n", encoding="utf-8")

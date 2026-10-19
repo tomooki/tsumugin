@@ -71,6 +71,10 @@ def main() -> int:
     salt = (h / "hpub_salt.txt").read_text(encoding="utf-8").strip()
     instprm = REPO / "docs" / "benchmark" / "fit-then-judge-hpub" / "hpub_generic_lab.instprm"
     counts = {"hpub_ref": 0, "hpub_noref": 0, "quasi": 0}
+    # 抽出 manifest (public) に記録したファイルの sha256 と照合する (抽出したものと違うファイルで回さない)
+    extraction = json.loads((REPO / "docs" / "benchmark" / "fit-then-judge-hpub" / "extraction_manifest.json")
+                            .read_text(encoding="utf-8"))
+    recorded = {a["salted_id"]: a["file_sha256"] for g in ("ref", "noref") for a in extraction[g]["adopted"]}
 
     with zipfile.ZipFile(h / "snapshot-2026-10-13" / "rruff_dl" / "XY_RAW.zip") as z:
         for group in ("ref", "noref"):
@@ -80,6 +84,10 @@ def main() -> int:
                 d = out / "cases" / key
                 d.mkdir(parents=True, exist_ok=True)
                 raw = z.read(ex["files"][rid])
+                from tsumugin.prereg_eval.hpub import salted_hash
+
+                if recorded.get(salted_hash(salt, rid)) != hashlib.sha256(raw).hexdigest():
+                    raise SystemExit("抽出 manifest の sha256 と一致しないファイル — 抽出したものと違う")
                 xye = raw_to_xye(decode_raw(raw))
                 np.savetxt(d / "data.xye", xye, fmt="%.6f")
                 spec = {

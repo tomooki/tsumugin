@@ -12,13 +12,18 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
+import json
 import platform
+import subprocess
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+# P0 §3.4: BLAS のスレッド数を固定する (numpy/GSAS は関数の中で遅延 import するので、ここで足りる)
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ[_var] = "1"
 
 #: R3 (iii) の hold-out の主相プローブ (ゼロ点は BB だけ — v1.7)
 MAIN_PROBES = ("zero_fixed", "uiso_grouping")
@@ -39,6 +44,24 @@ def environment() -> dict:
     return env
 
 
+FREEZE = Path(__file__).resolve().parents[1] / "fit-then-judge-freeze" / "freeze_manifest_v1.7.json"
+
+
+def frozen_identity() -> dict:
+    """P0 §8-4: 従う P0 の版・凍結 manifest の sha256。部品の sha256 が凍結と違えば止める (凍結版で回していると言えない)。"""
+    from tsumugin.prereg_eval.freeze import content_sha256, freeze_manifest
+
+    frozen = json.loads(FREEZE.read_text(encoding="utf-8"))
+    root = FREEZE.parents[3]
+    now = freeze_manifest(root, p0_commit=frozen["p0_commit"])
+    if now["components"] != frozen["components"]:
+        raise SystemExit("凍結した部品のファイルが v1.7 の凍結 manifest と違う — 凍結版で回せない")
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=root).stdout.strip()
+    return {"p0_commit": frozen["p0_commit"], "freeze_manifest": FREEZE.name,
+            "freeze_manifest_sha256": content_sha256(FREEZE),
+            "code_commit": commit}
+
+
 def build_inputs(spec: dict):
     from tsumugin.autorietveld import Geometry, HistogramSpec, PhaseSpec, Radiation
 
@@ -55,7 +78,7 @@ def _outcome_dict(outcome) -> dict:  # noqa: ANN001
     return d
 
 
-def run_case(spec: dict, gpx_root: Path) -> dict:
+def run_case(spec: dict, gpx_root: Path, identity: dict | None = None) -> dict:
     from tsumugin.claims.publication import publication_state
     from tsumugin.prereg_eval.adapter import outcome_from_result, posthoc_converged
     from tsumugin.prereg_eval.arms import run_arms
@@ -67,7 +90,7 @@ def run_case(spec: dict, gpx_root: Path) -> dict:
     t0 = time.time()
     arms = run_arms([hist], phases, decl, run_kwargs={"gpx_dir": str(gpx_root / spec["case"])})
     rec: dict = {"case": spec["case"], "set": spec["set"], "seconds": None, "arms": {}, "claims": {},
-                 "multistart": {}, "probes": {}, "environment": environment(),
+                 "multistart": {}, "probes": {}, "environment": environment(), "frozen": identity or {},
                  "time": datetime.now(timezone.utc).isoformat()}
     for name, run in arms.items():
         if run is None:
@@ -116,6 +139,7 @@ def main() -> int:
     runs = p2 / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     ledger = p2 / "p2_ledger.jsonl"
+    identity = frozen_identity()
     for cj in sorted((p2 / "cases").glob("*/case.json")):
         spec = json.loads(cj.read_text(encoding="utf-8"))
         case = spec["case"]
@@ -126,7 +150,7 @@ def main() -> int:
             continue  # 1 回だけ (§3.4)
         retry = bool(args.retry_failed_infra)
         try:
-            rec = run_case(spec, p2 / "gpx")
+            rec = run_case(spec, p2 / "gpx", identity)
         except Exception as exc:  # noqa: BLE001 — 基盤の故障は記録して止めずに次へ (結果ファイルは書かない)
             with ledger.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"case": case, "infra_error": f"{type(exc).__name__}: {exc}"[:500],
