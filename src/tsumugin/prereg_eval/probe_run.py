@@ -214,6 +214,17 @@ def run_probe(
     k = len(added)
     statistic = (chi2_small - chi2_big) / gof2_big
     pw = power(lam, k=k, alpha=alpha) if math.isfinite(lam) else None
+    # 収束の判定幅: GSAS は χ² の相対変化が ``min dM/M`` 未満で止まる → それより大きく悪い大きい模型は未収束 (v1.7)
+    tol = _min_dm(gpx) * chi2_small / gof2_big
     return ProbeOutcome(probe_id, phase, k, statistic, gof2_big, lam, pw, alpha,
-                        classify(statistic=statistic, lam=lam, k=k, alpha=alpha),
+                        classify(statistic=statistic, lam=lam, k=k, alpha=alpha, nonconvergence_tol=tol),
                         chi2_small=chi2_small, chi2_big=chi2_big)
+
+
+def _min_dm(gpx) -> float:
+    """GSAS の収束判定 ``min dM/M`` (Controls)。読めなければ GSAS の既定 0.001。"""
+    try:
+        v = float(gpx.data["Controls"]["data"].get("min dM/M", 0.001))
+    except Exception:  # noqa: BLE001
+        return 0.001
+    return v if math.isfinite(v) and v > 0 else 0.001

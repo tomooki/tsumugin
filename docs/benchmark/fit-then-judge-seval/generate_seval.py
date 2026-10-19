@@ -155,11 +155,23 @@ def displace_free(s, distance_ang: float, rng: np.random.Generator):
     return replace(s, atoms=tuple(atoms))
 
 
+#: 注入後の Uiso の下限。これに当たる向きなら符号を反転する (v1.7 — v1.6 は下限で切り詰め、名目より小さく入った)
+UISO_FLOOR = 0.001
+
+
+def unclamped_shift(uiso: float, shift: float) -> float:
+    """``uiso + shift`` が下限 (``UISO_FLOOR``) を割るなら符号を反転した shift (大きさは名目どおり)。"""
+    return -shift if uiso + shift <= UISO_FLOOR else shift
+
+
 def shift_uiso_by_element(s, delta: float, rng: np.random.Generator):
-    """元素ごとに Uiso を ±delta (符号は元素ごとに乱数)。下限 0.001。"""
-    signs = {el: float(rng.choice([-1.0, 1.0])) for el in sorted({_element(a.type_symbol) for a in s.atoms})}
-    return replace(s, atoms=tuple(
-        replace(a, uiso=max(0.001, a.uiso + signs[_element(a.type_symbol)] * delta)) for a in s.atoms))
+    """元素ごとに Uiso を ±delta (符号は元素ごとに乱数)。その元素のどれかの原子が下限に当たる向きなら符号を反転する。"""
+    elements = sorted({_element(a.type_symbol) for a in s.atoms})
+    signs = {el: float(rng.choice([-1.0, 1.0])) for el in elements}
+    for el in elements:
+        low = min(a.uiso for a in s.atoms if _element(a.type_symbol) == el)
+        signs[el] = unclamped_shift(low, signs[el] * delta) / delta
+    return replace(s, atoms=tuple(replace(a, uiso=a.uiso + signs[_element(a.type_symbol)] * delta) for a in s.atoms))
 
 
 def mix_cation(s, label: str, fraction: float = MIX_FRACTION):
@@ -236,6 +248,8 @@ def plan_cases(pool: Sequence[dict], rng: np.random.Generator) -> tuple[list[dic
         minor_choices = [x for x in ids if x != main["id"]]
         minor = minor_choices[int(rng.integers(len(minor_choices)))]
         instrument = "lab_bb" if rng.random() < 0.5 else "sync_ds"
+        if probe == "zero_fixed":
+            instrument = "lab_bb"  # v1.7: テンプレートがゼロ点を固定するのは BB だけ (DS ではプローブが当てられない)
         mismatch: tuple[str, ...] = ()
         if rng.random() < MISMATCH_FRACTION:
             options = ["asymmetry", "impurity_peak", "amorphous_hump"] + (["kalpha2_ratio"] if instrument == "lab_bb" else [])
@@ -493,9 +507,10 @@ def build_all(cases, structures, out: Path) -> int:  # noqa: ANN001
                 raise RuntimeError(f"{case['case_id']}: uiso_grouping の主相に組が無い")
             g = groups[int(rng.integers(len(groups)))]
             target = g[int(rng.integers(len(g)))]
-            shift = float(rng.choice([-1.0, 1.0])) * mag * DELTA[probe]
+            base = next(a.uiso for a in main_truth.atoms if a.label == target)
+            shift = unclamped_shift(base, float(rng.choice([-1.0, 1.0])) * mag * DELTA[probe])
             main_truth = replace(main_truth, atoms=tuple(
-                replace(a, uiso=max(0.001, a.uiso + shift)) if a.label == target else a for a in main_truth.atoms))
+                replace(a, uiso=a.uiso + shift) if a.label == target else a for a in main_truth.atoms))
             injected = {"group": list(g), "target": target, "uiso_shift": shift}
         wt_main = 1.0 - case["minor_wt"]
         paths = {}
