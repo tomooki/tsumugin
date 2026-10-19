@@ -268,6 +268,21 @@ def _snap(s):
         replace(a, **dict(zip("xyz", snap_to_special_position(s.symops, (a.x, a.y, a.z))))) for a in s.atoms))
 
 
+def missing_form_factors(symbols: Sequence[str], lookup: Callable[[str], bool] | None = None) -> list[str]:
+    """GSAS-II の X 線散乱因子表に無い型記号 (CIF の読み込みと同じ ``FixValence`` で正規化してから引く)。
+
+    計画 (s-eval.md) の「全原子が GSAS の散乱因子表にある」の検査。これが無かったため ``Pt+3`` (GSAS は Pt+2/Pt+4 だけ)
+    を採り、シミュレーションが全点 0 になって止まった (2026-10-19)。
+    """
+    if lookup is None:
+        from GSASII import GSASIIElem as E
+
+        def lookup(sym: str) -> bool:
+            return bool(E.GetFFtable([E.FixValence(sym)]))
+
+    return sorted({sym for sym in symbols if not lookup(sym)})
+
+
 def examine(cif: Path, sg_number: int) -> tuple[object | None, dict | str]:
     """CIF を検査して (射影した構造, 型) か (None, 理由)。中身の値は表示しない。"""
     from tsumugin.autorietveld.cif_normalize import read_structure_cif, write_gsas_cif
@@ -286,6 +301,8 @@ def examine(cif: Path, sg_number: int) -> tuple[object | None, dict | str]:
         return None, "asymmetric unit size"
     if any(a.occ < 0.999 for a in s.atoms):
         return None, "partial occupancy"
+    if missing_form_factors([a.type_symbol for a in s.atoms]):
+        return None, "no X-ray form factor in GSAS"
     try:
         s = _snap(s)
     except Exception as exc:  # noqa: BLE001

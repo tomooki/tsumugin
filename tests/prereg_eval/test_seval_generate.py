@@ -149,3 +149,10 @@ def test_mismatch_fraction_is_about_six_tenths(g):
     frac = sum(bool(c["mismatches"]) for c in cases) / len(cases)
     assert 0.5 <= frac <= 0.75
     assert all("kalpha2_ratio" not in c["mismatches"] for c in cases if c["instrument"] == "sync_ds")
+
+
+def test_type_symbols_without_a_gsas_form_factor_are_reported(g):
+    table = {"Pt+2", "Pt+4", "O-2", "Pt"}
+    norm = {"Pt3+": "Pt+3", "O2-": "O-2", "Pt": "Pt"}
+    missing = g.missing_form_factors(["Pt3+", "O2-", "Pt"], lookup=lambda s: norm.get(s, s) in table)
+    assert missing == ["Pt3+"]
