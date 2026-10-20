@@ -170,8 +170,8 @@ def test_tof_histogram_uses_tof_block():
     # マクロは計算格子を定数で要求するが SLOG ビンは幅が変わる — 展開形+適応格子を書く。
     assert 'xdd "powgen.xye" xye_format' in text
     assert "x_calculation_step 1.0" in text  # 定数 (適応式は範囲外で異常終了する)
-    # 引数順は (t0, t1, t2) = (Zero, difC, difA) — マクロの実体が pk_xo = t0 + t1·d + t2·d²。
-    assert "TOF_x_axis_calibration(!t0_h0, -4.5, !difc_h0, 22580.0, !difa_h0, -1.2)" in text
+    # 係数の対応 (Zero → 定数・difC → d・difA → d²) は下の専用テスト。
+    assert "pk_xo = t0_h0 + difc_h0 D_spacing + difa_h0 D_spacing^2" in text
     assert text.count("neutron_data") == 1
 
 
@@ -627,34 +627,37 @@ def test_no_duplicate_names_in_a_multiphase_joint_document():
 # ---------------- TOF の x 軸較正 (#174) ----------------
 
 
-def test_tof_calibration_argument_order_is_zero_difc_difa():
-    """**``TOF_x_axis_calibration(t0, t1, t2)`` は ``pk_xo = t0 + t1·d + t2·d²``**。
+def test_tof_calibration_maps_each_coefficient_to_its_power_of_d():
+    """**Zero → 定数・difC → d・difA → d²・difB → 1/d** (GSAS ``Dsp2pos``)。
 
-    つまり t0=Zero・t1=difC・t2=difA。順序を取り違えると difC が定数項に、difA が d の
-    係数に入り、**ピーク位置がまったく別の d 依存になる**。ピークが「どこかに立つ」ので
-    tc.exe は正常終了し、Rwp だけが悪い状態で完走する。
+    取り違えると (#174 で ``TOF_x_axis_calibration`` の引数順を誤った) ピーク位置がまったく
+    別の d 依存になる。ピークが「どこかに立つ」ので tc.exe は正常終了し、Rwp だけが悪い状態で
+    完走する。宣言値と ``pk_xo`` の項の対応を両方見る。
     """
     doc = TopasDocument(
         histograms=(
             TopasHistogram(
                 data_path="t.xye", is_tof=True, is_neutron=True,
-                tof_calibration={"difc": 22600.25, "difa": -0.9009, "zero": -8.5176},
+                tof_calibration={"difc": 22600.25, "difa": -0.9009, "difb": 2.6, "zero": -8.5176},
             ),
         ),
         phases=(),
     )
-    line = next(x for x in doc.render().splitlines() if "TOF_x_axis_calibration" in x)
-    # 名前 (t0_h0 …) に混じる索引を拾わないよう、`, ` の後ろの数値だけを見る。
-    numbers = [float(t) for t in re.findall(r",\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)", line)]
-    assert numbers == [pytest.approx(-8.5176), pytest.approx(22600.25), pytest.approx(-0.9009)]
+    text = doc.render()
+    values = dict(re.findall(r"prm !(\w+_h0) (\S+)", text))
+    assert {k: float(v) for k, v in values.items()} == {
+        "t0_h0": pytest.approx(-8.5176), "difc_h0": pytest.approx(22600.25),
+        "difa_h0": pytest.approx(-0.9009), "difb_h0": pytest.approx(2.6),
+    }
+    assert "pk_xo = t0_h0 + difc_h0 D_spacing + difa_h0 D_spacing^2 + difb_h0 / D_spacing;" in text
 
 
 def test_tof_calibration_with_difb_writes_the_fourth_term():
     """GSAS の位置式 ``Zero + difC·d + difA·d² + difB/d`` の ``difB/d`` を落とさない (#179)。
 
-    ``TOF_x_axis_calibration`` マクロは 3 項 (t0 + t1·d + t2·d²) しか持たないので、difB が
-    あるときはマクロの中身 (``pk_xo``) を自前で書く。``difc_h{i}`` は ``TOF_Exponential`` が
-    名前で参照するので、展開形でも**同じ名前で宣言**すること。
+    ``TOF_x_axis_calibration`` マクロは 3 項 (t0 + t1·d + t2·d²) しか持たないので、マクロの
+    中身 (``pk_xo``) を自前で書く。``difc_h{i}`` は ``TOF_Exponential`` が名前で参照するので、
+    展開形でも**同じ名前で宣言**すること。
     """
     doc = TopasDocument(
         histograms=(
@@ -672,22 +675,6 @@ def test_tof_calibration_with_difb_writes_the_fourth_term():
         assert declared[name] == 1, name
     assert re.search(r"prm !difb_h0 43\.716\b", text)
     assert "pk_xo = t0_h0 + difc_h0 D_spacing + difa_h0 D_spacing^2 + difb_h0 / D_spacing;" in text
-
-
-def test_tof_calibration_without_difb_keeps_the_macro():
-    """difB = 0 では従来どおりマクロ (INP をビット単位で変えない — 既存結果の再現性)。"""
-    doc = TopasDocument(
-        histograms=(
-            TopasHistogram(
-                data_path="t.xye", is_tof=True, is_neutron=True,
-                tof_calibration={"difc": 22600.25, "difa": -0.9009, "difb": 0.0, "zero": -8.5176},
-            ),
-        ),
-        phases=(),
-    )
-    assert "TOF_x_axis_calibration(!t0_h0, -8.5176, !difc_h0, 22600.25, !difa_h0, -0.9009)" in (
-        doc.render()
-    )
 
 
 def test_tof_block_declares_neutron_data_exactly_once():

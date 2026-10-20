@@ -158,7 +158,7 @@ def _read_instprm(text: str) -> InstrumentSpec:
     # 【TOF の係数も残す】: alpha/beta を捨てると TOPAS 側は汎用初期値からピーク形状を
     #   作ることになる。**ピークはどこかに立つので tc.exe は正常終了し Rwp だけが悪い**
     #   (#179 の T4 で TOF 側が 49% で頭打ちだった主因候補)。
-    keys = ("U", "V", "W", "X", "Y", "SH/L", "alpha", "beta-0", "beta-1",
+    keys = ("U", "V", "W", "X", "Y", "SH/L", "alpha", "beta-0", "beta-1", "beta-q",
             "sig-0", "sig-1", "sig-2")
     profile = {k: values[k] for k in keys if k in values}
     return InstrumentSpec(
@@ -483,6 +483,7 @@ def tof_peak_type(
     alpha: "float | None" = None,
     beta0: "float | None" = None,
     beta1: "float | None" = None,
+    beta_q: "float | None" = None,
 ) -> str:
     """TOF の ``peak_type`` ブロック (幅と立ち上がり/減衰の宣言を含む複数行)。
 
@@ -502,7 +503,8 @@ def tof_peak_type(
       ``wexp = 1``
 
     ⚠ #179 以前は ln(1000) を落としていた (= テールが 6.9 倍短かった)。GSAS の ``beta-q``
-    (1/d² 項) は 1 本の ``TOF_Exponential`` に載らないので写さない (実 POWGEN は 0)。
+    (1/d² 項) は 1 本の ``TOF_Exponential`` に載らないので、**非 0 なら黙って落とさず
+    `ValueError`** (実 POWGEN は 0)。
 
     係数が読めない装置ファイルでは**でっち上げず**幅だけを置く。
 
@@ -511,6 +513,8 @@ def tof_peak_type(
     :param alpha: GSAS の ``alpha`` (立ち上がりの速度定数 α₁)。
     :param beta0: GSAS の ``beta-0``。
     :param beta1: GSAS の ``beta-1``。
+    :param beta_q: GSAS の ``beta-q``。非 0 は写せないので `ValueError`。
+    :raises ValueError: ``beta_q`` が非 0 のとき (落とすと減衰テールが黙って変わる)
     """
     tag = f"{index}{'_' + phase_key if phase_key else ''}"
     prefix = "" if refine else "!"
@@ -522,6 +526,11 @@ def tof_peak_type(
     # 【difC が無ければ α/β は出さない】: 係数は difC 倍で時間定数へ写すので、difC=0 だと
     #   ``exp_conv_const = Constant(0)/(0 + 0/d^4)`` = 0 除算になり tc.exe が落ちる。
     #   装置ファイルが壊れているときは**幅だけ**置いて先へ進む (でっち上げない)。
+    if beta_q is not None and float(beta_q) != 0.0:
+        raise ValueError(
+            f"GSAS の beta-q = {beta_q!r} (減衰の 1/d² 項) は TOPAS の TOF_Exponential へ写せません。"
+            "落とすと TOF の減衰テールが黙って変わるため止めます (#179)。"
+        )
     has_difc = float(difc) > 0.0
     # 速度定数 → 「0.001 まで減衰する距離」の係数 (docstring 参照)。
     to_decay_length = float(difc) / _LN_ONE_THOUSAND

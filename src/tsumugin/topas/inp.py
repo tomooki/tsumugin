@@ -1067,30 +1067,20 @@ class TopasDocument:
                 lines.append(f"{_INDENT_HIST}neutron_data")
         if hist.is_tof and hist.tof_calibration:
             cal = hist.tof_calibration
-            # 【引数順は (t0, t1, t2) = (Zero, difC, difA)】: マクロの実体は
-            #   ``pk_xo = t0 + t1·d + t2·d²``。取り違えると difC が定数項・difA が d の係数に
-            #   入り**ピーク位置がまったく別の d 依存になる**。ピークは「どこかに立つ」ので
-            #   tc.exe は正常終了し、Rwp だけが悪い状態で完走する。
-            difb = float(cal.get("difb", 0.0))
-            if difb == 0.0:
-                lines.append(
-                    f"{_INDENT_HIST}TOF_x_axis_calibration("
-                    f"!t0_h{index}, {_fmt(cal.get('zero', 0.0))}, "
-                    f"!difc_h{index}, {_fmt(cal.get('difc', 0.0))}, "
-                    f"!difa_h{index}, {_fmt(cal.get('difa', 0.0))})"
-                )
-            else:
-                # 【difB/d はマクロに無い】: GSAS の位置式は ``Zero + difC·d + difA·d² + difB/d``
-                #   (G2lattice.Dsp2pos) だがマクロは 3 項まで。落とすと長 d ほど位置がずれる
-                #   (実 POWGEN 2.665 Å バンクの difB = 43.7 µs は d=1 Å で分解能を超える; #179)。
-                #   マクロの中身 (``pk_xo``) を自前で書く。``difc_h{i}`` は ``TOF_Exponential``
-                #   が名前で参照するので同じ名前で宣言する。
-                for name, key in (("t0", "zero"), ("difc", "difc"), ("difa", "difa"), ("difb", "difb")):
-                    lines.append(f"{_INDENT_HIST}prm !{name}_h{index} {_fmt(cal.get(key, 0.0))}")
-                lines.append(
-                    f"{_INDENT_HIST}pk_xo = t0_h{index} + difc_h{index} D_spacing"
-                    f" + difa_h{index} D_spacing^2 + difb_h{index} / D_spacing;"
-                )
+            # 【係数の対応は Zero → 定数・difC → d・difA → d²】: 取り違えると (#174 で
+            #   TOF_x_axis_calibration の引数順を誤った) **ピーク位置がまったく別の d 依存になる**。
+            #   ピークは「どこかに立つ」ので tc.exe は正常終了し、Rwp だけが悪い状態で完走する。
+            # 【difB/d も書く】: GSAS の位置式は ``Zero + difC·d + difA·d² + difB/d``
+            #   (G2lattice.Dsp2pos) だが ``TOF_x_axis_calibration`` マクロは 3 項まで。落とすと
+            #   長 d ほど位置がずれる (実 POWGEN 2.665 Å バンクの difB = 43.7 µs は d=1 Å で
+            #   分解能を超える; #179)。マクロの中身 (``pk_xo``) を自前で書く。``difc_h{i}`` は
+            #   ``TOF_Exponential`` が名前で参照するので同じ名前で宣言する。
+            for name, key in (("t0", "zero"), ("difc", "difc"), ("difa", "difa"), ("difb", "difb")):
+                lines.append(f"{_INDENT_HIST}prm !{name}_h{index} {_fmt(cal.get(key, 0.0))}")
+            lines.append(
+                f"{_INDENT_HIST}pk_xo = t0_h{index} + difc_h{index} D_spacing"
+                f" + difa_h{index} D_spacing^2 + difb_h{index} / D_spacing;"
+            )
         lines.extend(f"{_INDENT_HIST}{line}" for line in hist.preamble)
         lines.append(f"{_INDENT_HIST}{_weighting_line(hist)}")
         if hist.two_theta_limits is not None:

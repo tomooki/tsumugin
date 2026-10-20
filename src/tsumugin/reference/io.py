@@ -27,6 +27,7 @@ __all__ = [
     "parse_gsas_powder",
     "parse_xrdml",
     "parse_xy",
+    "parse_xy_with_esd",
 ]
 
 # GSAS CONST の start/step はセンチ度 (×100 度) 単位。
@@ -134,16 +135,18 @@ def load_gsas_powder(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     return parse_gsas_powder(text)
 
 
-def parse_xy(text: str) -> tuple[np.ndarray, np.ndarray]:
-    """2〜3 列 XY テキスト (``2θ intensity [esd]``) を ``(two_theta, intensity)`` へ変換する。🔵
+def parse_xy_with_esd(text: str) -> tuple[np.ndarray, np.ndarray, "np.ndarray | None"]:
+    """2〜3 列 XY テキスト (``2θ intensity [esd]``) を ``(two_theta, intensity, esd | None)`` へ。🔵
 
-    ``#`` で始まる行と空行は読み飛ばす (Jana2020 / Topas / 汎用 .xy)。3 列目 (esd) は無視する。
+    ``#`` で始まる行と空行は読み飛ばす (Jana2020 / Topas / 汎用 .xy)。esd は**全行が 3 列目を
+    持つときだけ**返す (一部の行だけ σ を持つファイルは「σ を持たない」扱い — √y と混ぜない)。
 
     Raises:
         ValueError: 有効なデータ行が 1 つも無いとき。
     """
     two_theta: list[float] = []
     intensity: list[float] = []
+    esd: list[float] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -153,9 +156,24 @@ def parse_xy(text: str) -> tuple[np.ndarray, np.ndarray]:
             continue
         two_theta.append(float(parts[0]))
         intensity.append(float(parts[1]))
+        esd.append(float(parts[2]) if len(parts) >= 3 else float("nan"))
     if not two_theta:
         raise ValueError("有効な XY データ行が見つかりません (2θ intensity の列が必要)。")
-    return np.asarray(two_theta, dtype=float), np.asarray(intensity, dtype=float)
+    es = np.asarray(esd, dtype=float)
+    return (
+        np.asarray(two_theta, dtype=float),
+        np.asarray(intensity, dtype=float),
+        es if bool(np.all(np.isfinite(es))) else None,
+    )
+
+
+def parse_xy(text: str) -> tuple[np.ndarray, np.ndarray]:
+    """2〜3 列 XY テキストを ``(two_theta, intensity)`` へ変換する (esd を捨てる版)。🔵
+
+    読み方は `parse_xy_with_esd` と同一 (2 つのローダーで受理するファイルが食い違わない)。
+    """
+    two_theta, intensity, _esd = parse_xy_with_esd(text)
+    return two_theta, intensity
 
 
 def load_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -232,6 +250,9 @@ def parse_fxye_with_esd(text: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     es = np.asarray(esd, dtype=float)
     if is_tof and len(xs) >= 2:
         width = np.diff(xs)
+        if not bool(np.all(width > 0.0)):
+            # 重複・逆順の時間チャネルで割ると inf / 負の密度になり、TOPAS が不透明に落ちる。
+            raise ValueError("TOF の FXYE の X (µs) が狭義単調増加ではありません (ビン幅を決められない)。")
         return xs[:-1] + width / 2.0, ys[:-1] / width, es[:-1] / width
     return xs, ys, es
 
@@ -479,10 +500,10 @@ def load_pattern_with_esd(
 ) -> tuple[np.ndarray, np.ndarray, "np.ndarray | None"]:
     """`load_pattern` と同じ変換で ``(x, intensity, esd | None)`` を返す。🔵
 
-    **σ を実際に持つ形式だけ σ を返す** — FXYE (第 3 列; TOF はビン幅で割った値) と 3 列の
-    ``XY``/``XYE``。持たない形式は ``None`` (呼び出し側が √y を置くかを決める; ここで捏造
-    しない)。GSAS-II はファイルの σ で 1/σ² の重みを付けるので、σ を捨てると同じデータでも
-    エンジン間で重みが食い違う (#179)。
+    **σ を実際に持つ形式だけ σ を返す** — FXYE (第 3 列; TOF はビン幅で割った値)・全行 3 列の
+    ``XY``/``XYE``・Z-Code Igor TOF。持たない形式は ``None`` (呼び出し側が √y を置くかを決める;
+    ここで捏造しない)。GSAS-II はファイルの σ で 1/σ² の重みを付けるので、σ を捨てると同じ
+    データでもエンジン間で重みが食い違う (#179)。読み方は `load_pattern` と同じ関数を通す。
     """
     fmt = data_format.upper()
     if fmt == "FXYE":
@@ -490,15 +511,10 @@ def load_pattern_with_esd(
         # σ 列が欠けた行が混じるファイルは「σ を持たない」扱い (一部だけ √y と混ぜない)。
         return x, y, (esd if bool(np.all(np.isfinite(esd))) else None)
     if fmt in {"XY", "XYE"}:
-        # 【ndmin=2】: 1 次元結果を reshape(1, -1) すると **1 行ファイルと 1 列ファイルを区別できず**、
-        #   強度だけの 1 列ファイル (N,) が (1, N) の「1 点パターン」に化けて 2 列ガードをすり抜ける。
-        #   ndmin=2 は元の行/列構造を保つ (1 列 N 行 → (N, 1) / 1 行 3 列 → (1, 3)) ので両者を弁別できる。
-        arr = np.loadtxt(path, comments="#", ndmin=2)
-        if arr.shape[1] < 2:
-            raise ValueError(f"{fmt} データは2列以上必要です: {path!r} (実際 {arr.shape[1]} 列)")
-        x = arr[:, 0].astype(float)
-        y = arr[:, 1].astype(float)
-        esd = arr[:, 2].astype(float) if arr.shape[1] >= 3 else None
-        return x, y, esd
+        return parse_xy_with_esd(Path(path).read_text(encoding="utf-8", errors="replace"))
+    if fmt == "IGOR":
+        from tsumugin.interop.zrietveld import load_igor_tof
+
+        return load_igor_tof(path)
     x, y = load_pattern(path, fmt)
     return x, y, None

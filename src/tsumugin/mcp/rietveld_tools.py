@@ -1103,7 +1103,8 @@ def propose_data_preprocessing(
     :param path: 観測データファイルパス (``HistogramSpec.data_path`` と同じもの)
     :param data_format: 形式名。語彙は `assess_data_quality` / ``reference.io.load_pattern`` と共通
         ("XY"/"XYE"/"XRDML"/"FXYE"/"GSAS"/"INT"/"IGOR")。None は "XY"。
-        3 列 ascii の "XY"/"XYE" のみ esd を保持し、noise 推定を計数統計にできる
+        esd を持つ形式 (全行 3 列の "XY"/"XYE"・"FXYE"・"IGOR") は esd を noise 推定に使う
+        (GSAS 形式の TOF FXYE は GSAS-II と同じくビン幅で割った密度と σ になる)
     :param excluded_regions: **既に承認済み**の除外区間 ``[lo, hi]`` の列。上限判定から外す
         (寄生ピークを混ぜると上限がそこまで押し出される)
     :param phases: 相 spec の列 (``PhaseSpec.to_dict()`` + 任意の ``refined_cell`` [a,b,c,α,β,γ])。

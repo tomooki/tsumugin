@@ -659,6 +659,22 @@ def test_tof_peak_type_maps_gsas_alpha_beta_to_exponential_convolutions():
     assert ", 4, difc_h0, +)" in line and ", 1, difc_h0, -)" in line
 
 
+def test_tof_peak_type_refuses_a_nonzero_beta_q():
+    """GSAS の ``beta-q`` (減衰の 1/d² 項) は 1 本の ``TOF_Exponential`` に載らない。
+    非 0 を黙って落とすと減衰テールが変わり Rwp だけが悪くなるので止める (0 は通す)。"""
+    kwargs = dict(difc=22600.0, phase_key="NAC", alpha=0.13, beta0=0.11, beta1=0.0027)
+    assert "TOF_Exponential" in inst.tof_peak_type(0, beta_q=0.0, **kwargs)
+    with pytest.raises(ValueError, match="beta-q"):
+        inst.tof_peak_type(0, beta_q=0.01, **kwargs)
+
+
+def test_instprm_tof_reads_beta_q(tmp_path):
+    """``beta-q`` を読まないと上のガードが働かない (読まない = 黙って 0 扱い)。"""
+    path = tmp_path / "t.instprm"
+    path.write_text(_INSTPRM_TOF + "beta-q:0.02\n", encoding="utf-8")
+    assert read_instrument(path).profile["beta-q"] == pytest.approx(0.02)
+
+
 def test_tof_peak_type_without_coefficients_keeps_the_previous_shape():
     """係数が読めない装置ファイルでは**でっち上げない** (従来どおり幅だけ置く)。"""
     line = inst.tof_peak_type(0, difc=22600.0, phase_key="NAC")

@@ -370,6 +370,62 @@ def test_fxye_cons_bank_keeps_y_and_reads_the_esd_column():
     assert esd.tolist() == pytest.approx([10.0, 10.5])
 
 
+def test_fxye_tof_with_non_increasing_channels_is_refused():
+    """ビン幅 ≤ 0 (重複・逆順) で割ると inf / 負の密度になる — 黙って TOPAS へ流さない。"""
+    from tsumugin.reference.io import parse_fxye_with_esd
+
+    text = (
+        "BANK 2 3 3 SLOG       6776     103816  0.0004000 0 FXYE\n"
+        "  6776.0  100.0  10.0\n"
+        "  6776.0  110.0  10.5\n"
+        "  6785.0  120.0  11.0\n"
+    )
+    with pytest.raises(ValueError, match="単調"):
+        parse_fxye_with_esd(text)
+
+
+def test_xy_loaders_accept_the_same_files():
+    """σ 付き/無しの 2 つの読み方で受理するファイルが食い違わない (以前は esd 版だけ
+    np.loadtxt で、列数が揃わない行を含むファイルを拒否していた)。一部の行だけ σ を持つ
+    ファイルは σ 無し扱い (√y と混ぜない)。"""
+    from tsumugin.reference.io import parse_xy, parse_xy_with_esd
+
+    text = "10.0 50.0 7.0\n10.01 55.0\n10.02 60.0 7.7\n"
+    x, y, esd = parse_xy_with_esd(text)
+    x2, y2 = parse_xy(text)
+    assert x.tolist() == x2.tolist() and y.tolist() == y2.tolist()
+    assert esd is None
+
+
+@pytest.mark.parametrize("fmt", ["XY", "XYE"])
+def test_load_pattern_with_esd_reads_xy_like_load_pattern(tmp_path, fmt):
+    """入口 (`load_pattern_with_esd`) も同じ読み方を通す — TOPAS 経路は GSAS 経路・相同定と
+    同じファイルを受理する (列数が揃わないファイルで TOPAS だけ落ちない)。"""
+    from tsumugin.reference.io import load_pattern, load_pattern_with_esd
+
+    path = tmp_path / "ragged.xye"
+    path.write_text("10.0 50.0 7.0\n10.01 55.0\n10.02 60.0 7.7\n", encoding="utf-8")
+    x, y, esd = load_pattern_with_esd(path, fmt)
+    x2, y2 = load_pattern(path, fmt)
+    assert x.tolist() == x2.tolist() and y.tolist() == y2.tolist()
+    assert esd is None
+
+
+def test_load_pattern_with_esd_keeps_the_igor_tof_sigma(tmp_path, monkeypatch):
+    """Z-Code Igor TOF も σ を持つ — 捨てない (TOPAS の重みが GSAS と食い違う)。"""
+    import numpy as np
+
+    import tsumugin.interop.zrietveld as zr
+    from tsumugin.reference.io import load_pattern_with_esd
+
+    monkeypatch.setattr(
+        zr, "load_igor_tof",
+        lambda path: (np.array([1000.0, 1010.0]), np.array([5.0, 6.0]), np.array([0.5, 0.6])),
+    )
+    _x, _y, esd = load_pattern_with_esd(tmp_path / "a.histogramIgor", "IGOR")
+    assert esd.tolist() == pytest.approx([0.5, 0.6])
+
+
 @pytest.mark.parametrize(
     ("name", "fmt", "body", "expect_esd"),
     [
