@@ -324,8 +324,74 @@ def test_fxye_slog_bank_is_time_of_flight_and_keeps_the_x_axis():
         "  6782.0  120.0  11.0\n"
     )
     x, y = parse_fxye(text)
-    assert x[0] == pytest.approx(6776.0)
-    assert y[0] == pytest.approx(100.0)
+    assert 6776.0 < x[0] < 6782.0  # µs のまま (÷100 していない)
+    assert y[0] < 100.0  # ビン幅で割った密度 (下のテスト)
+
+
+def test_fxye_tof_bank_is_converted_like_gsas_ii_reads_it():
+    """**旧 GSAS 形式の TOF は Y にビン幅を掛けて保存している** (#179)。
+
+    Mantid の出力にも ``# with Y multiplied by the bin widths.`` とある。GSAS-II は読み込み時に
+    (1) X をビン端からビン中心へ (``x[:-1] + Δ/2``)、(2) Y を Δ で割り、(3) σ も Δ で割る
+    (`GSASIIscriptable.load_pwd_from_reader`: "old GSAS wanted intensities*CW even if
+    normalized!")。計算値は密度なので、割らないと**観測/計算の比が Δ ∝ t ∝ d で系統的に
+    ずれる** (実 POWGEN: 面積比が d=1.3 Å で 0.74、d=5 Å で 2.2。Uiso が吸って非物理に)。
+    最後の点はビン幅が決まらないので落とす (GSAS-II と同じ)。
+    """
+    from tsumugin.reference.io import parse_fxye_with_esd
+
+    text = (
+        "BANK 2 3 3 SLOG       6776     103816  0.0004000 0 FXYE\n"
+        "  6776.0  100.0  10.0\n"
+        "  6779.0  110.0  10.5\n"
+        "  6785.0  120.0  11.0\n"
+    )
+    x, y, esd = parse_fxye_with_esd(text)
+    assert x.tolist() == pytest.approx([6777.5, 6782.0])
+    assert y.tolist() == pytest.approx([100.0 / 3.0, 110.0 / 6.0])
+    assert esd.tolist() == pytest.approx([10.0 / 3.0, 10.5 / 6.0])
+    # 2 値版は同じ変換の x, y を返す (消費者で食い違わない)
+    x2, y2 = parse_fxye(text)
+    assert x2.tolist() == pytest.approx(x.tolist()) and y2.tolist() == pytest.approx(y.tolist())
+
+
+def test_fxye_cons_bank_keeps_y_and_reads_the_esd_column():
+    """2θ (``CONS``) の FXYE は Y をそのまま、σ は第 3 列 (GSAS-II も 1/σ² で重みを付ける)。"""
+    from tsumugin.reference.io import parse_fxye_with_esd
+
+    text = (
+        "BANK  1    2   2 CONS      50.00      0.10 0 0 FXYE\n"
+        "   50.00  100.0  10.0\n"
+        "   50.10  110.0  10.5\n"
+    )
+    x, y, esd = parse_fxye_with_esd(text)
+    assert x.tolist() == pytest.approx([0.5, 0.501])
+    assert y.tolist() == pytest.approx([100.0, 110.0])
+    assert esd.tolist() == pytest.approx([10.0, 10.5])
+
+
+@pytest.mark.parametrize(
+    ("name", "fmt", "body", "expect_esd"),
+    [
+        ("p.fxye", "FXYE", "TITLE\n1000.0 50.0 7.0\n1001.0 55.0 7.4\n", [7.0, 7.4]),
+        ("p.xye", "XYE", "10.0 50.0 7.0\n10.01 55.0 7.4\n", [7.0, 7.4]),
+        ("p.xy", "XY", "10.0 50.0\n10.01 55.0\n", None),
+    ],
+)
+def test_load_pattern_with_esd_keeps_the_sigma_column_when_the_format_has_one(
+    tmp_path, name, fmt, body, expect_esd
+):
+    """σ を持つ形式 (FXYE / 3 列 XYE) では σ を返し、持たない形式では None (√y を捏造しない)。"""
+    from tsumugin.reference.io import load_pattern_with_esd
+
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    x, y, esd = load_pattern_with_esd(path, fmt)
+    assert len(x) == len(y) == 2
+    if expect_esd is None:
+        assert esd is None
+    else:
+        assert esd.tolist() == pytest.approx(expect_esd)
 
 
 def test_fxye_cons_bank_stays_in_centidegrees():

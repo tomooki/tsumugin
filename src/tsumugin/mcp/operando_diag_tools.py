@@ -151,34 +151,16 @@ def _parse_excluded_regions(
 def _load_pattern_with_esd(
     path: str, data_format: str | None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """観測ファイルを (two_theta, intensity, esd|None) へ読む。
+    """観測ファイルを (two_theta, intensity, esd|None) へ読む (① `reference.io` へ委譲)。
 
-    ``reference.io`` の各ローダーは esd (3 列目) を破棄する (``XYE`` も ``load_xy`` へ写像され
-    3 列目が捨てられる) ため、**3 列 ascii の ``XY``/``XYE`` は numpy で直接読み esd を保持する**。
-    ``XYE`` は esd を実際に持つ唯一の形式であり、J1 (背景減算済みデータの esd=√I 過大重み) の
-    主要な証拠がまさに esd ケースなので、ここで落としてはならない。
-
-    他形式 (XRDML/FXYE/GSAS 等) は ``reference.io.load_pattern`` に委譲し esd は None
-    (未対応形式では esd を判別的に使わない; ``detect_background_subtracted`` も esd を
-    補助情報としてのみ使う設計と整合)。
+    ``XYE`` (3 列 ascii) と FXYE は esd を保持する — J1 (背景減算済みデータの esd=√I 過大重み)
+    の主要な証拠がまさに esd ケースなので、ここで落としてはならない。esd を持たない形式は
+    None (未対応形式では esd を判別的に使わない; ``detect_background_subtracted`` も esd を
+    補助情報としてのみ使う設計と整合)。形式名を省略したら ``XY``。
     """
-    fmt = (data_format or "XY").upper()
-    if fmt in {"XY", "XYE"}:
-        # 【ndmin=2】: 1 次元結果を reshape(1, -1) すると **1 行ファイルと 1 列ファイルを区別できず**、
-        #   強度だけの 1 列ファイル (N,) が (1, N) の「1 点パターン」に化けて 2 列ガードをすり抜ける。
-        #   ndmin=2 は元の行/列構造を保つ (1 列 N 行 → (N, 1) / 1 行 3 列 → (1, 3)) ので両者を弁別できる。
-        arr = np.loadtxt(path, comments="#", ndmin=2)
-        if arr.shape[1] < 2:
-            raise ValueError(f"{fmt} データは2列以上必要です: {path!r} (実際 {arr.shape[1]} 列)")
-        x = arr[:, 0].astype(float)
-        y = arr[:, 1].astype(float)
-        esd = arr[:, 2].astype(float) if arr.shape[1] >= 3 else None
-        return x, y, esd
+    from ..reference.io import load_pattern_with_esd
 
-    from ..reference.io import load_pattern
-
-    x, y = load_pattern(path, fmt)
-    return x, y, None
+    return load_pattern_with_esd(path, (data_format or "XY").upper())
 
 
 def assess_data_quality(

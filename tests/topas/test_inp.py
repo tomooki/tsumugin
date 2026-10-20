@@ -104,6 +104,7 @@ def test_single_histogram_document_is_a_stable_golden():
         "   x_calculation_step 1.0\n"
         "   CuKa5(0.001)\n"
         "   LP_Factor(26.37)\n"
+        "   weighting = If(SigmaYobs > 0, 1/SigmaYobs^2, 0);\n"
         "   bkg @ 0.0 0.0 0.0 0.0 0.0 0.0\n"
         "\n"
         "   str\n"
@@ -257,15 +258,37 @@ def test_joint_keeps_scale_and_background_per_histogram():
     assert "prm PbSO4_scale" not in text  # scale は持ち上げない
 
 
-def test_histogram_weight_becomes_weighting_directive():
+def test_histogram_weight_multiplies_the_point_weights():
+    """``weight`` は GSAS-II の wtFactor = **点ごとの重みに掛ける係数**。
+
+    以前は ``weighting = 2.5;`` と書き、計数統計の重みを定数で**置き換えていた**。
+    """
     hist = _histogram(weight=2.5)
     text = TopasDocument(histograms=(hist,), phases=(_pbso4_phase(),)).render()
-    assert "   weighting = 2.5;\n" in text
+    assert "   weighting = 2.5 * If(SigmaYobs > 0, 1/SigmaYobs^2, 0);\n" in text
+    assert text.count("weighting =") == 1  # 2 行書くと後の行が勝ち、片方が黙って消える
 
 
-def test_unit_weight_omits_the_weighting_directive():
-    text = TopasDocument(histograms=(_histogram(),), phases=(_pbso4_phase(),)).render()
-    assert "weighting" not in text
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(),
+        # TOF も同じ 1/σ²。以前の TOF_XYE マクロ式 If(SigmaYobs < 1, 1, 1/SigmaYobs^2) は
+        # ビン幅で割った σ (< 1) で重みを 1 に頭打ちにする。
+        dict(is_tof=True, is_neutron=True),
+    ],
+)
+def test_every_histogram_is_weighted_by_one_over_sigma_squared(kwargs):
+    """点の重みは 1/σ² (σ ≤ 0 の点は重み 0 = GSAS-II が w=0 で捨てるのと同じ)。
+
+    σ 列のある ``.xye`` では TOPAS の既定もすでに 1/σ² (実 tc.exe で確認) なので、CW では
+    既定と同値の式を明示しているだけ — 書く σ (ファイル値 or √max(y,1)) が重みを決める。
+    """
+    hist = TopasHistogram(data_path="d.xye", **kwargs)
+    text = TopasDocument(histograms=(hist,), phases=()).render()
+    assert "weighting = If(SigmaYobs > 0, 1/SigmaYobs^2, 0);" in text
+    assert text.count("weighting =") == 1
+    assert "If(SigmaYobs < 1" not in text
 
 
 # ---------------- 制約 (占有率和 = 1 / 等値) ----------------
@@ -624,6 +647,47 @@ def test_tof_calibration_argument_order_is_zero_difc_difa():
     # 名前 (t0_h0 …) に混じる索引を拾わないよう、`, ` の後ろの数値だけを見る。
     numbers = [float(t) for t in re.findall(r",\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)", line)]
     assert numbers == [pytest.approx(-8.5176), pytest.approx(22600.25), pytest.approx(-0.9009)]
+
+
+def test_tof_calibration_with_difb_writes_the_fourth_term():
+    """GSAS の位置式 ``Zero + difC·d + difA·d² + difB/d`` の ``difB/d`` を落とさない (#179)。
+
+    ``TOF_x_axis_calibration`` マクロは 3 項 (t0 + t1·d + t2·d²) しか持たないので、difB が
+    あるときはマクロの中身 (``pk_xo``) を自前で書く。``difc_h{i}`` は ``TOF_Exponential`` が
+    名前で参照するので、展開形でも**同じ名前で宣言**すること。
+    """
+    doc = TopasDocument(
+        histograms=(
+            TopasHistogram(
+                data_path="t.xye", is_tof=True, is_neutron=True,
+                tof_calibration={"difc": 22598.59, "difa": 0.6085, "difb": 43.716, "zero": -51.925},
+            ),
+        ),
+        phases=(),
+    )
+    text = doc.render()
+    assert "TOF_x_axis_calibration" not in text
+    declared = _collect_declared_names(text)
+    for name in ("t0_h0", "difc_h0", "difa_h0", "difb_h0"):
+        assert declared[name] == 1, name
+    assert re.search(r"prm !difb_h0 43\.716\b", text)
+    assert "pk_xo = t0_h0 + difc_h0 D_spacing + difa_h0 D_spacing^2 + difb_h0 / D_spacing;" in text
+
+
+def test_tof_calibration_without_difb_keeps_the_macro():
+    """difB = 0 では従来どおりマクロ (INP をビット単位で変えない — 既存結果の再現性)。"""
+    doc = TopasDocument(
+        histograms=(
+            TopasHistogram(
+                data_path="t.xye", is_tof=True, is_neutron=True,
+                tof_calibration={"difc": 22600.25, "difa": -0.9009, "difb": 0.0, "zero": -8.5176},
+            ),
+        ),
+        phases=(),
+    )
+    assert "TOF_x_axis_calibration(!t0_h0, -8.5176, !difc_h0, 22600.25, !difa_h0, -0.9009)" in (
+        doc.render()
+    )
 
 
 def test_tof_block_declares_neutron_data_exactly_once():
