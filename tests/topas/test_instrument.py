@@ -8,6 +8,7 @@ GSAS の ``.instprm`` (新形式 ``Key:value``) と ``.PRM`` (旧形式 固定�
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -73,6 +74,20 @@ def test_instprm_tof_maps_difc_difa_zero(tmp_path):
         pytest.approx(22600.25), pytest.approx(-1.5), pytest.approx(-8.5)
     )
     assert spec.zero == 0.0  # TOF では 2θ ゼロ点ではない
+    assert spec.difb == 0.0  # 無ければ 0 (GSAS も ``Inst.get('difB', 0)``)
+
+
+def test_instprm_tof_keeps_difb(tmp_path):
+    """GSAS の TOF 位置は ``Zero + difC·d + difA·d² + difB/d`` (G2lattice.Dsp2pos)。
+
+    ``difB`` を捨てると長 d 側ほど位置がずれる。実 POWGEN 2.665 Å バンクは difB = 43.7 µs
+    (d=1 Å で difC·d の 0.19% = 分解能 0.14% を超える) で、#179 以前の TOPAS 経路はこれを
+    黙って落としていた (PG3-2665 の Rwp 44.6% の主因の一つ)。
+    """
+    path = tmp_path / "t.instprm"
+    path.write_text(_INSTPRM_TOF + "difB:43.7163363246\n", encoding="utf-8")
+    spec = read_instrument(path)
+    assert spec.difb == pytest.approx(43.7163363246)
 
 
 # ---------------- 旧 .PRM ----------------
@@ -177,6 +192,56 @@ def test_range_and_exclusions_are_carried_through(tmp_path):
     assert hist.two_theta_limits == (10.2, 10.8)
     assert hist.excluded_regions == ((10.4, 10.5),)
     assert hist.weight == 2.0
+
+
+def test_file_sigma_is_written_for_the_point_weights(tmp_path):
+    """σ 列を持つデータは**ファイルの σ** を TOPAS へ渡す (#179) — 重みは 1/σ² なので書く σ が
+    そのまま重みになる。
+
+    以前は σ を捨てて √y を書いていた。GSAS-II はファイルの σ を使うので、σ ≠ √y のデータ
+    (ビン幅で割った TOF・規格化済みデータ) では同じ入力でもエンジン間で重みが食い違う。
+    """
+    prm = tmp_path / "i.instprm"
+    prm.write_text(_INSTPRM_XRAY, encoding="utf-8")
+    src = tmp_path / "s.xye"
+    src.write_text("10.00 100.0 3.0\n10.02 400.0 5.0\n10.04 900.0 7.0\n", encoding="utf-8")
+    spec = HistogramSpec(
+        data_path=str(src), instrument_path=str(prm),
+        radiation=Radiation.XRAY_SYNCHROTRON, geometry=Geometry.DEBYE_SCHERRER, data_format="XYE",
+    )
+    hist = histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+    written = np.loadtxt(tmp_path / hist.data_path)
+    assert written[:, 2].tolist() == pytest.approx([3.0, 5.0, 7.0])
+
+
+def test_without_a_sigma_column_the_counting_estimate_is_written(tmp_path):
+    """σ を持たない形式は従来どおり √max(y,1) を書く (σ を捏造せず計数統計の推定に留める)。"""
+    prm = tmp_path / "i.instprm"
+    prm.write_text(_INSTPRM_XRAY, encoding="utf-8")
+    src = tmp_path / "s.xy"
+    src.write_text("10.00 100.0\n10.02 400.0\n10.04 0.25\n", encoding="utf-8")
+    spec = HistogramSpec(
+        data_path=str(src), instrument_path=str(prm),
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XY",
+    )
+    hist = histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+    written = np.loadtxt(tmp_path / hist.data_path)
+    assert written[:, 2].tolist() == pytest.approx([10.0, 20.0, 1.0])
+
+
+def test_tof_calibration_carries_difb_to_the_histogram(tmp_path):
+    """読んだ ``difB`` を INP 側へ渡す (読むだけで描かないと同じ欠陥が残る)。"""
+    prm = tmp_path / "t.instprm"
+    prm.write_text(_INSTPRM_TOF + "difB:43.7\n", encoding="utf-8")
+    spec = HistogramSpec(
+        data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
+        radiation=Radiation.NEUTRON_TOF, geometry=Geometry.DEBYE_SCHERRER, data_format="XYE",
+    )
+    hist = histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+    assert hist.tof_calibration == {
+        "difc": pytest.approx(22600.25), "difa": pytest.approx(-1.5),
+        "difb": pytest.approx(43.7), "zero": pytest.approx(-8.5),
+    }
 
 
 # ---------------- TCHZ 行 ----------------
@@ -566,23 +631,48 @@ def test_instprm_keeps_the_tof_profile_coefficients(tmp_path):
 def test_tof_peak_type_maps_gsas_alpha_beta_to_exponential_convolutions():
     """GSAS の α/β を TOPAS の ``TOF_Exponential`` へ写す。
 
-    ``topas.inc`` の実体は ``exp_conv_const = lr Constant(t1) / (a0 + a1 / d^wexp)`` で、
-    GSAS の速度定数 (1/µs) の逆数が時間定数になる:
+    ``topas.inc`` の実体は ``exp_conv_const = lr Constant(t1) / (a0 + a1 / d^wexp)``。
+    **``exp_conv_const`` の値 m は時定数ではなく「0.001 まで減衰する距離」**
+    (``A = exp(ln(0.001)·x/m)``, Technical Reference の exp_conv_const; 実 tc.exe でも
+    重心のずれが m/ln(1000) になることを `test_tof_shape_tc.py` で固定している)。
+    GSAS の速度定数 (1/µs) は時定数の逆数なので ``m = ln(1000)/rate``:
 
-    - 減衰 β = β₀ + β₁/d⁴  →  a0 = difC·β₀, a1 = difC·β₁, wexp = 4
-    - 立ち上がり α = α₁/d  →  a0 = 0, a1 = difC·α₁, wexp = 1
+    - 減衰 β = β₀ + β₁/d⁴  →  a0 = difC·β₀/ln1000, a1 = difC·β₁/ln1000, wexp = 4
+    - 立ち上がり α = α₁/d  →  a0 = 0, a1 = difC·α₁/ln1000, wexp = 1
 
-    (sig-1/sig-2 → FWHM のような「素直な写像が無い」関数形とは別物で、こちらは解ける。)
+    ⚠ #179 以前は ln(1000) を落としていた = **テールが 6.9 倍短かった** (PG3-2665 で効く)。
     """
     line = inst.tof_peak_type(
         0, difc=22600.0, phase_key="NAC",
         alpha=0.1325, beta0=0.1116, beta1=0.002727,
     )
     assert "TOF_Exponential(" in line
-    # 減衰側: difC·β₀ = 2522.16 / difC·β₁ = 61.63 / d⁴
-    assert "2522.16" in line and "61.63" in line and ", 4, difc_h0, +)" in line
-    # 立ち上がり側: a0 = 0 / difC·α = 2994.5 / d
-    assert "2994.5" in line and ", 1, difc_h0, -)" in line
+    values = [float(v) for v in re.findall(r"tof[ab][01]0_NAC, (-?[\d.]+)", line)]
+    ln1000 = math.log(1000.0)
+    # 並びは 減衰 (a0, a1) → 立ち上がり (a0, a1)
+    assert values == [
+        pytest.approx(22600.0 * 0.1116 / ln1000, rel=1e-4),
+        pytest.approx(22600.0 * 0.002727 / ln1000, rel=1e-4),
+        0.0,
+        pytest.approx(22600.0 * 0.1325 / ln1000, rel=1e-4),
+    ]
+    assert ", 4, difc_h0, +)" in line and ", 1, difc_h0, -)" in line
+
+
+def test_tof_peak_type_refuses_a_nonzero_beta_q():
+    """GSAS の ``beta-q`` (減衰の 1/d² 項) は 1 本の ``TOF_Exponential`` に載らない。
+    非 0 を黙って落とすと減衰テールが変わり Rwp だけが悪くなるので止める (0 は通す)。"""
+    kwargs = dict(difc=22600.0, phase_key="NAC", alpha=0.13, beta0=0.11, beta1=0.0027)
+    assert "TOF_Exponential" in inst.tof_peak_type(0, beta_q=0.0, **kwargs)
+    with pytest.raises(ValueError, match="beta-q"):
+        inst.tof_peak_type(0, beta_q=0.01, **kwargs)
+
+
+def test_instprm_tof_reads_beta_q(tmp_path):
+    """``beta-q`` を読まないと上のガードが働かない (読まない = 黙って 0 扱い)。"""
+    path = tmp_path / "t.instprm"
+    path.write_text(_INSTPRM_TOF + "beta-q:0.02\n", encoding="utf-8")
+    assert read_instrument(path).profile["beta-q"] == pytest.approx(0.02)
 
 
 def test_tof_peak_type_without_coefficients_keeps_the_previous_shape():

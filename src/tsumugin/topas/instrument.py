@@ -3,10 +3,10 @@
 GSAS-II の装置ファイル 2 形式を読む:
 
 - **``.instprm``** (新形式): ``Key:value`` 行。``Lam``/``Lam1``/``Lam2``・``Zero``・
-  ``U,V,W,X,Y,SH/L``・TOF の ``difC``/``difA``/``Zero``・``Type`` (``PXC``/``PNC``/``PNT``)。
+  ``U,V,W,X,Y,SH/L``・TOF の ``difC``/``difA``/``difB``/``Zero``・``Type`` (``PXC``/``PNC``/``PNT``)。
 - **``.PRM``** (旧形式): 固定桁。``INS   HTYPE`` で種別、``INS  1 ICONS`` に λ1/λ2/Zero。
 
-観測データは `reference.io.load_pattern` で読み、TOPAS が確実に読める ``.xye``
+観測データは `reference.io.load_pattern_with_esd` で読み、TOPAS が確実に読める ``.xye``
 (2θ, 強度, σ の 3 列) へ書き出す。これで ``.XRA``/``.fxye``/``.gsa``/``.xrdml`` などの
 入力形式差を TOPAS へ持ち込まない。
 
@@ -85,6 +85,9 @@ GSAS の ``sig-1``/``sig-2`` は**分散**の d²/d⁴ 係数、TOPAS は **FWHM
 以降は ``tof_profile`` 段が実測へ寄せる。
 """
 
+_LN_ONE_THOUSAND: float = math.log(1000.0)
+"""``exp_conv_const`` の値は「0.001 まで減衰する距離」= 時定数 × ln(1000) (`tof_peak_type`)。"""
+
 GSAS_SIGMA_TO_TCHZ: float = 8.0 * math.log(2.0) / 1.0e4
 """GSAS の U,V,W (センチ度² の**分散**係数) → TOPAS の u,v,w (度² の **FWHM²** 係数)。
 
@@ -122,6 +125,8 @@ class InstrumentSpec:
     zero: float = 0.0
     difc: "float | None" = None
     difa: float = 0.0
+    difb: float = 0.0
+    """GSAS の TOF 位置式 ``Zero + difC·d + difA·d² + difB/d`` の 1/d 係数 (#179)。"""
     tof_zero: float = 0.0
     is_tof: bool = False
     is_neutron: bool = False
@@ -153,7 +158,7 @@ def _read_instprm(text: str) -> InstrumentSpec:
     # 【TOF の係数も残す】: alpha/beta を捨てると TOPAS 側は汎用初期値からピーク形状を
     #   作ることになる。**ピークはどこかに立つので tc.exe は正常終了し Rwp だけが悪い**
     #   (#179 の T4 で TOF 側が 49% で頭打ちだった主因候補)。
-    keys = ("U", "V", "W", "X", "Y", "SH/L", "alpha", "beta-0", "beta-1",
+    keys = ("U", "V", "W", "X", "Y", "SH/L", "alpha", "beta-0", "beta-1", "beta-q",
             "sig-0", "sig-1", "sig-2")
     profile = {k: values[k] for k in keys if k in values}
     return InstrumentSpec(
@@ -163,6 +168,7 @@ def _read_instprm(text: str) -> InstrumentSpec:
         zero=values.get("Zero", 0.0) if not is_tof else 0.0,
         difc=values.get("difC"),
         difa=values.get("difA", 0.0),
+        difb=values.get("difB", 0.0),
         tof_zero=values.get("Zero", 0.0) if is_tof else 0.0,
         is_tof=is_tof,
         is_neutron=is_neutron,
@@ -280,13 +286,22 @@ def read_instrument(path: "str | Path") -> InstrumentSpec:
     return _read_instprm(text)
 
 
-def write_xye(path: "str | Path", x: np.ndarray, y: np.ndarray) -> Path:
-    """(x, y) を TOPAS が読む ``.xye`` (3 列) へ書き出す。σ は √max(y,1)。
+def write_xye(
+    path: "str | Path", x: np.ndarray, y: np.ndarray, esd: "np.ndarray | None" = None
+) -> Path:
+    """(x, y, σ) を TOPAS が読む ``.xye`` (3 列) へ書き出す。
+
+    :param esd: ファイルから読んだ σ。None なら計数統計の推定 √max(y,1) を書く (σ を
+        持たない形式)。**TOPAS は σ 列から 1/σ² で重みを付ける** (`inp._weighting_line`) ので、
+        ここで書く σ がそのまま点の重みになる。
 
     決定論的な書式で書く (NFR-102)。
     """
     out = Path(path)
-    sigma = np.sqrt(np.maximum(np.asarray(y, dtype=float), 1.0))
+    if esd is None:
+        sigma = np.sqrt(np.maximum(np.asarray(y, dtype=float), 1.0))
+    else:
+        sigma = np.asarray(esd, dtype=float)
     lines = [
         f"{float(xi):.6f} {float(yi):.6f} {float(si):.6f}"
         for xi, yi, si in zip(np.asarray(x, dtype=float), np.asarray(y, dtype=float), sigma)
@@ -331,13 +346,15 @@ def histogram_to_topas(
         の 1 か所だけにする。ここにも既定を置くと、直接呼んだ経路だけが黙って種付けなしに
         なる。TOF は Caglioti でないので対象外。
     """
-    from ..reference.io import load_pattern
+    from ..reference.io import load_pattern_with_esd
 
     work = Path(workdir)
     instrument = read_instrument(spec.instrument_path)
-    x, y = load_pattern(spec.data_path, spec.data_format)
+    # 【σ はファイルのものを使う】: 捨てて √y を書くと、σ ≠ √y のデータ (ビン幅で割った
+    #   GSAS 形式の TOF・規格化済みデータ) で GSAS-II と重みが食い違う (#179)。
+    x, y, esd = load_pattern_with_esd(spec.data_path, spec.data_format)
     data_name = f"hist{index}.xye"
-    write_xye(work / data_name, x, y)
+    write_xye(work / data_name, x, y, esd)
 
     preamble = list(_emission_lines(instrument, spec.radiation))
     if instrument.is_tof:
@@ -386,6 +403,7 @@ def histogram_to_topas(
         tof_cal = {
             "difc": instrument.difc,
             "difa": instrument.difa,
+            "difb": instrument.difb,
             "zero": instrument.tof_zero,
         }
 
@@ -465,6 +483,7 @@ def tof_peak_type(
     alpha: "float | None" = None,
     beta0: "float | None" = None,
     beta1: "float | None" = None,
+    beta_q: "float | None" = None,
 ) -> str:
     """TOF の ``peak_type`` ブロック (幅と立ち上がり/減衰の宣言を含む複数行)。
 
@@ -473,12 +492,19 @@ def tof_peak_type(
     違い、しかも実測 sig-1 が負なので直接は写せない)。
 
     **α/β は写せる** (幅と違って関数形が解ける)。``topas.inc`` の実体は
-    ``exp_conv_const = lr Constant(t1) / (a0 + a1 / d^wexp)`` = **時間定数**なので、
-    GSAS の速度定数 (1/µs) の逆数として対応する (t1 = difC):
+    ``exp_conv_const = lr Constant(t1) / (a0 + a1 / d^wexp)`` で、``exp_conv_const`` の値 m は
+    **時定数ではなく 0.001 まで減衰する距離** (``A = exp(ln(0.001)·x/m)``; 時定数 = m/ln1000。
+    実 tc.exe で `tests/topas/test_tof_shape_tc.py` が固定)。GSAS の速度定数 (1/µs) は時定数の
+    逆数なので ``m = ln(1000)/rate`` (t1 = difC):
 
-    - 減衰 (Tutorial ZrW2O8 と同じ ``+`` 側): ``β = β₀ + β₁/d⁴`` →
-      ``a0 = difC*β₀``, ``a1 = difC*β₁``, ``wexp = 4``
-    - 立ち上がり (``-`` 側): ``α = α₁/d`` → ``a0 = 0``, ``a1 = difC*α₁``, ``wexp = 1``
+    - 減衰 (Tutorial ZrW2O8 と同じ ``+`` 側 = 高 x 側): ``β = β₀ + β₁/d⁴`` →
+      ``a0 = difC*β₀/ln1000``, ``a1 = difC*β₁/ln1000``, ``wexp = 4``
+    - 立ち上がり (``-`` 側 = 低 x 側): ``α = α₁/d`` → ``a0 = 0``, ``a1 = difC*α₁/ln1000``,
+      ``wexp = 1``
+
+    ⚠ #179 以前は ln(1000) を落としていた (= テールが 6.9 倍短かった)。GSAS の ``beta-q``
+    (1/d² 項) は 1 本の ``TOF_Exponential`` に載らないので、**非 0 なら黙って落とさず
+    `ValueError`** (実 POWGEN は 0)。
 
     係数が読めない装置ファイルでは**でっち上げず**幅だけを置く。
 
@@ -487,6 +513,8 @@ def tof_peak_type(
     :param alpha: GSAS の ``alpha`` (立ち上がりの速度定数 α₁)。
     :param beta0: GSAS の ``beta-0``。
     :param beta1: GSAS の ``beta-1``。
+    :param beta_q: GSAS の ``beta-q``。非 0 は写せないので `ValueError`。
+    :raises ValueError: ``beta_q`` が非 0 のとき (落とすと減衰テールが黙って変わる)
     """
     tag = f"{index}{'_' + phase_key if phase_key else ''}"
     prefix = "" if refine else "!"
@@ -498,18 +526,25 @@ def tof_peak_type(
     # 【difC が無ければ α/β は出さない】: 係数は difC 倍で時間定数へ写すので、difC=0 だと
     #   ``exp_conv_const = Constant(0)/(0 + 0/d^4)`` = 0 除算になり tc.exe が落ちる。
     #   装置ファイルが壊れているときは**幅だけ**置いて先へ進む (でっち上げない)。
+    if beta_q is not None and float(beta_q) != 0.0:
+        raise ValueError(
+            f"GSAS の beta-q = {beta_q!r} (減衰の 1/d² 項) は TOPAS の TOF_Exponential へ写せません。"
+            "落とすと TOF の減衰テールが黙って変わるため止めます (#179)。"
+        )
     has_difc = float(difc) > 0.0
+    # 速度定数 → 「0.001 まで減衰する距離」の係数 (docstring 参照)。
+    to_decay_length = float(difc) / _LN_ONE_THOUSAND
     if has_difc and beta0 is not None and beta1 is not None:
         lines.append(
             f"TOF_Exponential({prefix}tofb0{tag}, "
-            f"{round(float(difc) * float(beta0), 4)!r}, "
-            f"{prefix}tofb1{tag}, {round(float(difc) * float(beta1), 4)!r}, "
+            f"{round(to_decay_length * float(beta0), 4)!r}, "
+            f"{prefix}tofb1{tag}, {round(to_decay_length * float(beta1), 4)!r}, "
             f"4, difc_h{index}, +)"
         )
     if has_difc and alpha is not None:
         lines.append(
             f"TOF_Exponential({prefix}tofa0{tag}, 0.0, "
-            f"{prefix}tofa1{tag}, {round(float(difc) * float(alpha), 4)!r}, "
+            f"{prefix}tofa1{tag}, {round(to_decay_length * float(alpha), 4)!r}, "
             f"1, difc_h{index}, -)"
         )
     lines.append(

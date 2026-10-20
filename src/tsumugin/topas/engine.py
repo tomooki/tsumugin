@@ -128,6 +128,7 @@ def _build_document(
                             alpha=coeffs.get("alpha"),
                             beta0=coeffs.get("beta-0"),
                             beta1=coeffs.get("beta-1"),
+                            beta_q=coeffs.get("beta-q"),
                         )
                     )
                     for phase in topas_phases

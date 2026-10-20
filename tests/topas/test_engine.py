@@ -1281,8 +1281,18 @@ _M7 = Path("docs/benchmark/testdata/m7")
 #:
 #: **2026-10-20 (#221) で 32.74 → 20.13%**。プロファイルの種付けが既定 ON になった (11BM 放射光の
 #: 内訳 30.97 → 9.33%)。種付けなしの値 (32.74%) は ``seed_profile=False`` で再現する。
-_T4_RWP_MEASURED = 20.13
-_T4_RWP_CEILING = 21.5
+#:
+#: **2026-10-20 (#179) で 20.13 → 9.72%** (内訳 8.16 / 11.89 / 10.00; GSAS 14.6 / 10.9 / 10.5)。
+#: TOF 経路の写像が 4 か所間違っていた: (1) 旧 GSAS 形式の TOF は Y にビン幅を掛けて保存する
+#: 約束なのに割っていなかった (観測/計算が ∝ d でずれる)、(2) ファイルの σ を捨てて √y で
+#: 重みを付けていた、(3) GSAS の位置式の ``difB/d`` を落としていた (2.665 Å バンクは 43.7 µs)、
+#: (4) ``exp_conv_const`` を時定数と読み違え、TOF の指数テールが ln(1000) = 6.9 倍短かった。
+#: validity は変わらず fail (CaF2 Ca の Uiso < 0) — **GSAS も同じデータ・同じ段列で
+#: Uiso = −0.0109 (validity fail)** なので TOPAS 固有の欠陥ではない。
+_T4_RWP_MEASURED = 9.72
+_T4_RWP_CEILING = 10.5
+#: TOF 2 本の内訳の悪化検出 (実測 11.89 / 10.00)。#179 以前は 30.6 / 44.1% だった。
+_T4_TOF_RWP_CEILINGS = (13.0, 11.0)
 #: 同条件での観測点数 (11BM 2.5-32° + PG3-1066 11750-103794 µs + PG3-2665 全域)。
 _T4_N_OBS = 40150
 
@@ -1447,8 +1457,9 @@ def test_benchmark_t4_multiphase_tof_synchrotron():
     データリミットが違うまま両者の Rwp を並べても比較にならない — M7 で「T4 非収束の主因は
     データリミット未設定」と実測で結論づけている以上、**リミットは測定条件そのもの**である。
 
-    閾値は現時点の実測を固定した**悪化検出**であり、合格基準 (≤15%) はまだ課していない
-    (W2 で TOF のピーク形状を詰めてから締める)。
+    #179 で TOF の写像を直し、**GSAS と同じ合格基準 (≤15%) を満たす** (実測 9.72%)。加えて
+    実測を固定した悪化検出と、TOF 2 本の内訳の悪化検出を置く (総合だけ見ると、重みの大きい
+    放射光が TOF の崩れを隠す)。
     """
     d = _M7 / "tofcw"
     histograms = _t4_histograms(d)
@@ -1467,18 +1478,25 @@ def test_benchmark_t4_multiphase_tof_synchrotron():
         f"観測点数が {result.n_obs} (期待 {_T4_N_OBS}) — データリミットが動いている。"
         "条件が変われば Rwp は比較できない"
     )
+    assert result.final_rwp <= 15.0, "GSAS と同じ合格基準 (≤15%) を割った"
     assert result.final_rwp < _T4_RWP_CEILING, (
         f"Rwp {result.final_rwp:.2f} が実測 {_T4_RWP_MEASURED} から悪化 "
         f"(内訳 {[round(v, 2) for v in result.histogram_rwp]})"
     )
-    # 格子は Rwp が未達でも妥当な位置に留まること (NAC 立方 a~10.25 / CaF2 蛍石 a~5.46)。
-    assert 10.20 < result.refined_cells["NAC"][0] < 10.30
-    assert 5.42 < result.refined_cells["CaF2"][0] < 5.50
-    # 【既知の赤旗】: #218 で Uiso 段が受理されるようになり、調整済み設定と同じく CaF2 の
-    #   Uiso < 0 が表に出た。直ったら落ちて記録の更新を強制する (調整済み側と同じ規律)。
+    for rwp, ceiling, name in zip(
+        result.histogram_rwp[1:], _T4_TOF_RWP_CEILINGS, ("PG3-1066", "PG3-2665")
+    ):
+        assert rwp < ceiling, f"{name} の Rwp {rwp:.2f} が悪化 (TOF の写像を疑う; #179)"
+    # 格子は GSAS (NAC 10.25024 / CaF2 5.46404) の近くに落ちること。両相とも相対 ~1e-4 だけ
+    # 大きい (共通の較正差; 相ごとの欠陥なら比が揃わない)。
+    assert result.refined_cells["NAC"][0] == pytest.approx(10.2502, rel=3e-4)
+    assert result.refined_cells["CaF2"][0] == pytest.approx(5.4640, rel=3e-4)
+    # 【既知の赤旗】: CaF2 の Ca が Uiso < 0。**GSAS も同じ条件で −0.0109** (validity fail) なので
+    #   TOPAS 固有の欠陥ではなく、データ/モデル側の未解決事項。直ったら落ちて記録の更新を強制する。
     assert not result.validity.passed, (
         "CaF2 の Uiso が負でなくなった — 記録を更新すること (この赤旗は既知の状態の固定)"
     )
+    assert result.atom_uiso["CaF2"]["CA1"] < 0.0
     _assert_n_params_is_topas_own_count(result)
 
 
@@ -1495,8 +1513,9 @@ def test_benchmark_t4_multiphase_tof_synchrotron():
 def test_benchmark_t4_tuned_configuration():
     """T4 の**到達点** — 背景 20 項 (+ 既定のプロファイル種付け) (#179)。
 
-    既定との差は**背景 20 項だけ** (既定 20.13% → 19.23%)。11BM は 6 項では背景を表せない
-    (M9 CaTeO3 で 24 項が要った前例と同型)。種付け (``seed_profile``) は #221 で既定 ON に
+    既定との差は**背景 20 項だけ** (既定 9.72% → 9.33%; #179 以前は 20.13 → 19.23%)。11BM の
+    背景を 6 項より細かく表せる (M9 CaTeO3 で 24 項が要った前例と同型) が、#179 で TOF の写像を
+    直した後は差が小さい。種付け (``seed_profile``) は #221 で既定 ON に
     なった — TOPAS は装置ファイルのプロファイルを読まないので、汎用初期値から遠い放射光では
     **桁で効く** (種付けなしの既定は 32.74%)。下の ``seed_profile=True`` は既定と同じ値を
     明示しているだけで、到達点の構成を字面に残すために置いている。
@@ -1505,9 +1524,10 @@ def test_benchmark_t4_tuned_configuration():
     「CW 中性子では種付けで悪化する (garnet 5.54 → 9.76%)」は、どちらも**段を出発値から解き
     直していた**ことの産物で、#218 後は再現しない (24 項 21.11% / garnet 5.557 → 5.557%)。
 
-    ⚠ **物理妥当性は現在落ちる**: CaF2 の Ca が Uiso < 0 になる (少数相の未モデル寄与を
-    吸っている疑い)。`assert not passed` は**既知の状態の記録**であり、直ったらこのテストが
-    落ちて記録の更新を強制する。**Rwp だけで合格にしない**規律のための明示的な赤旗である。
+    ⚠ **物理妥当性は現在落ちる**: CaF2 の Ca が Uiso < 0 になる。**GSAS も同じデータ・同じ段列で
+    Uiso = −0.0109** なので TOPAS 固有ではない (#179 で確認)。`assert not passed` は**既知の状態の
+    記録**であり、直ったらこのテストが落ちて記録の更新を強制する。**Rwp だけで合格にしない**
+    規律のための明示的な赤旗である。
     """
     d = _M7 / "tofcw"
     result = eng.run_topas_rietveld(
@@ -1520,8 +1540,8 @@ def test_benchmark_t4_tuned_configuration():
         background_coeffs=20,
         seed_profile=True,
     )
-    assert result.final_rwp < 21.0, f"Rwp {result.final_rwp:.2f} (実測 19.23, GSAS ~12.8)"
-    assert result.histogram_rwp[0] < 10.0, "放射光の種付けが効いていない (実測 8.68)"
+    assert result.final_rwp < 10.0, f"Rwp {result.final_rwp:.2f} (実測 9.33, GSAS 12.76)"
+    assert result.histogram_rwp[0] < 8.0, "放射光の種付けが効いていない (実測 7.40)"
     assert not result.validity.passed, (
         "CaF2 の Uiso が負でなくなった — 記録を更新すること (この赤旗は既知の状態の固定)"
     )

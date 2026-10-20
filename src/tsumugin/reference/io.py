@@ -4,8 +4,9 @@ GSAS 標準粉末データ形式 (``.xra`` / ``.gsas`` / ``.raw``) のうち、C
 バンクを ``(two_theta, intensity)`` へ読む純関数を提供する。相同定 (``identify_phases`` /
 ``identify_phase_mixtures``) へ渡す観測パターンの供給に使う。numpy のみに依存し決定論的。
 
-対応範囲 (v1): 単一バンク・CONST ステップ・STD フォーマット (整数強度)。ESD/FXYE や複数バンク・
-TOF は未対応で、明示的な ``ValueError`` を送出する (将来拡張点)。
+対応範囲 (v1): 単一バンク・CONST ステップ・STD フォーマット (整数強度)。ESD や複数バンクは
+未対応で、明示的な ``ValueError`` を送出する (将来拡張点)。FXYE (2θ / TOF) は `parse_fxye`、
+σ 付きの読み込みは `load_pattern_with_esd`。
 """
 
 from __future__ import annotations
@@ -18,12 +19,15 @@ __all__ = [
     "load_fxye",
     "load_gsas_powder",
     "load_pattern",
+    "load_pattern_with_esd",
     "load_xrdml",
     "load_xy",
     "parse_fxye",
+    "parse_fxye_with_esd",
     "parse_gsas_powder",
     "parse_xrdml",
     "parse_xy",
+    "parse_xy_with_esd",
 ]
 
 # GSAS CONST の start/step はセンチ度 (×100 度) 単位。
@@ -131,16 +135,18 @@ def load_gsas_powder(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     return parse_gsas_powder(text)
 
 
-def parse_xy(text: str) -> tuple[np.ndarray, np.ndarray]:
-    """2〜3 列 XY テキスト (``2θ intensity [esd]``) を ``(two_theta, intensity)`` へ変換する。🔵
+def parse_xy_with_esd(text: str) -> tuple[np.ndarray, np.ndarray, "np.ndarray | None"]:
+    """2〜3 列 XY テキスト (``2θ intensity [esd]``) を ``(two_theta, intensity, esd | None)`` へ。🔵
 
-    ``#`` で始まる行と空行は読み飛ばす (Jana2020 / Topas / 汎用 .xy)。3 列目 (esd) は無視する。
+    ``#`` で始まる行と空行は読み飛ばす (Jana2020 / Topas / 汎用 .xy)。esd は**全行が 3 列目を
+    持つときだけ**返す (一部の行だけ σ を持つファイルは「σ を持たない」扱い — √y と混ぜない)。
 
     Raises:
         ValueError: 有効なデータ行が 1 つも無いとき。
     """
     two_theta: list[float] = []
     intensity: list[float] = []
+    esd: list[float] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -150,9 +156,24 @@ def parse_xy(text: str) -> tuple[np.ndarray, np.ndarray]:
             continue
         two_theta.append(float(parts[0]))
         intensity.append(float(parts[1]))
+        esd.append(float(parts[2]) if len(parts) >= 3 else float("nan"))
     if not two_theta:
         raise ValueError("有効な XY データ行が見つかりません (2θ intensity の列が必要)。")
-    return np.asarray(two_theta, dtype=float), np.asarray(intensity, dtype=float)
+    es = np.asarray(esd, dtype=float)
+    return (
+        np.asarray(two_theta, dtype=float),
+        np.asarray(intensity, dtype=float),
+        es if bool(np.all(np.isfinite(es))) else None,
+    )
+
+
+def parse_xy(text: str) -> tuple[np.ndarray, np.ndarray]:
+    """2〜3 列 XY テキストを ``(two_theta, intensity)`` へ変換する (esd を捨てる版)。🔵
+
+    読み方は `parse_xy_with_esd` と同一 (2 つのローダーで受理するファイルが食い違わない)。
+    """
+    two_theta, intensity, _esd = parse_xy_with_esd(text)
+    return two_theta, intensity
 
 
 def load_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -175,27 +196,36 @@ def _fxye_is_tof(text: str) -> bool:
     return False
 
 
-def parse_fxye(text: str) -> tuple[np.ndarray, np.ndarray]:
-    """GSAS FXYE テキスト (``X Y ESD`` 3 列) を ``(x, intensity)`` へ変換する。🔵
+def parse_fxye_with_esd(text: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """GSAS FXYE テキスト (``X Y ESD`` 3 列) を ``(x, intensity, esd)`` へ変換する。🔵
 
     **``x`` の単位は入力依存**: 2θ データなら度、TOF データなら µs (下記 BANK 行の判定)。
 
     2θ の FXYE (例 APS 11BM の ``.fxye``) は X をセンチ度 (2θ×100) で持つので度へ直す
     (GSAS-II の add_powder_histogram と同じ規約)。タイトル行 (先頭)・``#`` コメント行・空行を
-    読み飛ばし、数値 3 列の行のみを採る。ESD (第 3 列) は相同定では無視する。
+    読み飛ばし、数値 2〜3 列の行のみを採る (ESD 列が無い行の σ は NaN)。
 
-    **TOF の FXYE は X が µs** でありセンチ度ではないので、そのまま返す。``BANK`` 行の
+    **TOF の FXYE は X が µs** でありセンチ度ではないので ÷100 しない。``BANK`` 行の
     binning モードで見分ける — ``CONS`` (等間隔) は 2θ センチ度、``SLOG``/``RALF``
     (対数・可変ビン) は TOF。÷100 してしまうと飛行時間が 2 桁縮んで**まったく別の d 範囲**に
     なるが、ピークはどこかに立つので静かに間違う (実 POWGEN の ``.gsa`` は SLOG)。
 
+    **TOF は GSAS-II が読むのと同じ形へ直す** (#179): 旧 GSAS 形式の TOF は **Y にビン幅を
+    掛けて**保存する約束で (Mantid 出力にも ``with Y multiplied by the bin widths`` とある)、
+    GSAS-II は読み込み時に X をビン中心へ・Y と σ をビン幅で割る
+    (``GSASIIscriptable.load_pwd_from_reader``)。割らないと計算値 (密度) との比が
+    ビン幅 ∝ t ∝ d で系統的にずれ、Uiso などが吸って非物理な値になる (実 POWGEN T4)。
+    最後の点はビン幅が決まらないので落とす (GSAS-II と同じ)。
+
     Raises:
         ValueError: 有効な数値データ行が 1 つも無いとき。
     """
-    scale = _CENTIDEG_TO_DEG if not _fxye_is_tof(text) else 1.0
+    is_tof = _fxye_is_tof(text)
+    scale = _CENTIDEG_TO_DEG if not is_tof else 1.0
     # 【名前は ``axis``】: TOF では 2θ ではなく飛行時間なので ``two_theta`` と呼ばない。
     axis: list[float] = []
     intensity: list[float] = []
+    esd: list[float] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -206,14 +236,34 @@ def parse_fxye(text: str) -> tuple[np.ndarray, np.ndarray]:
         try:
             x = float(parts[0])
             y = float(parts[1])
+            e = float(parts[2]) if len(parts) >= 3 else float("nan")
         except ValueError:
             # タイトル行など非数値行は読み飛ばす
             continue
         axis.append(x * scale)
         intensity.append(y)
+        esd.append(e)
     if not axis:
         raise ValueError("有効な FXYE データ行が見つかりません (X Y [ESD] の数値列が必要)。")
-    return np.asarray(axis, dtype=float), np.asarray(intensity, dtype=float)
+    xs = np.asarray(axis, dtype=float)
+    ys = np.asarray(intensity, dtype=float)
+    es = np.asarray(esd, dtype=float)
+    if is_tof and len(xs) >= 2:
+        width = np.diff(xs)
+        if not bool(np.all(width > 0.0)):
+            # 重複・逆順の時間チャネルで割ると inf / 負の密度になり、TOPAS が不透明に落ちる。
+            raise ValueError("TOF の FXYE の X (µs) が狭義単調増加ではありません (ビン幅を決められない)。")
+        return xs[:-1] + width / 2.0, ys[:-1] / width, es[:-1] / width
+    return xs, ys, es
+
+
+def parse_fxye(text: str) -> tuple[np.ndarray, np.ndarray]:
+    """GSAS FXYE テキストを ``(x, intensity)`` へ変換する (σ を捨てる版)。🔵
+
+    変換 (センチ度→度・TOF のビン幅の約束) は `parse_fxye_with_esd` と同一。
+    """
+    axis, intensity, _esd = parse_fxye_with_esd(text)
+    return axis, intensity
 
 
 def load_fxye(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -443,3 +493,28 @@ def load_pattern(path: str | Path, data_format: str) -> tuple[np.ndarray, np.nda
             f"未対応のデータ形式です: {data_format!r} (対応: {sorted(_LOADERS)})"
         )
     return loader(path)
+
+
+def load_pattern_with_esd(
+    path: str | Path, data_format: str
+) -> tuple[np.ndarray, np.ndarray, "np.ndarray | None"]:
+    """`load_pattern` と同じ変換で ``(x, intensity, esd | None)`` を返す。🔵
+
+    **σ を実際に持つ形式だけ σ を返す** — FXYE (第 3 列; TOF はビン幅で割った値)・全行 3 列の
+    ``XY``/``XYE``・Z-Code Igor TOF。持たない形式は ``None`` (呼び出し側が √y を置くかを決める;
+    ここで捏造しない)。GSAS-II はファイルの σ で 1/σ² の重みを付けるので、σ を捨てると同じ
+    データでもエンジン間で重みが食い違う (#179)。読み方は `load_pattern` と同じ関数を通す。
+    """
+    fmt = data_format.upper()
+    if fmt == "FXYE":
+        x, y, esd = parse_fxye_with_esd(Path(path).read_text(encoding="utf-8", errors="replace"))
+        # σ 列が欠けた行が混じるファイルは「σ を持たない」扱い (一部だけ √y と混ぜない)。
+        return x, y, (esd if bool(np.all(np.isfinite(esd))) else None)
+    if fmt in {"XY", "XYE"}:
+        return parse_xy_with_esd(Path(path).read_text(encoding="utf-8", errors="replace"))
+    if fmt == "IGOR":
+        from tsumugin.interop.zrietveld import load_igor_tof
+
+        return load_igor_tof(path)
+    x, y = load_pattern(path, fmt)
+    return x, y, None

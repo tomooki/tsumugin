@@ -370,7 +370,7 @@ class TopasHistogram:
     データの最小ビン幅を使う (`instrument.histogram_to_topas`)。
     """
     tof_calibration: "Mapping[str, float] | None" = None
-    """TOF の ``difc``/``difa``/``zero`` (GSAS の difC/difA/Zero と直写像)。"""
+    """TOF の ``difc``/``difa``/``difb``/``zero`` (GSAS の difC/difA/difB/Zero と直写像)。"""
     profile_seed: "Mapping[str, float] | None" = None
     """``TCHZ_Peak_Type`` の初期値 (**TOPAS 側のキー** ``u,v,w,z,x,y``)。
 
@@ -661,6 +661,29 @@ def _coord_symbol(
 
 
 # ---------------------------------------------------------------- 文書
+
+
+_SIGMA_WEIGHTING = "If(SigmaYobs > 0, 1/SigmaYobs^2, 0)"
+"""点の重み 1/σ² (σ ≤ 0 の点は重み 0 — GSAS-II が w=0 で捨てるのと同じ)。"""
+
+
+def _weighting_line(hist: "TopasHistogram") -> str:
+    """``weighting`` 行 — **全ヒストグラムで 1/σ²** (σ は ``.xye`` の第 3 列)。
+
+    ``.xye`` に σ 列があれば TOPAS の既定はすでに 1/σ² である (実 tc.exe で確認; Technical
+    Reference の既定 ``1/Max(Yobs,1)`` は σ を持たないファイルの話)。σ はファイルの値、無ければ
+    √max(y,1) を書く (`instrument.write_xye`) ので、CW では既定と同値の式を明示するだけになる。
+    明示するのは次の 2 つのため:
+
+    - ``weight`` (GSAS-II の wtFactor) は**この重みに掛ける**係数。以前は
+      ``weighting = 2.5;`` と書き、点ごとの重みを定数で**置き換えていた** (計数統計が消える)。
+    - TOF は以前 ``TOF_XYE`` マクロの ``If(SigmaYobs < 1, 1, 1/SigmaYobs^2)`` を写していた。
+      計数データでは同値だが、ビン幅で割った GSAS 形式の TOF (#179) は σ < 1 になり、
+      重みが 1 で頭打ちになる。
+    """
+    if hist.weight == 1.0:
+        return f"weighting = {_SIGMA_WEIGHTING};"
+    return f"weighting = {_fmt(hist.weight)} * {_SIGMA_WEIGHTING};"
 
 
 @dataclass(frozen=True)
@@ -1026,15 +1049,12 @@ class TopasDocument:
             #   (``x_calculation_step``) を引数で受け取るが、こちらはデータから算出した値を
             #   後段で自前に置きたい (マクロへ 0 を渡すと
             #   ``x_calculation_step too small or not defined`` で異常終了する)。
-            #   ``neutron_data`` と計数重みはマクロの中身をそのまま写す。
+            #   ``neutron_data`` はマクロの中身をそのまま写す (重みは下の `_weighting_line`)。
             #   格子の値そのものについては `TopasHistogram.calculation_step` を参照
             #   (**適応式は使えない** — 計算ピークがデータ範囲の外へ出ると同じエラーになる)。
             lines.append(f'xdd "{hist.data_path}" xye_format')
             if hist.is_neutron:
                 lines.append(f"{_INDENT_HIST}neutron_data")
-            lines.append(
-                f"{_INDENT_HIST}weighting = If(SigmaYobs < 1, 1, 1/SigmaYobs^2);"
-            )
             lines.append(
                 f"{_INDENT_HIST}x_calculation_step {_fmt(hist.calculation_step)}"
             )
@@ -1047,19 +1067,22 @@ class TopasDocument:
                 lines.append(f"{_INDENT_HIST}neutron_data")
         if hist.is_tof and hist.tof_calibration:
             cal = hist.tof_calibration
-            # 【引数順は (t0, t1, t2) = (Zero, difC, difA)】: マクロの実体は
-            #   ``pk_xo = t0 + t1·d + t2·d²``。取り違えると difC が定数項・difA が d の係数に
-            #   入り**ピーク位置がまったく別の d 依存になる**。ピークは「どこかに立つ」ので
-            #   tc.exe は正常終了し、Rwp だけが悪い状態で完走する。
+            # 【係数の対応は Zero → 定数・difC → d・difA → d²】: 取り違えると (#174 で
+            #   TOF_x_axis_calibration の引数順を誤った) **ピーク位置がまったく別の d 依存になる**。
+            #   ピークは「どこかに立つ」ので tc.exe は正常終了し、Rwp だけが悪い状態で完走する。
+            # 【difB/d も書く】: GSAS の位置式は ``Zero + difC·d + difA·d² + difB/d``
+            #   (G2lattice.Dsp2pos) だが ``TOF_x_axis_calibration`` マクロは 3 項まで。落とすと
+            #   長 d ほど位置がずれる (実 POWGEN 2.665 Å バンクの difB = 43.7 µs は d=1 Å で
+            #   分解能を超える; #179)。マクロの中身 (``pk_xo``) を自前で書く。``difc_h{i}`` は
+            #   ``TOF_Exponential`` が名前で参照するので同じ名前で宣言する。
+            for name, key in (("t0", "zero"), ("difc", "difc"), ("difa", "difa"), ("difb", "difb")):
+                lines.append(f"{_INDENT_HIST}prm !{name}_h{index} {_fmt(cal.get(key, 0.0))}")
             lines.append(
-                f"{_INDENT_HIST}TOF_x_axis_calibration("
-                f"!t0_h{index}, {_fmt(cal.get('zero', 0.0))}, "
-                f"!difc_h{index}, {_fmt(cal.get('difc', 0.0))}, "
-                f"!difa_h{index}, {_fmt(cal.get('difa', 0.0))})"
+                f"{_INDENT_HIST}pk_xo = t0_h{index} + difc_h{index} D_spacing"
+                f" + difa_h{index} D_spacing^2 + difb_h{index} / D_spacing;"
             )
         lines.extend(f"{_INDENT_HIST}{line}" for line in hist.preamble)
-        if hist.weight != 1.0:
-            lines.append(f"{_INDENT_HIST}weighting = {_fmt(hist.weight)};")
+        lines.append(f"{_INDENT_HIST}{_weighting_line(hist)}")
         if hist.two_theta_limits is not None:
             low, high = hist.two_theta_limits
             lines.append(f"{_INDENT_HIST}start_X {_fmt(low)}")

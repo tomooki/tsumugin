@@ -324,8 +324,130 @@ def test_fxye_slog_bank_is_time_of_flight_and_keeps_the_x_axis():
         "  6782.0  120.0  11.0\n"
     )
     x, y = parse_fxye(text)
-    assert x[0] == pytest.approx(6776.0)
-    assert y[0] == pytest.approx(100.0)
+    assert 6776.0 < x[0] < 6782.0  # µs のまま (÷100 していない)
+    assert y[0] < 100.0  # ビン幅で割った密度 (下のテスト)
+
+
+def test_fxye_tof_bank_is_converted_like_gsas_ii_reads_it():
+    """**旧 GSAS 形式の TOF は Y にビン幅を掛けて保存している** (#179)。
+
+    Mantid の出力にも ``# with Y multiplied by the bin widths.`` とある。GSAS-II は読み込み時に
+    (1) X をビン端からビン中心へ (``x[:-1] + Δ/2``)、(2) Y を Δ で割り、(3) σ も Δ で割る
+    (`GSASIIscriptable.load_pwd_from_reader`: "old GSAS wanted intensities*CW even if
+    normalized!")。計算値は密度なので、割らないと**観測/計算の比が Δ ∝ t ∝ d で系統的に
+    ずれる** (実 POWGEN: 面積比が d=1.3 Å で 0.74、d=5 Å で 2.2。Uiso が吸って非物理に)。
+    最後の点はビン幅が決まらないので落とす (GSAS-II と同じ)。
+    """
+    from tsumugin.reference.io import parse_fxye_with_esd
+
+    text = (
+        "BANK 2 3 3 SLOG       6776     103816  0.0004000 0 FXYE\n"
+        "  6776.0  100.0  10.0\n"
+        "  6779.0  110.0  10.5\n"
+        "  6785.0  120.0  11.0\n"
+    )
+    x, y, esd = parse_fxye_with_esd(text)
+    assert x.tolist() == pytest.approx([6777.5, 6782.0])
+    assert y.tolist() == pytest.approx([100.0 / 3.0, 110.0 / 6.0])
+    assert esd.tolist() == pytest.approx([10.0 / 3.0, 10.5 / 6.0])
+    # 2 値版は同じ変換の x, y を返す (消費者で食い違わない)
+    x2, y2 = parse_fxye(text)
+    assert x2.tolist() == pytest.approx(x.tolist()) and y2.tolist() == pytest.approx(y.tolist())
+
+
+def test_fxye_cons_bank_keeps_y_and_reads_the_esd_column():
+    """2θ (``CONS``) の FXYE は Y をそのまま、σ は第 3 列 (GSAS-II も 1/σ² で重みを付ける)。"""
+    from tsumugin.reference.io import parse_fxye_with_esd
+
+    text = (
+        "BANK  1    2   2 CONS      50.00      0.10 0 0 FXYE\n"
+        "   50.00  100.0  10.0\n"
+        "   50.10  110.0  10.5\n"
+    )
+    x, y, esd = parse_fxye_with_esd(text)
+    assert x.tolist() == pytest.approx([0.5, 0.501])
+    assert y.tolist() == pytest.approx([100.0, 110.0])
+    assert esd.tolist() == pytest.approx([10.0, 10.5])
+
+
+def test_fxye_tof_with_non_increasing_channels_is_refused():
+    """ビン幅 ≤ 0 (重複・逆順) で割ると inf / 負の密度になる — 黙って TOPAS へ流さない。"""
+    from tsumugin.reference.io import parse_fxye_with_esd
+
+    text = (
+        "BANK 2 3 3 SLOG       6776     103816  0.0004000 0 FXYE\n"
+        "  6776.0  100.0  10.0\n"
+        "  6776.0  110.0  10.5\n"
+        "  6785.0  120.0  11.0\n"
+    )
+    with pytest.raises(ValueError, match="単調"):
+        parse_fxye_with_esd(text)
+
+
+def test_xy_loaders_accept_the_same_files():
+    """σ 付き/無しの 2 つの読み方で受理するファイルが食い違わない (以前は esd 版だけ
+    np.loadtxt で、列数が揃わない行を含むファイルを拒否していた)。一部の行だけ σ を持つ
+    ファイルは σ 無し扱い (√y と混ぜない)。"""
+    from tsumugin.reference.io import parse_xy, parse_xy_with_esd
+
+    text = "10.0 50.0 7.0\n10.01 55.0\n10.02 60.0 7.7\n"
+    x, y, esd = parse_xy_with_esd(text)
+    x2, y2 = parse_xy(text)
+    assert x.tolist() == x2.tolist() and y.tolist() == y2.tolist()
+    assert esd is None
+
+
+@pytest.mark.parametrize("fmt", ["XY", "XYE"])
+def test_load_pattern_with_esd_reads_xy_like_load_pattern(tmp_path, fmt):
+    """入口 (`load_pattern_with_esd`) も同じ読み方を通す — TOPAS 経路は GSAS 経路・相同定と
+    同じファイルを受理する (列数が揃わないファイルで TOPAS だけ落ちない)。"""
+    from tsumugin.reference.io import load_pattern, load_pattern_with_esd
+
+    path = tmp_path / "ragged.xye"
+    path.write_text("10.0 50.0 7.0\n10.01 55.0\n10.02 60.0 7.7\n", encoding="utf-8")
+    x, y, esd = load_pattern_with_esd(path, fmt)
+    x2, y2 = load_pattern(path, fmt)
+    assert x.tolist() == x2.tolist() and y.tolist() == y2.tolist()
+    assert esd is None
+
+
+def test_load_pattern_with_esd_keeps_the_igor_tof_sigma(tmp_path, monkeypatch):
+    """Z-Code Igor TOF も σ を持つ — 捨てない (TOPAS の重みが GSAS と食い違う)。"""
+    import numpy as np
+
+    import tsumugin.interop.zrietveld as zr
+    from tsumugin.reference.io import load_pattern_with_esd
+
+    monkeypatch.setattr(
+        zr, "load_igor_tof",
+        lambda path: (np.array([1000.0, 1010.0]), np.array([5.0, 6.0]), np.array([0.5, 0.6])),
+    )
+    _x, _y, esd = load_pattern_with_esd(tmp_path / "a.histogramIgor", "IGOR")
+    assert esd.tolist() == pytest.approx([0.5, 0.6])
+
+
+@pytest.mark.parametrize(
+    ("name", "fmt", "body", "expect_esd"),
+    [
+        ("p.fxye", "FXYE", "TITLE\n1000.0 50.0 7.0\n1001.0 55.0 7.4\n", [7.0, 7.4]),
+        ("p.xye", "XYE", "10.0 50.0 7.0\n10.01 55.0 7.4\n", [7.0, 7.4]),
+        ("p.xy", "XY", "10.0 50.0\n10.01 55.0\n", None),
+    ],
+)
+def test_load_pattern_with_esd_keeps_the_sigma_column_when_the_format_has_one(
+    tmp_path, name, fmt, body, expect_esd
+):
+    """σ を持つ形式 (FXYE / 3 列 XYE) では σ を返し、持たない形式では None (√y を捏造しない)。"""
+    from tsumugin.reference.io import load_pattern_with_esd
+
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    x, y, esd = load_pattern_with_esd(path, fmt)
+    assert len(x) == len(y) == 2
+    if expect_esd is None:
+        assert esd is None
+    else:
+        assert esd.tolist() == pytest.approx(expect_esd)
 
 
 def test_fxye_cons_bank_stays_in_centidegrees():
