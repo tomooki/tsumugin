@@ -189,7 +189,7 @@ def _default_gsas_runner(
     max_cyc: int = 12,
     stability: object | None = None,
     backend: str = "gsasii",
-    seed_profile: bool = False,
+    seed_profile: bool | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
 ) -> Runner:
@@ -208,10 +208,12 @@ def _default_gsas_runner(
     :param seed_profile: **TOPAS 経路のみ**。装置ファイルの Caglioti 係数を TCHZ の初期値へ
         換算して渡す。TOPAS は装置ファイルのプロファイルを読まないため、放射光のように
         汎用初期値から遠い系では効果が大きい (実測 T4 背景 6 項の 11BM 31.2% → 9.35%)。
-        CW 中性子では効かない (T2 garnet 5.557 → 5.557%)。既定は False のまま (見直しは
-        Issue #221。以前の「CW 中性子では悪化する」は #218 以前の段の解き直しの産物)。
-        GSAS 経路は装置ファイルの U,V,W をそのまま読むので概念が無く、指定すると
-        **黙って無視せずエラー**にする。
+        CW 中性子では効かない (T2 garnet 5.557 → 5.557%)。**None (既定) = バックエンドの
+        既定に従う** (TOPAS は種付けあり, #221)。ここで False を既定にすると、TOPAS の既定を
+        ② の経路だけが黙って上書きする。False/True は明示値として TOPAS へ届く。
+        GSAS 経路は装置ファイルの U,V,W をそのまま読むので概念が無く、**True/False の
+        どちらを指定しても黙って無視せずエラー**にする (None だけが通る —
+        `run_auto_rietveld` はこの引数を受けない)。
     :param gpx_dir: 精密化成果物 (.gpx / TOPAS プロジェクト) の保存先の根。None なら
         ``TSUMUGIN_GPX_DIR`` → 観測データ隣接 ``<data_dir>/tsumugin_gpx/`` の順で決まる
         (2026-08-20 規定「全解析で保存する」)。両エンジンで**同じ引数名**
@@ -221,11 +223,13 @@ def _default_gsas_runner(
 
     # 【名前の検証はここで】: 綴り間違いは精密化を始める前に弾く (② が error dict へ縮退できる)。
     resolve_backend(backend)
-    if seed_profile and normalize_backend(backend) != "topas":
+    # 【明示値はどちらも止める】 (#221): 既定が None になったので false も「頼んだ」値である。
+    #   GSAS は常に装置ファイルの U,V,W から始めるので「種付けしない」も実現できない。
+    if seed_profile is not None and normalize_backend(backend) != "topas":
         raise ValueError(
-            "seed_profile は TOPAS 経路の引数です (GSAS-II は装置ファイルの U,V,W を"
-            "そのまま読むので種付けの概念がありません)。黙って無視すると「頼んだのに"
-            "効いていない」が結果に現れないため停止します。"
+            "seed_profile は TOPAS 経路の引数です (GSAS-II は常に装置ファイルの U,V,W から"
+            "始めるので、種付けする/しないを選べません)。黙って無視すると「頼んだのに"
+            "効いていない」が結果に現れないため停止します。指定を外してください。"
         )
 
     def runner(inp: AnalysisInput) -> AutoRietveldResult:
@@ -241,7 +245,12 @@ def _default_gsas_runner(
             inp.histograms, inp.phases, background_coeffs=inp.background_coeffs
         )
         recipe = (*recipe, *inp.extra_stages)
-        extra: dict[str, object] = {"seed_profile": True} if seed_profile else {}
+        # 【明示されたときだけ・TOPAS にだけ渡す】: None はエンジン側の既定 (#221)。
+        extra: dict[str, object] = (
+            {"seed_profile": seed_profile}
+            if seed_profile is not None and normalize_backend(backend) == "topas"
+            else {}
+        )
         return engine(
             list(inp.histograms), list(inp.phases), recipe=recipe, max_cyc=max_cyc,
             stability=stability,  # type: ignore[arg-type]

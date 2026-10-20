@@ -54,6 +54,66 @@ def test_seed_profile_with_gsas_is_an_error_not_a_silent_ignore():
     assert "error" in out and "seed_profile" in out["error"]
 
 
+def _captured_engine_kwargs(backend: str, **runner_kw) -> dict:
+    """既定 runner がエンジンへ渡したキーワード引数 (エンジンは呼ばれた所で止める)。"""
+    from tsumugin.refine_loop.orchestrator import _default_gsas_runner
+
+    seen: dict[str, object] = {}
+
+    def fake_engine(histograms, phases, **kw):
+        seen.update(kw)
+        raise RuntimeError("stop after capturing kwargs")
+
+    import tsumugin.autorietveld.backends as backends_mod
+
+    original = backends_mod.resolve_backend, backends_mod.resolve_recipe_builder
+    backends_mod.resolve_backend = lambda name: fake_engine  # type: ignore[assignment]
+    # 空の入力でレシピ構築が先に落ちないよう、レシピも差し替える (見たいのはエンジンの引数)。
+    backends_mod.resolve_recipe_builder = lambda name: (lambda *a, **k: ())  # type: ignore[assignment]
+    try:
+        runner = _default_gsas_runner(0, backend=backend, **runner_kw)
+        with pytest.raises(RuntimeError, match="stop after capturing"):
+            runner(AnalysisInput(histograms=(), phases=(), background_coeffs=6, extra_stages=()))
+    finally:
+        backends_mod.resolve_backend, backends_mod.resolve_recipe_builder = original
+    assert seen, "エンジンまで届いていない"
+    return seen
+
+
+def test_unspecified_seed_profile_leaves_the_default_to_the_backend():
+    """★#221: ② の既定は「バックエンドの既定に従う」(None)。② が False を明示して送ると、
+    TOPAS の既定 (種付けあり) を ② だけが黙って上書きする。"""
+    assert "seed_profile" not in _captured_engine_kwargs("topas")
+
+
+def test_an_explicit_false_still_reaches_the_topas_engine():
+    """既定が ON になっても、種付けを外す道は残る (False は**明示値として**届く)。"""
+    assert _captured_engine_kwargs("topas", seed_profile=False).get("seed_profile") is False
+
+
+def test_gsas_never_receives_seed_profile():
+    """GSAS の `run_auto_rietveld` は seed_profile を受けない — 既定 (None) では渡さない。"""
+    assert "seed_profile" not in _captured_engine_kwargs("gsasii")
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_an_explicit_seed_profile_on_gsas_is_an_error(value):
+    """★#221: 既定が None になったので false も「頼んだ」値。GSAS は常に装置ファイルの
+    U,V,W から始めるので「種付けしない」も実現できない — 黙って無視せず止める。"""
+    from tsumugin.refine_loop.orchestrator import _default_gsas_runner
+
+    with pytest.raises(ValueError, match="seed_profile"):
+        _default_gsas_runner(0, backend="gsasii", seed_profile=value)
+
+
+def test_default_seed_profile_does_not_trip_the_search_guard():
+    """既定 (未指定) は探索経路で「seed_profile の誤用」にならない (GSAS 単独経路は
+    `test_gsas_never_receives_seed_profile` が runner の構築まで通ることで見ている)。"""
+    out = auto_rietveld([], [], search=["polish"])
+    assert out.get("error_type") != "UnsupportedBackendCombination", out
+    assert "seed_profile" not in str(out.get("error", "")), out
+
+
 def test_cell_strain_reaches_layer_two_output():
     """③ は結果 dict しか見ない — ε がそこに無ければ「無い」のと同じ。"""
     from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
@@ -334,3 +394,22 @@ def test_result_with_an_instrument_profile_survives_the_mcp_json_boundary():
     assert "error" not in out
     json.dumps(out, allow_nan=False)
     assert out["specs"]["histograms"][0]["instrument_profile"]["source_rwp"] is None
+
+
+@pytest.mark.parametrize("tool", ["auto_rietveld", "refine_with_revisions"])
+def test_layer_two_tools_forward_an_unspecified_seed_profile_as_none(monkeypatch, tool):
+    """★#221: ② の 2 ツールの既定は None (= バックエンドの既定)。ツール側の既定が False に
+    戻ると、TOPAS の既定 (種付けあり) を ② の経路だけが黙って外す。"""
+    import tsumugin.mcp.rietveld_tools as tools
+
+    seen: dict[str, object] = {}
+
+    def fake_runner_factory(seed, **kw):
+        seen.update(kw)
+        raise ValueError("stop after capturing")
+
+    monkeypatch.setattr(tools, "_default_gsas_runner", fake_runner_factory)
+    args = ([], [], []) if tool == "refine_with_revisions" else ([], [])
+    out = getattr(tools, tool)(*args, backend="topas")
+    assert out.get("error") == "stop after capturing", out
+    assert seen["seed_profile"] is None

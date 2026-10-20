@@ -77,7 +77,7 @@ def _build_document(
     *,
     background_coeffs: int,
     max_cyc: int,
-    seed_profile: bool = False,
+    seed_profile: bool = True,
 ) -> TopasDocument:
     """入力仕様から初期 (何も解放していない) 文書を組む。"""
     from ..autorietveld.cif_normalize import read_structure_cif
@@ -275,7 +275,7 @@ def run_topas_rietveld(
     max_cyc: int = 12,
     worsen_eps: float = 1e-6,
     background_coeffs: int = 6,
-    seed_profile: bool = False,
+    seed_profile: bool = True,
     keep_project: "str | None" = None,
     gpx_dir: "str | None" = None,
     save_gpx: bool = True,
@@ -286,6 +286,12 @@ def run_topas_rietveld(
 
     `run_auto_rietveld` と同じ入出力契約 (段階解放 + 悪化段の revert + ledger)。
 
+    :param seed_profile: CW の装置ファイルの Caglioti 係数 (U,V,W,X,Y) を TCHZ の初期値へ
+        換算して渡す。**既定 True** (#221): TOPAS は装置ファイルのプロファイルを読まないので、
+        渡さないと汎用初期値から始まる。GSAS は装置ファイルの値から始めるので、ON は両エンジンの
+        出発点を揃えることでもある。#218 後の実測 9 構成で種付けが validity を変えた例は無く、
+        Rwp の悪化は最大 +0.017 ポイント (T3-joint)、放射光では桁で効く (T4 32.74 → 20.13%)。
+        False で汎用初期値から始める (TOF は Caglioti でないので対象外)。
     :param keep_project: 作業ディレクトリ (INP/.out/results.txt) を**このパスへ**残す明示指定
         (最優先)。⚠ **「None なら破棄」ではなくなった** (2026-08-20 規定「全解析で成果物を
         保存する」) — None なら既定の置き場所へ残す。**``save_gpx=False`` /
