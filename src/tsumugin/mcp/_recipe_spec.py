@@ -99,6 +99,12 @@ _ELEMENT_RANK_FLAGS = frozenset({"coords", "occupancy", "uiso"})
 _UNIMPLEMENTED_DECLARATIONS = ("heavy_first", "shared", "by_element", "individual")
 
 
+#: ``size_strain`` が文字列で受ける mustrain type (`engine.MUSTRAIN_TYPES` と同じ内容)。
+#: True は後方互換の ``isotropic``。engine は語彙外を ``ValueError`` にするが、③ から見えるのは
+#: revert された段と ledger だけなので、入力を送った時点で許容集合を添えて返す。
+SIZE_STRAIN_TYPES = ("isotropic", "uniaxial", "generalized")
+
+
 def _check_flag_value(label: str, name: str, value: object) -> None:
     """フラグの**値**が engine の解釈できる形かを検証する (:raises ValueError:)。
 
@@ -146,6 +152,13 @@ def _check_flag_value(label: str, name: str, value: object) -> None:
             return
         raise ValueError(
             f"stage.flags[{name!r}] は相名 (str) の非空の列である必要があります ({label!r}): {value!r}"
+        )
+    if name == "size_strain":
+        if isinstance(value, bool) or (isinstance(value, str) and value in SIZE_STRAIN_TYPES):
+            return
+        raise ValueError(
+            f"stage.flags['size_strain'] は bool か {list(SIZE_STRAIN_TYPES)} のいずれかである"
+            f"必要があります ({label!r}): {value!r}"
         )
     if name == "zero_offset":
         if isinstance(value, bool):

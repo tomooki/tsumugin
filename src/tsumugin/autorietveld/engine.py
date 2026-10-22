@@ -815,6 +815,11 @@ def _phase_atom_info(ph, spec: PhaseSpec) -> dict:
     }
 
 
+#: ``size_strain`` フラグが文字列で受ける mustrain type の閉じた語彙。
+#: ``mcp/_recipe_spec.SIZE_STRAIN_TYPES`` と同じ内容 (drift はテストが検出)。
+MUSTRAIN_TYPES = ("isotropic", "uniaxial", "generalized")
+
+
 def _element_rank_labels(info: dict, labels: "list[str]", rank: object) -> "list[str]":
     """``labels`` のうち **重い方から rank 番目の元素**に属するものだけを返す。
 
@@ -1173,9 +1178,19 @@ def _apply_stage(
         # isotropic (後方互換)。**異方 (uniaxial/generalized) は X 線に限定**する: 中性子 (特に TOF)
         # はピーク幅が装置分解能関数 (difC/sig/alpha/beta) に支配され異方 mustrain を分離できず発散する
         # (NaCuHCF·nD₂O iMATERIA 実測: ND 一般化 mustrain で ND Rwp 15→51%・係数 0 崩壊)。
+        # 語彙外の値は**例外にする** (isotropic へ黙って縮退させない): 異方と宣言した段が等方で
+        # 完走すると「異方にしたのに効かなかった」と誤学習する。段ループの except が revert +
+        # ledger ``m7_stage_error`` に変換するので所見として出る。後方互換の True/False は従来どおり。
         val = flags["size_strain"]
-        allowed = {"isotropic", "uniaxial", "generalized"}
-        mtype = val if (isinstance(val, str) and val in allowed) else "isotropic"
+        if isinstance(val, bool):
+            mtype = "isotropic"
+        elif isinstance(val, str) and val in MUSTRAIN_TYPES:
+            mtype = val
+        else:
+            raise ValueError(
+                f"stage.flags['size_strain'] は True か {list(MUSTRAIN_TYPES)} のいずれか"
+                f"である必要があります ({stage.label!r}): {val!r}"
+            )
         non_lowres = [
             h for h, r in zip(hists, radiations) if r is not Radiation.NEUTRON_CW
         ]

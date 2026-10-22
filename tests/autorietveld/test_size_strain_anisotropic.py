@@ -3,10 +3,12 @@
 GSAS 非依存モック (set_HAP_refinements 記録) で _apply_stage の size_strain 分岐を検証する。
 - True → isotropic (後方互換), targets = non_lowres。
 - "generalized"/"uniaxial" → 当該 type, targets = X 線のみ (中性子除外; ND 発散回避)。
-- 未知文字列 → isotropic フォールバック。
+- 解釈できない値 (未知文字列・bool/str 以外) → ValueError (黙って isotropic に落とさない, Issue #162)。
 """
 
 from __future__ import annotations
+
+import pytest
 
 from tsumugin.autorietveld.engine import _apply_stage
 from tsumugin.autorietveld.model import Radiation, RefinementStage
@@ -55,10 +57,18 @@ def test_uniaxial_targets_xray_only():
     assert targets == [hx]
 
 
-def test_unknown_string_falls_back_isotropic():
-    hx = "XRAY"
-    spec, _ = _run("bogus", [hx], [Radiation.XRAY_SYNCHROTRON])
-    assert spec["Mustrain"]["type"] == "isotropic"
+@pytest.mark.parametrize("bad", ["bogus", "generalize", "Generalized", "", 1, ["generalized"], None])
+def test_unknown_value_raises_instead_of_silently_isotropic(bad):
+    """★「呼べるが黙って間違う」の回帰ガード (tsumugin#162)。
+
+    以前は語彙外の値 (1 文字のタイポ ``"generalize"`` など) が isotropic へ黙って縮退し、
+    異方と宣言した段が等方で完走していた。ValueError なら段ループの except が revert +
+    ledger ``m7_stage_error`` に変換するので所見として出る。
+    """
+    with pytest.raises(ValueError) as err:
+        _run(bad, ["XRAY"], [Radiation.XRAY_SYNCHROTRON])
+    msg = str(err.value)
+    assert "size_strain" in msg and "generalized" in msg, "許容集合を添えて直せるようにすること"
 
 
 def test_generalized_no_xray_falls_back():
