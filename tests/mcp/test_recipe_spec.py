@@ -193,3 +193,29 @@ def test_freeze_others_rejects_an_empty_list():
     with pytest.raises(ValueError) as err:
         stage_from_dict({"label": "s", "flags": {"freeze_others": []}})
     assert "true" in str(err.value), "正しい綴り (true) を示して ③ が自力で直せるようにする"
+
+
+@pytest.mark.parametrize("value", [True, "isotropic", "uniaxial", "generalized"])
+def test_size_strain_accepts_true_and_known_mustrain_types(value):
+    # 【目的】: 後方互換の ``True`` と engine が解釈する 3 語彙を弾かないこと。
+    assert stage_from_dict({"label": "s", "flags": {"size_strain": value}}).flags == {
+        "size_strain": value
+    }
+
+
+@pytest.mark.parametrize("bad", ["generalize", "isotropc", "Generalized", "", 1, ["uniaxial"], None])
+def test_size_strain_rejects_unknown_values_with_allowed_list(bad):
+    """★tsumugin#162: ③ が JSON で送った mustrain type のタイポは engine へ届く前に止める。"""
+    with pytest.raises(ValueError) as err:
+        stage_from_dict({"label": "S9", "flags": {"size_strain": bad}})
+    msg = str(err.value)
+    for allowed in ("isotropic", "uniaxial", "generalized"):
+        assert allowed in msg, "許容集合を添えて ③ が自力で直せるようにすること"
+
+
+def test_size_strain_vocabulary_matches_engine():
+    # 【目的】: engine と ② の語彙が drift しないこと (どちらかだけに足すと片方が黙る)。
+    from tsumugin.autorietveld.engine import MUSTRAIN_TYPES
+    from tsumugin.mcp._recipe_spec import SIZE_STRAIN_TYPES
+
+    assert set(SIZE_STRAIN_TYPES) == set(MUSTRAIN_TYPES)
