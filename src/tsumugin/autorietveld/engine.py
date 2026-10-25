@@ -2604,6 +2604,29 @@ def _save_gpx_artifact(
     return plan.path
 
 
+def _needs_occupancy_uiso_check(
+    phases: Sequence[PhaseSpec],
+    *,
+    initial_occupancies: object = None,
+    chem_comp_restraints: object = None,
+    content_constraint: object = None,
+    check_occupancy_uiso: bool = False,
+) -> bool:
+    """初期 Uiso 妥当性 + 占有率/Uiso 結合の事前警告を出すか (FR-318 / REQ-318-005)。
+
+    FR-318 の入力 (シーダー/組成拘束/分率拘束/明示フラグ) に加え、``free_occupancy_labels`` が
+    あるときも True — 単独解放は FR-318 の入力経路を通らずに占有率を解放するが、recipe 側は
+    ``occupancy`` 段 + ``uiso`` 段を入れるため警告が必要 (#199)。
+    ``mixed_occupancy_groups`` / ``occupancy_equiv_groups`` / ``occupancy_sum_groups`` は
+    **含めない** — 既存の混合占有ワークフロー (T2 garnet / NaCuHCF) に新警告を出す非回帰破りになる。
+    """
+    return bool(
+        initial_occupancies or chem_comp_restraints or content_constraint
+        or check_occupancy_uiso
+        or any(p.free_occupancy_labels for p in phases)
+    )
+
+
 @with_blas_threads
 def run_auto_rietveld(
     histograms: Sequence[HistogramSpec],
@@ -2927,9 +2950,12 @@ def run_auto_rietveld(
         # plan kwargs が空でも組成を占有率から導出する以上この検査が要る (最終レビュー F3;
         # `make_gsas_runner` が charge_constraint 有効時に立てる)。
         pre_warnings: tuple[str, ...] = ()
-        _touches_occupancy = bool(
-            initial_occupancies or chem_comp_restraints or content_constraint
-            or check_occupancy_uiso
+        _touches_occupancy = _needs_occupancy_uiso_check(
+            phases,
+            initial_occupancies=initial_occupancies,
+            chem_comp_restraints=chem_comp_restraints,
+            content_constraint=content_constraint,
+            check_occupancy_uiso=check_occupancy_uiso,
         )
         if _touches_occupancy:
             uiso_init = _atom_result_maps(g2phases).uiso

@@ -326,3 +326,24 @@ def test_colocated_group_with_differing_site_symmetry_is_rejected():
     spec = PhaseSpec(structure_path="x.cif", phase_name="p", mixed_occupancy_groups=(("S1", "Se1"),))
     with pytest.raises(InvalidPhaseSpecError, match="site symmetry"):
         _setup_constraints(_FakeGpx(), [_Ph()], [], [spec], getcsxinel=csx.__getitem__)
+
+
+def test_free_occupancy_labels_triggers_occupancy_uiso_check():
+    """#199: free_occupancy_labels だけでも占有率/Uiso 結合の事前警告ゲートが開く。"""
+    from tsumugin.autorietveld.engine import _needs_occupancy_uiso_check
+
+    free = PhaseSpec(structure_path="m6.cif", phase_name="P", free_occupancy_labels=("Ow",))
+    assert _needs_occupancy_uiso_check([free])
+
+
+def test_mixed_occupancy_alone_does_not_trigger_occupancy_uiso_check():
+    """混合占有ワークフロー (T2 garnet / NaCuHCF) の非回帰: 新警告を出さない。"""
+    from tsumugin.autorietveld.engine import _needs_occupancy_uiso_check
+
+    mixed = PhaseSpec(
+        structure_path="m6.cif", phase_name="P", mixed_occupancy_groups=(("Na1", "O3"),),
+    )
+    plain = PhaseSpec(structure_path="m6.cif", phase_name="P")
+    assert not _needs_occupancy_uiso_check([mixed])
+    assert not _needs_occupancy_uiso_check([plain])
+    assert _needs_occupancy_uiso_check([plain], check_occupancy_uiso=True)
