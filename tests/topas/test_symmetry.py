@@ -517,3 +517,59 @@ def test_space_group_missing_from_sg_is_generated_and_frees_general_positions(
         "Fe1": ("x", "y", "z"),
         "O1": ("x", "y", "z"),
     }
+
+
+def test_prepare_space_groups_generates_only_the_missing_ones(monkeypatch, synthetic_cif):
+    """並列の前に、まだ ``Sg/`` に無い空間群だけを逐次で生成させる (既にあるものは触らない)。"""
+    from tsumugin.autorietveld.model import PhaseSpec
+    from tsumugin.topas import symmetry
+
+    generated: list[str] = []
+    cache: dict[str, tuple[str, ...]] = {}
+    monkeypatch.setattr(symmetry, "read_sg_symops", lambda sg, home=None: cache.get(sg, ()))
+
+    def fake_generate(sg):
+        generated.append(sg)
+        cache[sg] = ("x,y,z",)
+
+    monkeypatch.setattr(symmetry, "_generate_sg_file", fake_generate)
+    phase = PhaseSpec(structure_path=str(synthetic_cif), phase_name="P")
+    symmetry.prepare_space_groups([phase, phase, PhaseSpec(structure_path="missing.cif",
+                                                          phase_name="Q")])
+    assert generated == ["Pnma"], "読めない CIF で止まる/同じ空間群を 2 回作った"
+
+
+def test_concurrent_generation_of_the_same_space_group_happens_once(monkeypatch):
+    """フレーム並列 (#249): 同じ空間群を 2 スレッドが同時に補完しても、生成は 1 回 (後の方は読むだけ)。
+
+    2 回走ると、片方が書きかけの ``.sg`` を読みうる。
+    """
+    import threading
+    import time
+
+    from tsumugin.topas import symmetry
+
+    cache: dict[str, tuple[str, ...]] = {}
+    generated: list[str] = []
+    monkeypatch.setattr(symmetry, "read_sg_symops", lambda sg, home=None: cache.get(sg, ()))
+
+    def slow_generate(sg):
+        generated.append(sg)
+        time.sleep(0.1)
+        cache[sg] = ("x,y,z", "-x,-y,-z")
+
+    monkeypatch.setattr(symmetry, "_generate_sg_file", slow_generate)
+    barrier = threading.Barrier(2, timeout=5.0)
+    out: list[tuple[str, ...]] = []
+
+    def worker():
+        barrier.wait()
+        out.append(symmetry.ensure_symops("Pnma", ()))
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert generated == ["Pnma"]
+    assert out == [("x,y,z", "-x,-y,-z")] * 2

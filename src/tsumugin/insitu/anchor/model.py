@@ -46,6 +46,9 @@ class AnchorConfig:
     :param bond_tol_lo: 最近接結合距離の許容下限倍率 (共有結合半径和に対する)。
     :param bond_tol_hi: 最近接結合距離の許容上限倍率。
     :param hysteresis_frames: 相 death 判定のヒステリシス窓 (連続本数)。点滅抑制。
+    :param max_workers: 互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に回す本数
+        (#249)。**TOPAS の runner だけが並列にできる** (他は逐次に落として警告; 結果は逐次と同じ)。
+        既定 1 (逐次)。
     """
 
     anchor_confidence_min: float = 0.5
@@ -63,6 +66,13 @@ class AnchorConfig:
     bond_tol_lo: float = 0.7
     bond_tol_hi: float = 1.3
     hysteresis_frames: int = 2
+    max_workers: int = 1
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
+            raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
+        if self.max_workers < 1:
+            raise ValueError(f"AnchorConfig.max_workers は 1 以上である必要があります: {self.max_workers!r}")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> "AnchorConfig":

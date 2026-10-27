@@ -536,3 +536,13 @@ def test_insitu_skill_says_fr318_works_on_both_engines():
     assert "charge_constraint" not in limits, "FR-318 がまだ TOPAS で使えないものに並んでいる"
     diag = (_PLUGIN / "skills" / "operando-diagnose" / "SKILL.md").read_text(encoding="utf-8")
     assert "TOPAS は `charge_constraint`" not in diag
+
+
+def test_insitu_skill_says_how_to_parallelise_a_topas_series():
+    """フレーム並列 (#249) を ③ が使えるだけの案内: どこに書くか・何が並列になるか・GSAS では逐次。"""
+    insitu = _SKILL.read_text(encoding="utf-8")
+    section = insitu.split("### 3′.", 1)[1].split("\n### ", 1)[0]
+    assert '"max_workers"' in section
+    assert "ビット同一" in section, "並列でも結果が変わらないことが書かれていない"
+    assert "sequential_rietveld" in section and "並列にできない" in section
+    assert "逐次で回り" in section, "GSAS-II での扱いが書かれていない"
