@@ -843,9 +843,9 @@ def sequential_rietveld(
         - ``backend``: 精密化エンジン (str|None, #249)。``null``/省略 = GSAS-II、``"topas"`` =
           Bruker TOPAS (`list_refinement_backends` で可用性を確かめる)。TOPAS では既定レシピも
           TOPAS 用 (`build_topas_recipe`: 格子より先にプロファイル) になり、``initial_cells`` /
-          分率の種 / ``auto_freeze_minor_cells`` は GSAS と同じ意味で効く。**TOPAS 未実装のもの
-          は黙って外さず error で止まる**: ``charge_constraint`` (FR-318) は runner を組む時点、
-          フレームの ``absorber_layers`` (セルの吸収層) はそのフレームを回す時点。``recipe`` の
+          分率の種 / ``auto_freeze_minor_cells`` / ``charge_constraint`` (FR-318; lock_fractions は
+          scale × 胞体積で張る) は GSAS と同じ意味で効く。**TOPAS 未実装のものは黙って外さず error で
+          止まる**: フレームの ``absorber_layers`` (セルの吸収層) はそのフレームを回す時点。``recipe`` の
           段フラグも TOPAS が翻訳できない名前・値は精密化の前に止まる。未知名は
           ``UnknownBackendError``、文字列でない値は ``ValueError`` の error dict
         - ``background_peaks`` / ``fixed_zero_deg``: **系列で固定する量** (#249 受け入れ条件 3, TOPAS 専用)。

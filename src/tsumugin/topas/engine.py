@@ -97,6 +97,7 @@ def _build_document(
     """入力仕様から初期 (何も解放していない) 文書を組む。"""
     from ..autorietveld.cif_normalize import read_structure_cif
 
+    from ..site_symmetry import orbit_size
     from .symmetry import ensure_symops
 
     topas_phases = []
@@ -107,11 +108,13 @@ def _build_document(
         #   Sg/<sg>.sg に一般位置を書くので、そこから補完する (権威的な供給元)。
         sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
         symops = ensure_symops(sg, structure.symops)
-        topas_phases.append(
-            structure_to_topas_phase(
-                structure, spec.phase_name, spec=spec, symops=symops
-            )
-        )
+        phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
+        # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
+        #   持たない。座標は特殊位置へ吸着済みの値 (`_site`) で数える。
+        topas_phases.append(phase.with_updates(site_multiplicity={
+            site.label: float(orbit_size(symops, (site.x.value, site.y.value, site.z.value)))
+            for site in phase.sites
+        }))
     from .instrument import tchz_line
 
     topas_hists = []
@@ -303,6 +306,10 @@ def run_topas_rietveld(
     initial_cells: "Mapping[str, Sequence[float]] | None" = None,
     initial_fractions: "Mapping[str, float] | None" = None,
     auto_freeze_minor_cells: "float | None" = None,
+    initial_occupancies: "Mapping[str, Mapping[str, float]] | None" = None,
+    content_constraint: "Mapping[str, float] | None" = None,
+    chem_comp_restraints: "Mapping[str, object] | None" = None,
+    check_occupancy_uiso: bool = False,
 ) -> AutoRietveldResult:
     """実構造の自動 Rietveld を **TOPAS** で実行する。
 
@@ -325,6 +332,23 @@ def run_topas_rietveld(
         その段で格子を解放しない。**basis は Scale であって wt% ではない** (GSAS と同じ)。
         ``refine_cell=False`` (手動) が常に勝ち、単相は 1.0 なので凍結しない。分率が取れなければ
         凍結しない (fail open)。凍結した相は段の note (``auto_frozen_cells=…``) と ledger に残す。
+        ``content_constraint`` で scale を式にした相があると分率を測れないので凍結しない (fail open)。
+
+    FR-318 (電気化学制約, `insitu.charge.plan_frame_constraint` が組む) も GSAS と同じ意味で効く:
+
+    :param initial_occupancies: 相名→{原子ラベル→占有率} の初期値 (fix モード)。値だけ差し替え、
+        占有率段の対象でない原子は種の値のまま固定 (GSAS と同じ)。[0,1] の外は精密化の前に
+        `TopasInputError`。非有限・未知ラベルは無視 (GSAS と同じ fail-open)。**混合占有・等値・和の
+        組の原子は拒否する** (組の拘束と食い違う値を黙って書かない)
+    :param content_constraint: 相名→係数 cᵢ の相間拘束 ``Σ cᵢ·(単位胞の数)ᵢ = 0`` (lock_fractions;
+        総アルカリ量は cᵢ = Zᵢ·(xᵢ − x_total))。**係数は GSAS と同じ**だが、GSAS の HAP Scale が単位胞の
+        数そのものに比例するのに対し TOPAS の単位胞の数は ``scale × 胞体積`` に比例するので、TOPAS は
+        ``Σ cᵢ·scaleᵢ·Vᵢ = 0`` を張る (Vᵢ は MVW の名前付き ``cell_volume`` = 格子が動いても追従)。最後の
+        相の scale を式にする (どの段も解放しない)。張れる相が 2 未満・係数が全て ~0 なら張らない
+    :param chem_comp_restraints: soft モードの組成拘束。**TOPAS 未実装** — 渡すと `TopasInputError`
+        (計画側 `plan_frame_constraint` は soft を診断へ縮退させるので、通常は渡らない)
+    :param check_occupancy_uiso: 占有率から組成を導出する解析の事前警告 (初期 Uiso・占有率と Uiso の
+        同時解放, REQ-318-005) を出す。``initial_occupancies`` / ``content_constraint`` があれば常に出す
 
     :param seed_profile: CW の装置ファイルの Caglioti 係数 (U,V,W,X,Y) を TCHZ の初期値へ
         換算して渡す。**既定 True** (#221): TOPAS は装置ファイルのプロファイルを読まないので、
@@ -356,6 +380,12 @@ def run_topas_rietveld(
     for spec in phases:
         check_phase_spec_supported(spec)
     check_freeze_threshold(auto_freeze_minor_cells)
+    if chem_comp_restraints:
+        raise TopasInputError(
+            "chem_comp_restraints (FR-318 の soft 組成拘束) は TOPAS バックエンド未実装です。"
+            "拘束を外して回すと報告側は拘束を掛けたことにしてしまうので止めます"
+        )
+    _check_occupancy_range(initial_occupancies)
     # 【ヒストグラムの指定も精密化の前に検める】: TOPAS が読まない指定 (`HISTOGRAM_SPEC_FIELDS` の
     #   ``refused`` — 吸収層・吸収の初期値・実測の装置分解能・装置パラメータの拘束・2 番目以降の
     #   バンク) は黙って捨てずに止める。捨てると誤りが Rwp にも note にも現れない (#249)。
@@ -419,6 +449,23 @@ def run_topas_rietveld(
                 reference_cells = seeded_reference  # type: ignore[assignment]
         if initial_fractions:
             doc = _seed_fractions(doc, initial_fractions)
+        if initial_occupancies:
+            doc = _seed_occupancies(doc, initial_occupancies)
+        if content_constraint:
+            doc = doc.with_updates(content_constraint=_content_constraint_terms(doc, content_constraint))
+        # 【占有率から組成を導出する解析の事前警告】 (FR-318 / REQ-318-005): GSAS と同じ検査。
+        if initial_occupancies or content_constraint or check_occupancy_uiso:
+            from ..autorietveld.validity import check_initial_uiso, warn_occupancy_uiso_coupling
+
+            uiso_init = {
+                phase.phase_name: {
+                    site.label: site.beq.value / BEQ_PER_UISO for site in phase.sites
+                }
+                for phase in doc.phases
+            }
+            unsupported_warnings.extend(
+                (*check_initial_uiso(uiso_init), *warn_occupancy_uiso_coupling(stages))
+            )
 
         # 【解放できない結束軸を黙らない】 (#250): 主軸 1 本に書けない結束 (像が 2 次元以上) は
         #   座標段でも動かない。GSAS は GetCSxinel で動かすので、エンジン間で精密化される変数が
@@ -588,6 +635,14 @@ def run_topas_rietveld(
                     "m12_topas_coord_gaps", {"atoms": list(coord_gaps), "backend": _BACKEND}
                 )
         atom_occupancy, atom_occupancy_esd = _atom_scalar_maps(records, "occ")
+        # 【解放していない占有率も載せる】 (FR-318): GSAS と同じく全原子の値を返し、esd は None
+        #   (= この精密化では決まっていない)。精密化した値 (``occ``) が勝つ。
+        fixed_occupancy, _ = _atom_scalar_maps(records, "occ_unrefined")
+        for phase_name, values in fixed_occupancy.items():
+            for label, value in values.items():
+                if label not in atom_occupancy.get(phase_name, {}):
+                    atom_occupancy.setdefault(phase_name, {})[label] = value
+                    atom_occupancy_esd.setdefault(phase_name, {})[label] = None
         atom_beq, atom_beq_esd = _atom_scalar_maps(records, "beq")
         # TOPAS は B、結果契約は Uiso。**Uiso = B / 8π²** で戻す (取り違えると 79 倍ずれる)。
         atom_uiso = {
@@ -657,6 +712,9 @@ def run_topas_rietveld(
             cell_strain=cell_strain,
             cell_strain_esd=cell_strain_esd,
             hist_profile=hist_profile,
+            atom_multiplicity={
+                phase.phase_name: dict(phase.site_multiplicity) for phase in doc.phases
+            },
             preferred_orientation=preferred_orientation,
             crystallite_size_nm=crystallite_size_nm,
             backend=_BACKEND,
@@ -835,6 +893,69 @@ def _seed_fractions(doc: TopasDocument, fractions: "Mapping[str, float]") -> Top
     return doc.with_updates(histograms=tuple(histograms))
 
 
+def _check_occupancy_range(occupancies: "Mapping[str, Mapping[str, float]] | None") -> None:
+    """占有率の種の範囲 (GSAS と同じく精密化の前に止める: 物理的に不可能な要求)。"""
+    for phase_name, values in (occupancies or {}).items():
+        for label, value in values.items():
+            number = float(value)
+            if math.isfinite(number) and not 0.0 <= number <= 1.0 + 1e-9:
+                raise TopasInputError(
+                    f"初期占有率が物理範囲 [0,1] を外れています: {phase_name}/{label} = {value}"
+                )
+
+
+def _seed_occupancies(
+    doc: TopasDocument, occupancies: "Mapping[str, Mapping[str, float]]"
+) -> TopasDocument:
+    """占有率の種を書く (値だけ。解放フラグは占有率段が決める — GSAS と同じ)。
+
+    組 (混合占有・等値・和) の原子の占有率は 1 つの式 (``x`` と ``1-x`` 等) で書かれるので、1 原子だけ
+    種を書くと組の拘束と食い違う。黙って片方を書かず `TopasInputError` で止める。
+    """
+    phases = []
+    for phase in doc.phases:
+        values = {
+            label: float(v) for label, v in occupancies.get(phase.phase_name, {}).items()
+            if math.isfinite(float(v))
+        }
+        grouped = {
+            label
+            for groups in (phase.mixed_occupancy_groups, phase.occupancy_equiv_groups,
+                           phase.occupancy_parent_sum_groups)
+            for group in groups for label in group
+        }
+        constrained = sorted(label for label in values if label in grouped)
+        if constrained:
+            raise TopasInputError(
+                f"相 {phase.phase_name!r} の {constrained} は占有率の組 (混合占有・等値・和) の原子で、"
+                "1 原子だけ種を書くと組の拘束と食い違います。組を外すか、種を外してください"
+            )
+        sites = tuple(
+            replace(site, occupancy=replace(site.occupancy, value=values[site.label]))
+            if site.label in values and not site.occupancy.is_reference else site
+            for site in phase.sites
+        )
+        phases.append(phase.with_updates(sites=sites))
+    return doc.with_updates(phases=tuple(phases))
+
+
+def _content_constraint_terms(
+    doc: TopasDocument, coefficients: "Mapping[str, float]"
+) -> "tuple[tuple[str, float], ...]":
+    """張れる係数だけ (相の順) を残す。2 相未満・全係数 ~0 なら空 (GSAS `_apply_content_constraint` と同じ)。"""
+    terms = tuple(
+        (phase.phase_name, float(coefficients[phase.phase_name]))
+        for phase in doc.phases
+        if phase.phase_name in coefficients and math.isfinite(float(coefficients[phase.phase_name]))
+    )
+    if len(terms) < 2 or not any(abs(c) > 1e-12 for _, c in terms):
+        return ()
+    # 【従属側 (末尾) は係数が 0 でない相】: 末尾の相の scale を ``−Σ… / (c·V)`` で書くので、
+    #   xᵢ = x_total の相 (c ≈ 0) が末尾に来ると 0 除算になる。0 でない最後の相を末尾へ回す。
+    last = max(i for i, (_, c) in enumerate(terms) if abs(c) > 1e-12)
+    return (*terms[:last], *terms[last + 1:], terms[last])
+
+
 def _live_phase_fractions(doc: TopasDocument) -> "dict[str, float] | None":
     """相名→相分率 (先頭ヒストグラムの ``scale`` を和 = 1 に正規化)。取れなければ None。
 
@@ -845,6 +966,8 @@ def _live_phase_fractions(doc: TopasDocument) -> "dict[str, float] | None":
         return None
     if len(doc.phases) == 1:
         return {doc.phases[0].phase_name: 1.0}
+    if doc.content_constraint:
+        return None  # 相間拘束で式になった scale は値を持たない (fail open)
     first = doc.histograms[0]
     raw: dict[str, float] = {}
     for phase in doc.phases:

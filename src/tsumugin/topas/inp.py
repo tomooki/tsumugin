@@ -138,6 +138,11 @@ def _site_slugs(phase: "TopasPhase") -> dict[str, str]:
     return slugs
 
 
+def _volume_name(phase_name: str, index: int) -> str:
+    """MVW の ``cell_volume`` に付ける名前 (相 × ヒストグラムで一意; FR-318 の相間拘束が参照する)。"""
+    return f"vol_{_slug(phase_name)}_h{index}"
+
+
 def _macro_name(param: Param) -> str:
     """``CS_L(c, v)`` 型マクロの第 1 引数 (パラメータ名) を描く。
 
@@ -345,6 +350,9 @@ class TopasPhase:
     fixed_preferred_orientation: "tuple[int, tuple[tuple[str, float], ...]] | None" = None
     """固定する選択配向 ``(次数, ((項, 係数), …))`` (`PhaseSpec.fixed_preferred_orientation`, #249)。
     ``preferred_orientation`` 段はこの相の係数を解放しない。"""
+    site_multiplicity: Mapping[str, float] = field(default_factory=dict)
+    """原子ラベル → 単位胞内の等価位置の数 (対称操作の軌道から数える; FR-318 の x = Σ occ·mult/Z)。
+    TOPAS は原子行に多重度を持たないので `engine._build_document` が埋める。"""
     fixed_crystallite_size_nm: "float | None" = None
     """固定する結晶子サイズ [nm] (`PhaseSpec.fixed_crystallite_size_nm`, #249)。``CS_L`` を固定値で張り、
     ``size_strain`` 段は microstrain だけを解放する。"""
@@ -725,6 +733,13 @@ class TopasDocument:
     「相ごとに別の値を持つのは物理的に誤り」だが ``scale_pks`` が ``str`` にしか書けない量が
     これに当たる。名前が重複すると TOPAS は黙って共有するため、宣言はここに 1 度だけ置く。
     """
+    content_constraint: tuple[tuple[str, float], ...] = ()
+    """相間拘束 ``Σ cᵢ·scaleᵢ·Vᵢ = 0`` の (相名, cᵢ) (FR-318 lock_fractions; `engine.run_topas_rietveld`)。
+
+    TOPAS の単位胞の数は ``scale × 胞体積`` に比例する (GSAS の HAP Scale は単位胞の数そのもの)。
+    Vᵢ は MVW の名前付き ``cell_volume`` (``vol_<相>_h<索引>``) で参照するので格子が動いても追従する。
+    **最後の相の scale を式にする** (``scale 名前 =式;`` — 解放されず、``Out`` は名前で値を出す)。
+    空なら張らない。"""
     carried_values: Mapping[str, float] = field(default_factory=dict)
     """**直前に受理した段までの精密化値** (TOPAS のパラメータ名 → 値, #218)。
 
@@ -917,7 +932,20 @@ class TopasDocument:
             #   joint (X 線+中性子) で 2 本の xdd が同名を宣言し、**別々であるべき scale が
             #   強制的に連結される**。TCHZ (`tchz_line` の tag) と同じ対処。
             scale = replace(scale, name=scale_name)
-        lines.append(f"{_INDENT_PHASE}scale {render_param(scale)}")
+        locked = dict(self.content_constraint)
+        dependent = self.content_constraint[-1][0] if self.content_constraint else None
+        if name == dependent:
+            # 【相間拘束の従属側】: scale を式にする (段で解放されない)。名前は Out が値を出すのに要る。
+            terms_expr = " + ".join(
+                f"{c!r} * {scale_param_name(other, index)} * {_volume_name(other, index)}"
+                for other, c in self.content_constraint[:-1]
+            )
+            lines.append(
+                f"{_INDENT_PHASE}scale {scale.name or scale_name} "
+                f"=-({terms_expr}) / ({locked[name]!r} * {_volume_name(name, index)});"
+            )
+        else:
+            lines.append(f"{_INDENT_PHASE}scale {render_param(scale)}")
         if terms.size_lorentzian is not None:
             lines.append(
                 f"{_INDENT_PHASE}CS_L({_macro_name(terms.size_lorentzian)}, "
@@ -935,7 +963,9 @@ class TopasDocument:
         # 【ヒストグラム索引を混ぜる】: MVW の重量分率は xdd ごとに計算される per-histogram の
         #   出力。相名だけで命名すると joint で 2 本の xdd が同名を宣言して衝突する。
         wt_name = f"mvw_wt_{_slug(name)}_h{index}"
-        lines.append(f"{_INDENT_PHASE}MVW(0, 0, {wt_name} 0)")
+        # 相間拘束の相は胞体積に名前を付ける (従属側の scale の式が参照する)。
+        volume = f"{_volume_name(name, index)} 0" if name in locked else "0"
+        lines.append(f"{_INDENT_PHASE}MVW(0, {volume}, {wt_name} 0)")
         # 【出版値は先頭ヒストグラム由来】: 相分率は GSAS 経路も「先頭ヒストグラム」の
         #   契約なので揃える。joint で xdd ごとに同じレコードキーを書くと、パーサ側で
         #   後勝ちになりどちらの値か分からなくなる。
@@ -1040,13 +1070,22 @@ class TopasDocument:
             #   は常に False で、解放は共有 prm 側 (`release_*_groups`) が持つ。site 側だけを
             #   見ると**グループ化した占有率の出版値が静かに欠落する** (実 garnet で実測)。
             in_occ_group = (site.label, "occ") in grouped
+            prm = prm_for(f"occ.{site.label}", site.occupancy, f"{stem}_occ")
             if site.occupancy.refine or (in_occ_group and phase.release_occupancy_groups):
-                prm = prm_for(f"occ.{site.label}", site.occupancy, f"{stem}_occ")
                 if prm:
                     lines.append(
                         f'{_INDENT_PHASE}Out({prm}, '
                         f'"occ\\t{name}\\t{site.label}\\t%.8f", "\\t%.8f\\n")'
                     )
+            elif prm or site.occupancy.is_reference:
+                # 【解放していない占有率も値は要る】 (FR-318): x = Σ occ·mult/Z は可動イオンの占有率を
+                #   固定したままでも計算する (fix モード・診断)。GSAS は全原子の占有率を返す (esd は
+                #   None)。座標の ``coord_unrefined`` と同じく別キーにし、esd 書式を付けない
+                #   (精密化値と読ませない)。値は TOPAS 自身に評価させる (持ち越し値・組の式を解き直さない)。
+                lines.append(
+                    f'{_INDENT_PHASE}Out({prm or site.occupancy.expression}, '
+                    f'"occ_unrefined\\t{name}\\t{site.label}\\t%.8f\\n")'
+                )
             in_beq_group = (site.label, "beq") in grouped
             beq_group_released = (
                 in_beq_group and phase.release_beq_groups and phase.beq_released(site.label)

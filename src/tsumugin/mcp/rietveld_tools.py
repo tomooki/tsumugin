@@ -1240,7 +1240,8 @@ def list_refinement_backends() -> dict:
     **前に**呼ぶこと。
     operando 経路 (``sequential_rietveld`` / ``anchored_sequential`` / ``repair_frames``) は
     引数 ``backend`` を**持たず**、``instrument`` spec の ``"backend"`` キーで選ぶ (#249)。
-    FR-318 の ``charge_constraint`` と吸収層 ``absorber_layers`` は GSAS-II 専用 (TOPAS では error)。
+    吸収層 ``absorber_layers`` は GSAS-II 専用 (TOPAS では error)。FR-318 の ``charge_constraint`` は
+    両エンジンで効く (TOPAS の lock_fractions は scale × 胞体積で単位胞の数の比を張る)。
     ヒストグラムの ``absorption`` (0 以外の初期値) / ``instrument_profile`` / ``profile_bounds`` /
     ``bank`` (2 以降) も TOPAS は読まないので、精密化の前に ``TopasInputError`` の error dict になる。
 
