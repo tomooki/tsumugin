@@ -2264,3 +2264,194 @@ def test_fixed_size_is_not_put_on_tof_histograms():
     seeded = seed_fixed_values([cw, tof], [phase])
     assert seeded[0].phase_terms["P"].size_lorentzian.value == 80.0
     assert "P" not in seeded[1].phase_terms or seeded[1].phase_terms["P"].size_lorentzian is None
+
+
+# ---------------- FR-318 電気化学制約 (#249 第 3 段の TOPAS 版) ----------------
+
+
+def _site_line(inp: str, label: str) -> str:
+    return next(line for line in inp.splitlines() if line.strip().startswith(f"site {label} "))
+
+
+def test_initial_occupancies_seed_the_value_and_stay_fixed(topas_like_driver):
+    """fix モードの占有率シーダー: 値だけ差し替え、占有率段の対象でない原子は固定のまま (GSAS と同じ)。"""
+    seen = topas_like_driver([(30.0, {}, ())] * 2)
+    eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"scale": True}),
+                RefinementStage(label="S1", flags={"occupancy": True})),
+        initial_occupancies={"PbSO4": {"Pb": 0.75, "Nope": 0.5}},  # 未知ラベルは無視 (GSAS と同じ)
+    )
+    for inp in seen:
+        line = _site_line(inp, "Pb")
+        assert " occ Pb !" in line and " 0.75 " in line, line
+        assert " 1.0 " in _site_line(inp, "S"), "種を渡していない原子まで変わった"
+
+
+@pytest.mark.parametrize("value", [1.2, -0.1])
+def test_initial_occupancies_out_of_range_are_refused_before_refinement(stub_driver, value):
+    from tsumugin.errors import TopasInputError
+
+    calls = stub_driver([30.0])
+    with pytest.raises(TopasInputError, match="Pb"):
+        eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_stages(("S0", 30.0)),
+                               initial_occupancies={"PbSO4": {"Pb": value}})
+    assert calls == []
+
+
+def test_initial_occupancy_of_a_constrained_site_is_refused(stub_driver):
+    """混合占有の組 (x と 1−x) の片方だけを種にすると組の拘束と食い違う — 黙って書かず止める。"""
+    from tsumugin.errors import TopasInputError
+
+    calls = stub_driver([30.0])
+    phase = replace(_phase(), mixed_occupancy_groups=(("Pb", "S"),))
+    with pytest.raises(TopasInputError, match="Pb"):
+        eng.run_topas_rietveld([_histogram()], [phase], recipe=_stages(("S0", 30.0)),
+                               initial_occupancies={"PbSO4": {"Pb": 0.6}})
+    assert calls == []
+
+
+def test_content_constraint_ties_the_last_scale_through_cell_counts(topas_like_driver):
+    """lock_fractions: ``Σ cᵢ·(単位胞の数)ᵢ = 0``。TOPAS の単位胞の数は **scale × 胞体積** に比例する。
+
+    GSAS の HAP Scale は単位胞の数そのものに比例するので係数をそのまま Scale に掛けるが、TOPAS で
+    同じ係数を scale に掛けると、胞体積の違う相どうしで別の拘束になる。体積は MVW の名前付き
+    ``cell_volume`` を参照するので、格子が動いても拘束は崩れない。最後の相の scale が式になり、
+    どの段でも解放されない。
+    """
+    seen = topas_like_driver([(30.0, {}, ())] * 2)
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"scale": True}),
+                RefinementStage(label="S1", flags={"cell": True})),
+        content_constraint={"PbSO4": 2.0, "Minor": -1.0},
+    )
+    for inp in seen:
+        assert "MVW(0, vol_PbSO4_h0 0, mvw_wt_PbSO4_h0 0)" in inp
+        assert "MVW(0, vol_Minor_h0 0, mvw_wt_Minor_h0 0)" in inp
+        assert ("scale Minor_scale_h0 =-(2.0 * PbSO4_scale_h0 * vol_PbSO4_h0) "
+                "/ (-1.0 * vol_Minor_h0);") in inp
+    assert "scale PbSO4_scale_h0 " in seen[0], "独立な相の scale が解放されていない"
+
+
+@pytest.mark.parametrize("constraint", [
+    {"PbSO4": 2.0},                      # 1 相だけ
+    {"PbSO4": 0.0, "Minor": 1e-15},      # 縮退 (係数が全て ~0)
+    {"PbSO4": 2.0, "Minor": math.nan},   # 非有限は除く → 1 相
+], ids=["one", "degenerate", "nan"])
+def test_content_constraint_needs_two_informative_phases(topas_like_driver, constraint):
+    """GSAS の `_apply_content_constraint` と同じ: 張れる相が 2 未満・係数が全て ~0 なら張らない。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld([_histogram()], _two_phases(), recipe=_stages(("S0", 30.0)),
+                           content_constraint=constraint)
+    assert "vol_" not in seen[0] and "_scale_h0 =" not in seen[0]
+
+
+def test_chem_comp_restraints_are_refused_on_topas(stub_driver):
+    """soft (ChemComp) は TOPAS 未実装 — 受け取って捨てない。"""
+    from tsumugin.errors import TopasInputError
+
+    calls = stub_driver([30.0])
+    with pytest.raises(TopasInputError, match="chem_comp_restraints"):
+        eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_stages(("S0", 30.0)),
+                               chem_comp_restraints={"PbSO4": [{"labels": ["Pb"], "total": 2.0}]})
+    assert calls == []
+
+
+def test_atom_multiplicity_is_counted_from_the_symmetry_operations(topas_like_driver):
+    """x_XRD = Σ occ·mult/Z の mult。TOPAS は原子行に多重度を持たないので対称操作の軌道から数える。
+
+    合成 CIF の 4 操作では特殊位置 (y=1/4) の Pb が 2、一般位置の O1 が 4。
+    """
+    topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert result.atom_multiplicity["PbSO4"]["Pb"] == 2.0
+    assert result.atom_multiplicity["PbSO4"]["O1"] == 4.0
+
+
+def test_check_occupancy_uiso_warns_when_both_stages_are_present(topas_like_driver):
+    """組成を占有率から導出する解析の事前警告 (REQ-318-005) — GSAS と同じ検査を TOPAS にも掛ける。"""
+    topas_like_driver([(30.0, {}, ())] * 2)
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"occupancy": True}),
+                RefinementStage(label="S1", flags={"uiso": True})),
+        check_occupancy_uiso=True,
+    )
+    assert any("REQ-318-005" in w for w in result.validity.warnings)
+
+
+@pytest.mark.topas
+@_real_data
+def test_real_fr318_constraints_on_topas(tmp_path):
+    """実 tc.exe: FR-318 の 3 つ (多重度・fix の占有率・lock_fractions) が TOPAS で意味どおり効く。
+
+    - 多重度: Pnma の PbSO4 は Pb/S/O1/O2 が 4c (4)、O3 が一般位置 (8)
+    - fix: 種の占有率 0.9 が全段を通して動かない (占有率段の対象でない)
+    - lock_fractions: 同じ構造の 2 相に ``2·n(PbSO4) − n(Minor) = 0`` (n = 単位胞の数)。同じ単位胞
+      質量なので重量分率の比は単位胞の数の比 = 2 — scale × 胞体積で張れていれば格子が動いても崩れない
+      (scale だけで張ると、両相の胞体積が離れた分だけずれる)
+    """
+    hist = HistogramSpec(
+        data_path=str(_PBSO4_XRA), instrument_path=str(_PBSO4_PRM),
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="GSAS",
+    )
+    phase = PhaseSpec(structure_path=str(_PBSO4_CIF), phase_name="PbSO4")
+    project = tmp_path / "single"
+    single = eng.run_topas_rietveld([hist], [phase], initial_occupancies={"PbSO4": {"Pb": 0.9}},
+                                    keep_project=str(project))
+    assert single.atom_multiplicity["PbSO4"] == {"Pb": 4.0, "S": 4.0, "O1": 4.0, "O2": 4.0, "O3": 8.0}
+    assert single.atom_occupancy["PbSO4"]["Pb"] == pytest.approx(0.9), "固定した占有率が返らない"
+    assert single.atom_occupancy_esd["PbSO4"]["Pb"] is None
+    # 全段で固定のままか (占有率段の対象でない) を各段の INP と .out で見る。
+    files = sorted(project.glob("stage*.inp")) + sorted(project.glob("stage*.out"))
+    assert files, "段の INP/.out が残っていない"
+    for path in files:
+        line = _site_line(path.read_text(encoding="utf-8"), "Pb")
+        assert re.search(r" occ Pb !\S+ 0\.9(?:\s|`)", line), (path.name, line)
+
+    pair = [phase, replace(phase, phase_name="Minor", refine_cell=True)]
+    locked = eng.run_topas_rietveld([hist], pair, content_constraint={"PbSO4": 2.0, "Minor": -1.0},
+                                    save_gpx=False)
+    assert math.isfinite(locked.final_rwp)
+    w = locked.phase_weight_fractions
+    assert w["Minor"] / w["PbSO4"] == pytest.approx(2.0, rel=1e-4), w
+
+
+def test_auto_freeze_fails_open_when_the_scale_is_tied_by_the_content_constraint(topas_like_driver):
+    """lock_fractions で式になった scale は値を持たない — 出発値 (1e-4) で分率を測って凍結しない。
+
+    出発値で測ると 2 相とも 0.5 になり、閾値 0.6 で**両相の格子が凍結**される (拘束とは無関係の理由で)。
+    """
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        content_constraint={"PbSO4": 2.0, "Minor": -1.0},
+        auto_freeze_minor_cells=0.6,
+    )
+    assert "auto_frozen_cells" not in result.stage_results[0].note
+    assert "a PbSO4_a 8.48\n" in seen[0] and "a Minor_a 8.48\n" in seen[0], "格子が解放されていない"
+
+
+def test_content_constraint_never_divides_by_a_zero_coefficient(topas_like_driver):
+    """xᵢ = x_total の相 (cᵢ = 0) が最後に来ても、その相の scale を式にしない (0 除算になる)。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld([_histogram()], _two_phases(), recipe=_stages(("S0", 30.0)),
+                           content_constraint={"PbSO4": 2.0, "Minor": 0.0})
+    assert "scale PbSO4_scale_h0 =-(0.0 * Minor_scale_h0 * vol_Minor_h0) / (2.0 * vol_PbSO4_h0);" \
+        in seen[0]
+
+
+def test_unrefined_occupancies_are_reported_without_an_esd(topas_like_driver):
+    """x = Σ occ·mult/Z は固定した占有率でも計算する — GSAS と同じく全原子の値を返し、esd は None。
+
+    以前の TOPAS は精密化した占有率しか返さず、可動イオンの占有率を固定した系列 (fix モード・
+    診断) では x_XRD が「占有率が無い」で算出不能になっていた。
+    """
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_stages(("S0", 30.0)),
+                                    initial_occupancies={"PbSO4": {"Pb": 0.75}})
+    assert r'"occ_unrefined\tPbSO4\tPb\t%.8f\n"' in seen[0]
+    assert result.atom_occupancy["PbSO4"]["Pb"] == pytest.approx(0.75)
+    assert result.atom_occupancy_esd["PbSO4"]["Pb"] is None

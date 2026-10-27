@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from fractions import Fraction
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 import numpy as np
 
@@ -32,6 +32,7 @@ __all__ = [
     "SiteCoordClasses",
     "fixed_coord_axes",
     "free_coord_axes",
+    "orbit_size",
     "parse_symop",
     "site_coord_axes",
     "site_coord_classes",
@@ -65,6 +66,29 @@ def parse_symop(text: str) -> "tuple[np.ndarray, np.ndarray]":
             else:
                 translation[row] += factor * magnitude
     return rotation, translation
+
+
+def orbit_size(symops: "Sequence[str]", point: "Sequence[float]", tol: float = 1e-4) -> int:
+    """点の軌道の大きさ = 単位胞内の等価位置の数 (サイトの多重度)。
+
+    全対称操作 (centering を含む一般位置の並び) で点を写し、格子並進を法として**異なる像**を数える。
+    特殊位置では像が重なるので一般位置より小さくなる。読めない操作は飛ばす (`_site_symmetry_images`
+    と同じ)。操作が 1 つも読めなければ 1 (恒等だけ)。
+    """
+    p = np.asarray(point, dtype=float)
+    images: list[np.ndarray] = []
+    for text in symops:
+        try:
+            rotation, translation = parse_symop(text)
+        except ValueError:
+            continue
+        image = rotation @ p + translation
+        image = image - np.floor(image)
+        if not any(
+            np.all(np.abs((image - seen) - np.round(image - seen)) < tol) for seen in images
+        ):
+            images.append(image)
+    return max(len(images), 1)
 
 
 def _site_symmetry_images(

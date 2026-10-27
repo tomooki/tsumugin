@@ -149,7 +149,7 @@ def plan_frame_constraint(
             # カナリア (test_canary_headless_penalty_is_inert) が fail したら再有効化。
             warnings.append(
                 "soft (ChemComp restraint) は現行 GSAS-II の headless 精密化では機能しません"
-                " (penalty が最小二乗に取り込まれない実測バグ) → 診断モードへ縮退。"
+                " (penalty が最小二乗に取り込まれない実測バグ; TOPAS 経路は未実装) → 診断モードへ縮退。"
                 "拘束が必要なら fix (占有率凍結) を使ってください"
             )
             return FrameConstraintPlan(warnings=tuple(warnings))
@@ -175,7 +175,7 @@ def plan_frame_constraint(
     if mode in ("diagnose", "fix", "soft"):
         if mode == "soft":
             warnings.append(
-                "相間 soft 拘束は GSAS 非ネイティブのため適用できません "
+                "相間 soft 拘束は GSAS 非ネイティブ (TOPAS 経路も未実装) のため適用できません "
                 "(xᵢ 凍結 + 診断で続行; lock_fractions は明示 opt-in)"
             )
         return FrameConstraintPlan(

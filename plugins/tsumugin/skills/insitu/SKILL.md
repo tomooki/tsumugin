@@ -188,8 +188,6 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 
 **TOPAS では使えないもの (黙って外さず error で止まる)**:
 
-- `charge_constraint` (FR-318 の電気化学制約) — runner を組む時点で error dict。電気化学制約付きの
-  系列は GSAS-II で回す。
 - フレームの `absorber_layers` (operando セルの電解液/窓材の吸収層) — そのフレームを回す時点で
   `TopasInputError`。
 - `recipe` の段フラグのうち TOPAS が GSAS と同じ意味で翻訳できない名前・値 — 精密化の前に止まる。
@@ -197,7 +195,9 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
   TOPAS 用の既定が使われる。GSAS 用に手で組んだ `recipe` をそのまま TOPAS に渡さない。
 
 **同じ意味で効くもの**: 直前フレームの格子 (`warm_start`)・相分率の種 (`warm_start_fractions`)・
-`auto_freeze_minor_cells` (**Scale 基準**も同じ — TOPAS の相ごとの scale を和 = 1 に正規化して比べる)。
+`auto_freeze_minor_cells` (**Scale 基準**も同じ — TOPAS の相ごとの scale を和 = 1 に正規化して比べる)・
+`charge_constraint` (FR-318, 手順 3″ — diagnose / fix / lock_fractions。soft は両エンジンとも診断へ
+縮退)。⚠ lock_fractions で scale を式にした系列では `auto_freeze_minor_cells` は分率を測れず凍結しない。
 
 **成果物**: TOPAS のフレームは `.gpx` ではなく**ディレクトリ** (INP/.out/results.txt) が
 **`frames[].project_path`** に残る (`gpx_path` は `""`)。MEM (`mem_density` 等) は `.gpx` を要求するので
@@ -349,6 +349,9 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 
 定電流充放電では反応電気量 Q(t) が電極中の可動アルカリ量の**独立した化学量測定**になる。
 X 線単独の占有率精密化は Uiso 縮退で不安定なので、これを診断/制約に使う。
+**GSAS-II / TOPAS のどちらでも同じ意味で効く** (`instrument.backend`, #249)。TOPAS の lock_fractions は
+「単位胞の数」の比を `scale × 胞体積` で張る (TOPAS の scale は単位胞の数でなく scale·V が比例するため —
+係数 `cᵢ = Zᵢ(xᵢ − x_total)` は同じ)。多重度は TOPAS が原子行に持たないので対称操作から数える。
 
 **手順**: (0) `offset_s`/`interval_s` は `align_echem` で XRD フレーム時刻と echem を同期して得る
 (一定ケイデンス取得が operando では普通なので既定経路。個別フレームの POSIX 時刻列があるなら

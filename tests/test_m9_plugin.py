@@ -520,3 +520,19 @@ def test_insitu_skill_says_how_to_fix_series_shared_values_on_topas():
     diag = (_PLUGIN / "skills" / "operando-diagnose" / "SKILL.md").read_text(encoding="utf-8")
     assert "| `background_peaks` / `fixed_zero_deg` |" in diag, "operando-diagnose に固定値の行が無い"
     assert "系列と同じ固定値" in diag, "修復を系列と同じ固定値で回す指示が無い"
+
+
+def test_insitu_skill_says_fr318_works_on_both_engines():
+    """FR-318 (電気化学制約) は TOPAS でも効く — 「GSAS で回す」の古い指示を残さない (#249)。
+
+    残っていると ③ は電気化学 operando を TOPAS で回すのを避け、エンジン依存の検算ができない。
+    lock_fractions の張り方がエンジンで違う (scale × 胞体積) ことも書く — 係数は同じで良い理由。
+    """
+    insitu = _SKILL.read_text(encoding="utf-8")
+    section = insitu.split("### 3″.", 1)[1].split("\n### ", 1)[0]
+    assert "GSAS-II / TOPAS のどちらでも" in section
+    assert "scale × 胞体積" in section
+    limits = insitu.split("**TOPAS では使えないもの", 1)[1].split("**同じ意味で効くもの**", 1)[0]
+    assert "charge_constraint" not in limits, "FR-318 がまだ TOPAS で使えないものに並んでいる"
+    diag = (_PLUGIN / "skills" / "operando-diagnose" / "SKILL.md").read_text(encoding="utf-8")
+    assert "TOPAS は `charge_constraint`" not in diag

@@ -937,18 +937,7 @@ def make_gsas_runner(
                 if recipe is not None
                 else build_recipe([hist], list(phases), background_coeffs=background_coeffs)
             )
-            # FR-318: per-frame 目標 (FrameSpec.target_composition) → 拘束 kwargs (モード分岐・
-            # 実行可能性ゲートは plan_frame_constraint の責務)。機能無効なら空 = 従来動作。
-            plan_kwargs: dict = {}
-            if charge_constraint is not None and charge_constraint.enabled:
-                plan = plan_frame_constraint(
-                    frame.target_composition, charge_constraint,
-                    [p.phase_name for p in phases],
-                )
-                plan_kwargs = dict(plan.kwargs)
-                # diagnose (plan kwargs 空) でも占有率から組成を導出する解析なので、
-                # 初期 Uiso/結合の事前警告を有効化する (最終レビュー F3 / REQ-318-005)。
-                plan_kwargs["check_occupancy_uiso"] = True
+            plan_kwargs = _charge_plan_kwargs(charge_constraint, frame, phases)
             return run_auto_rietveld(
                 [hist], list(phases), recipe=recipe_, max_cyc=max_cyc,
                 initial_cells=dict(initial_cells) if initial_cells else None,
@@ -966,6 +955,28 @@ def make_gsas_runner(
     #   系列 (`frames[].backend`) と同じエンジンかを精密化の前に照合する。
     runner._backend = "gsasii"  # type: ignore[attr-defined]
     return runner
+
+
+def _charge_plan_kwargs(
+    charge_constraint: "ChargeConstraintConfig | None",
+    frame: FrameSpec,
+    phases: Sequence[PhaseSpec],
+) -> dict:
+    """FR-318: per-frame 目標 (`FrameSpec.target_composition`) → エンジンの拘束 kwargs。
+
+    モード分岐・実行可能性ゲートは `plan_frame_constraint` の責務。機能無効なら空 = 従来動作。
+    GSAS / TOPAS の runner が共有する (片方だけ直す事故を防ぐ)。
+    """
+    if charge_constraint is None or not charge_constraint.enabled:
+        return {}
+    plan = plan_frame_constraint(
+        frame.target_composition, charge_constraint, [p.phase_name for p in phases]
+    )
+    kwargs = dict(plan.kwargs)
+    # diagnose (plan kwargs 空) でも占有率から組成を導出する解析なので、
+    # 初期 Uiso/結合の事前警告を有効化する (最終レビュー F3 / REQ-318-005)。
+    kwargs["check_occupancy_uiso"] = True
+    return kwargs
 
 
 def _frame_histogram(
@@ -1035,8 +1046,10 @@ def make_runner(
       `run_topas_rietveld` へ渡す (GSAS と同じ意味で効く)
     - 既定レシピは **TOPAS 用** (`resolve_recipe_builder`): GSAS の既定レシピを TOPAS で回すと、
       幅が合わないまま格子を解放して悪化する
-    - FR-318 の拘束 (``charge_constraint`` が有効) は**作る時点で拒否する** — TOPAS は占有率の
-      種付けも ChemComp 拘束も実装していない。黙って外すと、報告側は拘束を掛けたことにする
+    - FR-318 の拘束 (``charge_constraint``) は GSAS と同じく各フレームの ``target_composition`` から
+      `plan_frame_constraint` で計画し、``initial_occupancies`` (fix) / ``content_constraint``
+      (lock_fractions; TOPAS は scale × 胞体積で張る — `run_topas_rietveld`) を渡す。soft は計画側で
+      診断へ縮退する (両エンジンとも)
     - 吸収層 (``FrameSpec.absorber_layers``) はフレームを回す時点で `run_topas_rietveld` が拒否する
     - 系列で固定する量 (受け入れ条件 3): ``background_peaks`` (セル由来の固定背景ピーク) と
       ``fixed_zero_deg`` (代表フレームで決めたゼロ点) を全フレームの `HistogramSpec` に入れる。
@@ -1044,7 +1057,6 @@ def make_runner(
       ``backend="gsasii"`` で非空を渡すと**作る時点で拒否する** (フレームごとに止まらせない)
 
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
-    :raises TopasInputError: TOPAS で有効な ``charge_constraint`` を渡したとき
     :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
     :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など)
     """
@@ -1072,14 +1084,6 @@ def make_runner(
         )
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
-    if charge_constraint is not None and charge_constraint.enabled:
-        from ..errors import TopasInputError
-
-        raise TopasInputError(
-            f"charge_constraint (FR-318 の電気化学制約) は backend={key!r} では未実装です。"
-            "拘束を外して回すと、報告側は拘束を掛けたことにしてしまうので止めます。"
-            "backend='gsasii' を使うか、charge_constraint を外してください"
-        )
 
     import tempfile
 
@@ -1103,6 +1107,7 @@ def make_runner(
                 initial_cells=dict(initial_cells) if initial_cells else None,
                 initial_fractions=dict(initial_fractions) if initial_fractions else None,
                 auto_freeze_minor_cells=auto_freeze_minor_cells,
+                **_charge_plan_kwargs(charge_constraint, frame, phases),
             )
 
     # 照合用の自己申告 (`make_gsas_runner` と同じ): 拘束は消費しない (無効な設定か None のみ)。

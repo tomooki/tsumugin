@@ -1459,29 +1459,35 @@ def test_make_runner_unknown_backend_fails_at_construction():
         )
 
 
-def test_make_runner_topas_refuses_an_enabled_charge_constraint():
-    """FR-318 の拘束 (占有率シード・ChemComp) は TOPAS 未実装 — 黙って外して回さない。
+def test_make_runner_topas_plans_the_charge_constraint_per_frame(monkeypatch):
+    """FR-318 の拘束は TOPAS でも GSAS と同じ計画 (`plan_frame_constraint`) を渡す。
 
-    外すと、エンジンの報告側は拘束を掛けたことにして ``alkali_constraint_applied`` を立てる
-    (`make_gsas_runner` の ``_fr318_charge_constraint`` 照合と同じ病理)。
+    fix モードの単相フレーム: 目標 x を占有率の種にする。診断でも占有率から組成を導出するので
+    事前警告 (``check_occupancy_uiso``) を立てる。以前は TOPAS で拘束を拒否していた。
     """
     from tsumugin.autorietveld.model import Geometry, Radiation
-    from tsumugin.errors import TsumuginError
     from tsumugin.insitu.engine import make_runner
-    from tsumugin.insitu.model import ChargeConstraintConfig
+    from tsumugin.insitu.model import ChargeConstraintConfig, TargetComposition
     from tsumugin.operando.coulometry import MobileSiteSpec
 
+    captured = _capture_topas(monkeypatch)
     config = ChargeConstraintConfig(
         mobile_sites=(
             MobileSiteSpec(phase_name="mono", site_labels=("K",), multiplicities=(4.0,)),
         ),
+        z_formula={"mono": 2.0},
     )
-    with pytest.raises(TsumuginError, match="charge_constraint"):
-        make_runner(
-            backend="topas", instrument_path="x.instprm",
-            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
-            charge_constraint=config,
-        )
+    runner = make_runner(
+        backend="topas", instrument_path="x.instprm",
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+        charge_constraint=config,
+    )
+    frame = FrameSpec(data_path="f.xye", data_format="XYE", axis_value=1.0,
+                      target_composition=TargetComposition(total=1.0, mode="fix"))
+    runner(frame, [PhaseSpec(structure_path="m.cif", phase_name="mono")], None)
+    assert captured["initial_occupancies"] == {"mono": {"K": pytest.approx(0.5)}}
+    assert captured["check_occupancy_uiso"] is True
+    assert runner._fr318_charge_constraint is config
 
 
 def test_make_runner_topas_accepts_a_disabled_charge_constraint(monkeypatch):
