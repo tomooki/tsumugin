@@ -39,6 +39,7 @@ from typing import Mapping, Sequence
 from ..autorietveld.model import RefinementStage, element_rank_labels
 from ..errors import TsumuginError
 from .inp import (
+    DEFAULT_SCALE,
     Param,
     PhaseHistogramTerms,
     TopasDocument,
@@ -187,10 +188,19 @@ def _set_refine(param: Param, refine: bool) -> Param:
     return replace(param, refine=refine)
 
 
+def free_cell_axes(phase: TopasPhase) -> "frozenset[str]":
+    """独立に動かせる格子の軸 (従属軸 ``=Get(a);`` と特殊値に固定した角を除く)。
+
+    ``free_cell_keys`` が空なら ``cell`` の非参照キー全部 (後方互換)。格子の解放と出発値の
+    種付け (`engine._seed_cell`) が同じ規則を使う。
+    """
+    if phase.free_cell_keys:
+        return frozenset(phase.free_cell_keys)
+    return frozenset(k for k, v in phase.cell.items() if not v.is_reference)
+
+
 def _release_cell(phase: TopasPhase, enable: bool) -> TopasPhase:
-    free = set(phase.free_cell_keys) if phase.free_cell_keys else {
-        k for k, v in phase.cell.items() if not v.is_reference
-    }
+    free = free_cell_axes(phase)
     # 【`refine_cell=False` の相は格子段でも解放しない】 (#47): 相分率が 0 近傍の副相の格子は
     #   無拘束だと発散する。GSAS 経路の `_should_refine_cell` と同じく手動凍結が常に勝つ。
     enable = enable and phase.refine_cell
@@ -677,9 +687,17 @@ def check_stage_flags(stage: RefinementStage, n_histograms: int) -> None:
     raise UnsupportedStageFlagError(f"(段 '{stage.label}') " + " ".join(parts))
 
 
-def apply_stage(doc: TopasDocument, stage: RefinementStage) -> TopasDocument:
+def apply_stage(
+    doc: TopasDocument,
+    stage: RefinementStage,
+    *,
+    skip_cell_phases: "frozenset[str]" = frozenset(),
+) -> TopasDocument:
     """段階フラグを適用した新しい文書を返す (純粋変換)。
 
+    :param skip_cell_phases: この段の ``cell`` フラグを**適用しない**相名 (分率連動の自動凍結,
+        `engine._auto_frozen_cells`)。格子を落とすのではなく触らない — 前の段で解放済みなら
+        解放のまま (GSAS の格子段は ``Cell: True`` を立てないだけで、落としはしない)
     :raises UnsupportedStageFlagError: 未翻訳のフラグ、または GSAS と同じ意味で読めない値が
         含まれるとき (:func:`check_stage_flags`)
     """
@@ -713,7 +731,7 @@ def apply_stage(doc: TopasDocument, stage: RefinementStage) -> TopasDocument:
         for i, hist in enumerate(histograms):
             for phase in phases:
                 terms = _terms_for(hist, phase.phase_name)
-                current = terms.scale or Param(1e-4)
+                current = terms.scale or Param(DEFAULT_SCALE)
                 hist = _with_terms(
                     hist, phase.phase_name,
                     terms.with_updates(scale=replace(current, refine=True)),
@@ -721,7 +739,10 @@ def apply_stage(doc: TopasDocument, stage: RefinementStage) -> TopasDocument:
             histograms[i] = hist
 
     if "cell" in flags:
-        phases = [_release_cell(p, bool(flags["cell"])) for p in phases]
+        phases = [
+            p if p.phase_name in skip_cell_phases else _release_cell(p, bool(flags["cell"]))
+            for p in phases
+        ]
 
     if "hydrostatic_strain" in flags:
         enable = bool(flags["hydrostatic_strain"])

@@ -213,3 +213,34 @@ def test_apply_stage_fraction_unavailable_fails_open():
     assert dominant.cell_refined() is True
     assert minor.cell_refined() is True
     assert auto_frozen == []
+
+
+
+def test_boolean_threshold_is_refused_before_gsas_is_touched():
+    """``auto_freeze_minor_cells=True`` は 1.0 として効き多相の全相を凍結する — 入口で止める (#249)。
+
+    GSAS を import する前に落ちるので GSAS 非依存で検められる。
+    """
+    import pytest
+
+    from tsumugin.autorietveld.engine import run_auto_rietveld
+
+    with pytest.raises(TypeError, match="auto_freeze_minor_cells"):
+        run_auto_rietveld([], [], auto_freeze_minor_cells=True)
+
+
+def test_all_zero_scales_fail_open_instead_of_freezing_every_cell():
+    """全相の Scale が 0 = 分率が決まっていない → 凍結しない (TOPAS と同じ fail-open, #249)。
+
+    以前は `_phase_fraction_map` が全相 0.0 を返し、閾値と比べて**全相の格子を凍結**していた。
+    """
+    a, b = _RecPhase("a", 0.0), _RecPhase("b", 0.0)
+    auto_frozen = _apply_stage(
+        gpx=None, hists=[object()], phases=[a, b],
+        phase_infos=_phase_infos(2), atom_flag_maps=[{}, {}],
+        radiations=[Radiation.XRAY_SYNCHROTRON], stage=_stage(),
+        auto_freeze_minor_cells=0.2,
+    )
+    assert a.cell_refined() is True
+    assert b.cell_refined() is True
+    assert auto_frozen == []

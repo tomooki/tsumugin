@@ -25,6 +25,7 @@ import math
 import re
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -41,15 +42,29 @@ from ..autorietveld.model import (
     StageResult,
     ValidityReport,
 )
-from ..autorietveld.stagepolicy import StageMetrics, decide_stage, revert_reason
+from ..autorietveld.stagepolicy import (
+    StageMetrics,
+    check_freeze_threshold,
+    decide_stage,
+    revert_reason,
+    should_refine_cell,
+)
 from ..errors import TopasInputError, TopasRunError, TsumuginError
 from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
 from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
 from .carry import carry_refined_values
 from .driver import run_tc
-from .flags import apply_stage, check_stage_flags
-from .inp import TopasDocument, _slug
+from .flags import apply_stage, check_stage_flags, free_cell_axes
+from .inp import (
+    DEFAULT_SCALE,
+    Param,
+    PhaseHistogramTerms,
+    TopasDocument,
+    TopasPhase,
+    _slug,
+    scale_param_name,
+)
 from .instrument import histogram_to_topas
 from .parse import (
     TopasRecords,
@@ -97,7 +112,6 @@ def _build_document(
                 structure, spec.phase_name, spec=spec, symops=symops
             )
         )
-    from .inp import PhaseHistogramTerms
     from .instrument import tchz_line
 
     topas_hists = []
@@ -282,10 +296,31 @@ def run_topas_rietveld(
     save_gpx: bool = True,
     timeout: float = 1800.0,
     stability: object | None = None,
+    initial_cells: "Mapping[str, Sequence[float]] | None" = None,
+    initial_fractions: "Mapping[str, float] | None" = None,
+    auto_freeze_minor_cells: "float | None" = None,
 ) -> AutoRietveldResult:
     """実構造の自動 Rietveld を **TOPAS** で実行する。
 
     `run_auto_rietveld` と同じ入出力契約 (段階解放 + 悪化段の revert + ledger)。
+
+    逐次 (M9)・アンカー (M10) の runner が渡す初期値 3 つは GSAS 経路と同じ意味で効く (#249):
+
+    :param initial_cells: 相名→(a,b,c[,α,β,γ]) の出発格子 (直前フレームの精密化格子)。
+        **独立な軸だけ**に書く — 対称で従属する軸 (``b =Get(a);``) や特殊値に固定した角は
+        触らない (値を書くと結束が切れる)。種を渡した相は、``reference_cells`` が None なら
+        **種を格子妥当性の参照**にする (GSAS と同じ: CIF と比べると熱膨張する系列の後半が
+        必ず不合格になる)。
+    :param initial_fractions: 相名→相対相分率 (直前フレームの ``phase_fractions``)。TOPAS の
+        相分率は相ごとの ``scale`` そのもので和の拘束が無いので、相対値をそのまま書かず、
+        **種を渡した相の出発 scale の合計を比で配り直す** (桁を保つ)。種の無い相は既定の
+        出発値のまま。非有限・負・未知の相名は無視し、使える値の和が 0 以下なら何もしない
+        (GSAS の fail-open と同じ: 全相 0 で始めると精密化が動けない)。
+    :param auto_freeze_minor_cells: 分率連動の自動格子凍結の閾値 (Issue #80)。格子段の時点の
+        ``scale`` (持ち越した精密化値、無ければ出発値) を和 = 1 に正規化した分率が閾値未満の相は、
+        その段で格子を解放しない。**basis は Scale であって wt% ではない** (GSAS と同じ)。
+        ``refine_cell=False`` (手動) が常に勝ち、単相は 1.0 なので凍結しない。分率が取れなければ
+        凍結しない (fail open)。凍結した相は段の note (``auto_frozen_cells=…``) と ledger に残す。
 
     :param seed_profile: CW の装置ファイルの Caglioti 係数 (U,V,W,X,Y) を TCHZ の初期値へ
         換算して渡す。**既定 True** (#221): TOPAS は装置ファイルのプロファイルを読まないので、
@@ -316,6 +351,16 @@ def run_topas_rietveld(
     #   段のループの中で投げると「段の失敗 = rwp=inf → revert」に吸われて完走してしまう。
     for spec in phases:
         check_phase_spec_supported(spec)
+    check_freeze_threshold(auto_freeze_minor_cells)
+    # 【吸収層は未実装 — 黙って捨てない】 (#249): 電解液・窓材の 2θ 依存透過を補正しないまま
+    #   完走すると、高角の強度の誤りが Rwp にも note にも現れない。
+    layered = [index for index, hist in enumerate(histograms) if hist.absorber_layers]
+    if layered:
+        raise TopasInputError(
+            f"ヒストグラム {layered}: absorber_layers (operando セルの吸収層補正, Issue #54) は "
+            "TOPAS バックエンド未実装です。補正しないまま精密化しないよう止めます。"
+            "backend='gsasii' を使うか、指定を外してください"
+        )
     unsupported_warnings: list[str] = []
     if stability is not None:
         unsupported_warnings.append(
@@ -358,6 +403,24 @@ def run_topas_rietveld(
             #   境界を越える。段のループの外 (精密化の前) なので段の revert には吸われない。
             raise TopasInputError(f"TOPAS の入力から INP を組めません: {exc}") from exc
 
+        # 【逐次経路の出発値】 (#249): 参照格子は種を書く**前**の格子から組む (角の既定値に
+        #   CIF の値を使うため)。明示 ``reference_cells`` があればそちらが勝つ (GSAS と同じ)。
+        if initial_cells:
+            seeded_reference: dict[str, tuple[float, ...]] = {}
+            seeded_phases = []
+            for phase in doc.phases:
+                seed = initial_cells.get(phase.phase_name)
+                if seed is None:
+                    seeded_phases.append(phase)
+                    continue
+                seeded_reference[phase.phase_name] = _reference_from_seed(phase, seed)
+                seeded_phases.append(_seed_cell(phase, seed))
+            doc = doc.with_updates(phases=tuple(seeded_phases))
+            if reference_cells is None:
+                reference_cells = seeded_reference  # type: ignore[assignment]
+        if initial_fractions:
+            doc = _seed_fractions(doc, initial_fractions)
+
         # 【解放できない結束軸を黙らない】 (#250): 主軸 1 本に書けない結束 (像が 2 次元以上) は
         #   座標段でも動かない。GSAS は GetCSxinel で動かすので、エンジン間で精密化される変数が
         #   食い違う — 以前の (x,x,x) と同じ欠陥を、せめて結果と ledger に見えるようにする。
@@ -397,8 +460,11 @@ def run_topas_rietveld(
             note = ""
             unplaced: tuple[str, ...] = ()
             carry_warnings: tuple[str, ...] = ()
+            # 【分率は段を当てる前の文書で測る】: 直前に受理した段の scale (持ち越し値) が
+            #   GSAS の「cell 段適用時点の live な HAP Scale」に当たる。
+            auto_frozen = _auto_frozen_cells(doc, stage, auto_freeze_minor_cells)
             try:
-                doc = apply_stage(doc, stage)
+                doc = apply_stage(doc, stage, skip_cell_phases=frozenset(auto_frozen))
                 # 【持ち越し値の行き先】: 名前の付け方が段の間でずれると値が黙って捨てられ、
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
                 inp_text, unplaced = doc.render_with_report()
@@ -447,6 +513,10 @@ def run_topas_rietveld(
             uiso_frozen_all = _uiso_all_frozen(doc, stage)
             if uiso_frozen_all:
                 note = f"{note}; uiso_frozen_all" if note else "uiso_frozen_all"
+            if auto_frozen:
+                # GSAS 経路と同じ印 (② の note 語彙にも載っている)。
+                frozen_note = f"auto_frozen_cells={','.join(auto_frozen)}"
+                note = f"{note}; {frozen_note}" if note else frozen_note
 
             stage_results.append(
                 StageResult(
@@ -476,6 +546,7 @@ def run_topas_rietveld(
                         "revert_reason": revert_reason(decision, cause=stage_cause),
                         "noop": decision.is_noop,
                         "uiso_frozen_all": uiso_frozen_all,
+                        "auto_frozen_cells": list(auto_frozen),
                         "note": note,
                         "backend": _BACKEND,
                         "carried": len(doc.carried_values),
@@ -613,6 +684,148 @@ _CELL_ORDER = ("a", "b", "c", "al", "be", "ga")
 _DEFAULT_ANGLES = {"al": 90.0, "be": 90.0, "ga": 90.0}
 
 
+# ------------------------------------------------ 逐次経路の出発値 (#249)
+
+
+def _reference_source(param: Param) -> "str | None":
+    """従属軸 (``=Get(a);``) が参照する独立軸の名前。参照でない・読めない式なら None。
+
+    式の形は `structure._cell_block` が決める。読む側をここ 1 か所にしておく (読み手が
+    ばらばらだと、式の形が変わったとき一部だけが黙って 0/None に落ちる)。
+    """
+    if not param.is_reference or not param.expression:
+        return None
+    match = re.fullmatch(r"Get\((\w+)\)", param.expression.strip())
+    return match.group(1) if match else None
+
+
+def _starting_cell(phase: TopasPhase) -> "tuple[float, float, float, float, float, float]":
+    """相の出発格子を (a,b,c,α,β,γ) で返す (従属軸 ``=Get(a);`` は独立軸の値で解く)。"""
+    values: dict[str, float] = {}
+    for axis in _CELL_ORDER:  # 参照先 (a/al) は参照元 (b,c/be,ga) より前に来る
+        param = phase.cell.get(axis)
+        if param is None:
+            values[axis] = _DEFAULT_ANGLES.get(axis, 0.0)
+        elif param.is_reference:
+            source = _reference_source(param)
+            values[axis] = values.get(source, 0.0) if source else 0.0
+        else:
+            values[axis] = float(param.value)
+    return tuple(values[axis] for axis in _CELL_ORDER)  # type: ignore[return-value]
+
+
+def _reference_from_seed(
+    phase: TopasPhase, seed: Sequence[float]
+) -> "tuple[float, float, float, float, float, float]":
+    """種を渡した相の格子妥当性の参照 (GSAS `run_auto_rietveld` と同じ: 角が無ければ CIF の角)。"""
+    cell = list(_starting_cell(phase))
+    for index, value in enumerate(tuple(seed)[: len(_CELL_ORDER)]):
+        cell[index] = float(value)
+    return tuple(cell)  # type: ignore[return-value]
+
+
+def _seed_cell(phase: TopasPhase, seed: Sequence[float]) -> TopasPhase:
+    """出発格子を種 (``initial_cells``) の値にする。
+
+    **独立な軸だけ**に書く (`flags.free_cell_axes`)。従属軸 (``b =Get(a);``) に値を書くと
+    結束が切れ、特殊値に固定した角 (単斜の α/γ・六方の γ) に書くと種の丸め (89.9999…) で
+    特殊値から外れる。
+    """
+    free = free_cell_axes(phase)
+    cell = dict(phase.cell)
+    for axis, value in zip(_CELL_ORDER, seed):
+        if axis in free:
+            cell[axis] = replace(cell[axis], value=float(value))
+    return phase.with_updates(cell=cell)
+
+
+def _seed_fractions(doc: TopasDocument, fractions: "Mapping[str, float]") -> TopasDocument:
+    """相分率の種 (``initial_fractions``) を、種を渡した相の出発 ``scale`` に比で配る。
+
+    TOPAS の相分率は相ごとの ``scale`` そのもので和の拘束が無い。GSAS の HAP Scale のように
+    相対値をそのまま書くと出発 scale の桁が崩れるので、**種を渡した相の出発 scale の合計**を
+    保ったまま比で配り直す (ヒストグラムごと)。数でない・非有限・負・未知の相名は使わず、使える
+    値の和が 0 以下なら文書をそのまま返す (fail-open)。
+
+    分率がちょうど 0 の相は scale 0 から始まる (GSAS も HAP Scale に 0 を書く)。前フレームで
+    消えた相を消えたまま始めるのは種の意味どおりで、床を設けると「種を渡したのに別の値で
+    始まる」になる。
+    """
+    names = {phase.phase_name for phase in doc.phases}
+    usable: dict[str, float] = {}
+    for name, value in fractions.items():
+        if name not in names:
+            continue
+        try:
+            val = float(value)
+        except (TypeError, ValueError):
+            continue  # JSON 往復の null・文字列 — 種にできない値として扱う
+        if math.isfinite(val) and val >= 0.0:
+            usable[name] = val
+    total = sum(usable.values())
+    if total <= 0.0:
+        return doc
+    histograms = []
+    for hist in doc.histograms:
+        terms = dict(hist.phase_terms)
+        starts = {
+            name: (terms.get(name) or PhaseHistogramTerms()).scale or Param(DEFAULT_SCALE)
+            for name in usable
+        }
+        budget = sum(start.value for start in starts.values())
+        for name, start in starts.items():
+            terms[name] = (terms.get(name) or PhaseHistogramTerms()).with_updates(
+                scale=replace(start, value=budget * usable[name] / total)
+            )
+        histograms.append(hist.with_updates(phase_terms=terms))
+    return doc.with_updates(histograms=tuple(histograms))
+
+
+def _live_phase_fractions(doc: TopasDocument) -> "dict[str, float] | None":
+    """相名→相分率 (先頭ヒストグラムの ``scale`` を和 = 1 に正規化)。取れなければ None。
+
+    値は**直前に受理した段の精密化値** (`TopasDocument.carried_values`)、無ければ出発値。
+    GSAS の `_phase_fraction_map` (live な HAP Scale) に当たる。単相は 1.0。
+    """
+    if not doc.phases or not doc.histograms:
+        return None
+    if len(doc.phases) == 1:
+        return {doc.phases[0].phase_name: 1.0}
+    first = doc.histograms[0]
+    raw: dict[str, float] = {}
+    for phase in doc.phases:
+        start = (first.phase_terms.get(phase.phase_name) or PhaseHistogramTerms()).scale or (
+            Param(DEFAULT_SCALE)
+        )
+        key = start.name or scale_param_name(phase.phase_name, 0)
+        value = float(doc.carried_values.get(key, start.value))
+        raw[phase.phase_name] = value if math.isfinite(value) and value > 0.0 else 0.0
+    total = sum(raw.values())
+    if total <= 0.0:
+        return None
+    return {name: value / total for name, value in raw.items()}
+
+
+def _auto_frozen_cells(
+    doc: TopasDocument, stage: RefinementStage, threshold: "float | None"
+) -> "tuple[str, ...]":
+    """この段で分率が閾値未満のため格子を解放しない相 (``auto_freeze_minor_cells``, Issue #80)。
+
+    格子を解放する段でだけ判定する。規則は GSAS と共有 (`stagepolicy.should_refine_cell`)。
+    手動凍結 (``refine_cell=False``) は自動凍結として数えない (GSAS `_apply_stage` の
+    ``auto_frozen`` と同じ)。分率が取れなければ凍結しない (fail open)。
+    """
+    if threshold is None or stage.flags.get("cell") in (None, False):
+        return ()
+    fractions = _live_phase_fractions(doc) or {}
+    return tuple(
+        phase.phase_name
+        for phase in doc.phases
+        if phase.refine_cell
+        and not should_refine_cell(True, fractions.get(phase.phase_name), threshold)
+    )
+
+
 def _cell_strain_from_records(
     records: TopasRecords,
 ) -> "tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]":
@@ -665,12 +878,11 @@ def refined_cells_from_records(
         for axis, param in phase.cell.items():
             if axis in values:
                 continue
-            if param.is_reference and param.expression:
-                # ``Get(a)`` → 独立変数 a の精密化後値を使う。
-                match = re.fullmatch(r"Get\((\w+)\)", param.expression.strip())
-                if match and match.group(1) in values:
-                    values[axis] = values[match.group(1)]
-                    continue
+            # ``Get(a)`` → 独立変数 a の精密化後値を使う。
+            source = _reference_source(param)
+            if source is not None and source in values:
+                values[axis] = values[source]
+                continue
             values[axis] = param.value
         resolved[name] = tuple(  # type: ignore[assignment]
             values.get(axis, _DEFAULT_ANGLES.get(axis, 0.0)) for axis in _CELL_ORDER
@@ -831,8 +1043,8 @@ def _cell_esd_map(
             if record is not None:
                 per_axis[axis] = record[1]
             elif param.is_reference and param.expression:
-                match = re.fullmatch(r"Get\((\w+)\)", param.expression.strip())
-                source = cells.get(f"{name}/{match.group(1)}") if match else None
+                lead = _reference_source(param)
+                source = cells.get(f"{name}/{lead}") if lead else None
                 per_axis[axis] = source[1] if source else None
         if per_axis:
             out[name] = tuple(per_axis.get(a) for a in _CELL_ORDER)

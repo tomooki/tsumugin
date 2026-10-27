@@ -89,7 +89,13 @@ from .constraint_groups import (
     unknown_labels,
 )
 from ..errors import InvalidPhaseSpecError
-from .stagepolicy import StageMetrics, decide_stage, revert_reason
+from .stagepolicy import (
+    StageMetrics,
+    check_freeze_threshold,
+    decide_stage,
+    revert_reason,
+    should_refine_cell,
+)
 from .validity import (
     check_initial_uiso,
     check_profile_physicality,
@@ -977,30 +983,11 @@ def _seed_instrument_profile(g2hist, profile) -> None:
 def _should_refine_cell(info: dict, fraction: float | None, threshold: float | None) -> bool:
     """相のセル (格子) 解放可否を判定する (Issue #47 手動凍結 + Issue #80 自動閾値凍結)。
 
-    ⚠ **`fraction`/`threshold` の basis は `phase_fractions` (= HAP Scale の Σ=1 正規化値) であり、
-    `phase_weight_fractions` (wt%) ではない** (`_phase_fraction_map` 由来)。**答えは basis で割れる**:
-    実測 K₂Mn[Fe(CN)₆] (cubic 1103.4 / tetra 517.8 amu) の `Scale {cubic .75, tetra .25}` は
-    `wt% {cubic .865, tetra .135}` であり、`threshold=0.2` は **Scale では tetra を解放し wt% では
-    凍結する**。出版値は wt% なので、閾値を wt% の直感で決めると静かに外れる (③ 側の警告は
-    `skills/insitu`・`skills/operando-diagnose`・`AGENT_PLAYBOOK` の「分率の閾値は Scale 基準」節)。
-
-    判定優先順位 (手動 > 自動 > 既定解放):
-
-    1. 明示 ``PhaseSpec.refine_cell=False`` (手動, Issue #47) は常に優先し凍結する。
-       自動閾値の有無や分率に関わらず解放しない (**手動が自動に勝つ**)。
-    2. 自動閾値 (``threshold``) が ``None`` → 従来動作 (非回帰): 分率を見ず解放する。
-    3. 分率が不明 (``fraction=None``, 例: 相分率抽出に失敗/精密化前で未取得) →
-       **fail open** (凍結しない)。少数相と誤認して全相を凍結する事故を避ける。
-    4. 分率が ``threshold`` 未満 → 自動凍結 (計量が近い相同士の相関による発散を防ぐ, Issue #80)。
-    5. それ以外 (分率が閾値以上, 単相の分率 1.0 を含む) → 解放。
+    規則の正本は `stagepolicy.should_refine_cell` (TOPAS 経路と共有)。basis は Scale 正規化の
+    相分率で wt% ではない (``_phase_fraction_map`` 由来; ③ 側の警告は `skills/insitu`・
+    `skills/operando-diagnose`・`AGENT_PLAYBOOK` の「分率の閾値は Scale 基準」節)。
     """
-    if not info.get("refine_cell", True):
-        return False
-    if threshold is None:
-        return True
-    if fraction is None:
-        return True
-    return fraction >= threshold
+    return should_refine_cell(bool(info.get("refine_cell", True)), fraction, threshold)
 
 
 def _apply_stage(
@@ -1064,6 +1051,11 @@ def _apply_stage(
             try:
                 fraction_map = _phase_fraction_map(phases, hists)
             except Exception:  # noqa: BLE001 — 分率抽出不能は fail open (凍結しない)
+                fraction_map = None
+            # 【全相の Scale が 0 以下 = 分率不明】: `_phase_fraction_map` はこのとき全相 0.0 を
+            #   返すので、そのまま比べると**全相の格子を凍結**する。分率が決まっていないのだから
+            #   fail open (TOPAS `_live_phase_fractions` と同じ入力を共有規則へ渡す, #249)。
+            if fraction_map and len(fraction_map) > 1 and not any(fraction_map.values()):
                 fraction_map = None
         # 【相を絞る (fit-then-judge P1-1B)】: ``cell_phases`` があれば名前の合う相だけ。手動/自動の
         #   凍結には勝たない (`_should_refine_cell` の判定はそのまま通す)。
@@ -2724,6 +2716,8 @@ def run_auto_rietveld(
         異なる 2 原子に満たない組を名指すとき (`model.check_phase_spec_labels`)。GSAS が相を読んで
         ラベルが分かった直後、**精密化の前に**送出する (② は error dict へ縮退する)
     """
+    # 真偽値の閾値は 1.0 と比べられ多相の全相を凍結する — GSAS を叩く前に止める。
+    check_freeze_threshold(auto_freeze_minor_cells)
     # FR-318: 占有率シーダーの範囲検証は GSAS import 前に行う (物理的に不可能な要求は即時失敗)。
     if initial_occupancies:
         for _ph_name, _vals in initial_occupancies.items():

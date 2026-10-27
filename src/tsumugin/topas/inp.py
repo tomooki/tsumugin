@@ -39,11 +39,25 @@ __all__ = [
     "TopasHistogram",
     "TopasPhase",
     "TopasSite",
+    "DEFAULT_SCALE",
     "render_param",
+    "scale_param_name",
 ]
 
 _INDENT_HIST = "   "
 _INDENT_PHASE = "      "
+
+#: 相の ``scale`` の出発値 (`PhaseHistogramTerms.scale` が未設定のとき)。
+DEFAULT_SCALE = 1e-4
+
+
+def scale_param_name(phase_name: str, index: int) -> str:
+    """相 ``phase_name`` × ヒストグラム ``index`` の ``scale`` のパラメータ名。
+
+    持ち越し値 (`TopasDocument.carried_values`) はこの名前で引く。描画側と読む側で名前の
+    組み立てを別々に持つと、ずれたときに値が黙って出発値へ戻る (#218 と同型)。
+    """
+    return f"{_slug(phase_name)}_scale_h{index}"
 
 
 def _fmt(value: float) -> str:
@@ -887,8 +901,8 @@ class TopasDocument:
             lines.extend(
                 f"{_INDENT_PHASE}{part}" for part in terms.peak_type.splitlines() if part
             )
-        scale = terms.scale or Param(1e-4)
-        scale_name = f"{_slug(name)}_scale_h{index}"
+        scale = terms.scale or Param(DEFAULT_SCALE)
+        scale_name = scale_param_name(name, index)
         if self.results_path and not scale.name:
             # 【名前を付ける】: 無名の `@` は `Out()` から指せない。名前を付けずに Out だけ
             #   書くと TOPAS が ``Uninitialized_Variable`` で異常終了する (実測)。
