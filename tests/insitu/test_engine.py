@@ -1563,3 +1563,43 @@ def test_gsas_frames_report_the_gsas_engine():
     result = run_sequential_rietveld(_frames(1), [alpha], runner=runner)
     assert result.frames[0].backend == "gsasii"
     assert result.frames[0].project_path == ""
+
+
+# --- #249 受け入れ条件 3: 系列で固定する量 (TOPAS 専用) --------------------------------------------
+
+
+def test_make_runner_topas_puts_series_fixed_values_into_every_frame(monkeypatch):
+    """背景ピーク・固定ゼロ点は全フレームの `HistogramSpec` に同じ値で入る (系列で共通の量)。"""
+    from tsumugin.autorietveld.model import BackgroundPeak, Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    captured = _capture_topas(monkeypatch)
+    peak = BackgroundPeak(position=25.5, fwhm=0.08, area=120.0)
+    runner = make_runner(
+        backend="topas", instrument_path="sr.instprm", radiation=Radiation.XRAY_SYNCHROTRON,
+        geometry=Geometry.DEBYE_SCHERRER, background_peaks=[peak], fixed_zero_deg=-0.0126,
+    )
+    phase = PhaseSpec(structure_path="dummy.cif", phase_name="alpha")
+    for name in ("f1.xye", "f2.xye"):
+        runner(FrameSpec(data_path=name, data_format="XYE", axis_value=1.0), [phase], None)
+        hist = captured["histograms"][0]
+        assert hist.data_path == name
+        assert hist.background_peaks == (peak,)
+        assert hist.fixed_zero_deg == pytest.approx(-0.0126)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"background_peaks": "peak"},
+    {"fixed_zero_deg": 0.0},
+], ids=lambda k: next(iter(k)))
+def test_make_runner_gsas_refuses_series_fixed_values_at_construction(kwargs):
+    """GSAS は未実装 — フレームごとに止まらせず、runner を作る時点で止める (``0.0`` も指定)。"""
+    from tsumugin.autorietveld.model import BackgroundPeak, Geometry, Radiation
+    from tsumugin.errors import UnsupportedHistogramSpecError
+    from tsumugin.insitu.engine import make_runner
+
+    if kwargs.get("background_peaks") == "peak":
+        kwargs = {"background_peaks": [BackgroundPeak(position=25.0, fwhm=0.1, area=1.0)]}
+    with pytest.raises(UnsupportedHistogramSpecError, match=next(iter(kwargs))):
+        make_runner(instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+                    geometry=Geometry.BRAGG_BRENTANO, **kwargs)

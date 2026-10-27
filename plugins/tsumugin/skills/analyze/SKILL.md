@@ -180,6 +180,23 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   結果は U,V,W が解放されていた・2 番目のバンクを頼んだ結果は先頭のバンクを解いていたので、
   **回し直す**。同じ意味で効くのは `two_theta_limits` / `excluded_regions` / `weight` /
   `temperature` / `data_format` と装置ファイル。
+- **固定値として与える量 (TOPAS 専用, #249)** — operando 系列で「セル・装置に由来する量は系列で共通、
+  試料の量だけフレームごとに動かす」ための入力。**GSAS 経路は精密化の前に拒否する**
+  (`UnsupportedHistogramSpecError` / `InvalidPhaseSpecError` — GSAS で要るなら除外窓・段の解放で代える)。
+  - `histograms[]` の `background_peaks`: `[{"position": °2θ, "fwhm": °2θ, "area": 積分強度,
+    "lorentzian_fraction": 0-1}]` — 窓材など**位置・幅・強度がフレームに依らない**ピーク。観測パターンの
+    空間に足す固定の擬 Voigt で、**精密化変数を増やさない** (LP 因子・スケール・Kα2 を受けない —
+    二重線に見えるなら 2 本で与える)。除外窓と違いその 2θ を捨てずに済む。CW のみ
+  - `histograms[]` の `fixed_zero_deg`: ゼロ点 [°2θ] をこの値で固定 (`displacement` 段も解放しない)。CW のみ
+  - `phases[]` の `fixed_preferred_orientation`: 選択配向の球面調和係数を固定 (`preferred_orientation` 段も
+    その相は解放しない)。`{"order": 4, "coefficients": {"y20": …, …}}` を**手で組まない** —
+    下の結果の `preferred_orientation` をそのまま渡す (項の組は空間群で決まる)
+  - `phases[]` の `fixed_crystallite_size_nm`: 結晶子サイズ [nm] を固定。`size_strain` 段はその相の
+    **microstrain だけ**を解放する (size と microstrain が縮退する系の切り分け)。CW のみ
+  - 値の取り方: 代表フレームを `auto_rietveld(backend="topas")` で `displacement` /
+    `preferred_orientation` / `size_strain` の段込みで回し、結果の **`hist_profile[i].Zero`**・
+    **`preferred_orientation[相]["h<i>"]`**・**`crystallite_size_nm[相]["h<i>"]`** を読む
+    (TOPAS 経路だけが埋める。GSAS の size は `hap_size` [µm] で単位が違う)。系列への渡し方は `insitu` skill
 - 段階フラグは**全て翻訳できる**が、条件が合わない指定は**明示的に失敗して revert される**
   (黙って無視されない)。段の `note` に `UnsupportedStageFlagError` が出る。
   - `hydrostatic_strain` は **joint (複数ヒストグラム) 専用**。単一ヒストグラムでは格子

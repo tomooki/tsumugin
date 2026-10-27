@@ -2596,6 +2596,45 @@ def _save_gpx_artifact(
     return plan.path
 
 
+def check_gsas_supported(histograms: Sequence[HistogramSpec], phases: Sequence[PhaseSpec]) -> None:
+    """GSAS 経路が実装していない指定 (系列で固定する量, #249 受け入れ条件 3) を**GSAS を叩く前に**拒否する。
+
+    背景ピーク・固定ゼロ点・固定の選択配向・固定の結晶子サイズは TOPAS 経路だけが実装している。
+    黙って捨てると、固定したつもりの量が段で動く・背景ピークが無いまま完走する、が Rwp にも
+    note にも現れない。該当を 1 度に全部名指す。
+
+    :raises UnsupportedHistogramSpecError: ヒストグラムの指定 (背景ピーク・固定ゼロ点)
+    :raises InvalidPhaseSpecError: 相の指定 (固定の選択配向・固定の結晶子サイズ)
+    """
+    from ..errors import InvalidPhaseSpecError, UnsupportedHistogramSpecError
+
+    hint = "backend='topas' で回すか、指定を外してください"
+    used = [
+        f"ヒストグラム {i}: {name}"
+        for i, hist in enumerate(histograms)
+        for name, given in (("background_peaks", bool(hist.background_peaks)),
+                            ("fixed_zero_deg", hist.fixed_zero_deg is not None))
+        if given
+    ]
+    if used:
+        raise UnsupportedHistogramSpecError(
+            "GSAS-II 経路は系列で固定する量を実装していません (TOPAS 経路だけ) — "
+            + " / ".join(used) + f"。{hint}"
+        )
+    used = [
+        f"相 {phase.phase_name!r}: {name}"
+        for phase in phases
+        for name, value in (("fixed_preferred_orientation", phase.fixed_preferred_orientation),
+                            ("fixed_crystallite_size_nm", phase.fixed_crystallite_size_nm))
+        if value is not None
+    ]
+    if used:
+        raise InvalidPhaseSpecError(
+            "GSAS-II 経路は系列で固定する量を実装していません (TOPAS 経路だけ) — "
+            + " / ".join(used) + f"。{hint}"
+        )
+
+
 @with_blas_threads
 def run_auto_rietveld(
     histograms: Sequence[HistogramSpec],
@@ -2718,6 +2757,7 @@ def run_auto_rietveld(
     """
     # 真偽値の閾値は 1.0 と比べられ多相の全相を凍結する — GSAS を叩く前に止める。
     check_freeze_threshold(auto_freeze_minor_cells)
+    check_gsas_supported(histograms, phases)
     # FR-318: 占有率シーダーの範囲検証は GSAS import 前に行う (物理的に不可能な要求は即時失敗)。
     if initial_occupancies:
         for _ph_name, _vals in initial_occupancies.items():

@@ -56,6 +56,7 @@ __all__ = [
     "apply_stage",
     "check_stage_flags",
     "po_line_key",
+    "seed_fixed_values",
 ]
 
 
@@ -782,6 +783,9 @@ def apply_stage(
             for phase in phases:
                 terms = _terms_for(hist, phase.phase_name)
                 stem = _slug(phase.phase_name)
+                # 【固定したサイズは解放しない】 (#249): size と microstrain が縮退する系で size を
+                #   固定し、microstrain だけを解放する (`seed_fixed_values` が固定値で張った CS_L)。
+                fixed_size = phase.fixed_crystallite_size_nm is not None
                 # 【名前を付ける】: 無名の ``@`` は次段へ値を持ち越せない (#218)。名前は
                 #   相 × ヒストグラムで一意に (TOPAS のパラメータ名は大域)。
                 hist = _with_terms(
@@ -789,7 +793,7 @@ def apply_stage(
                     terms.with_updates(
                         size_lorentzian=Param(
                             (terms.size_lorentzian or Param(200.0)).value,
-                            refine=True,
+                            refine=not fixed_size,
                             name=f"csl_{stem}_h{i}",
                         ),
                         strain_lorentzian=Param(
@@ -966,6 +970,9 @@ def _apply_preferred_orientation(
     order = _PO_DEFAULT_ORDER if value is True else int(value)  # type: ignore[arg-type]
     for index, hist in enumerate(histograms):
         for phase in phases:
+            if phase.fixed_preferred_orientation is not None:
+                # 【固定した相は解放しない】 (#249): 係数は `seed_fixed_values` が ! 付きで張った値のまま。
+                continue
             # 【名前は相 × ヒストグラムで一意に】: TOPAS のパラメータ名は大域なので、
             #   同名だと全相が 1 つの配向分布を強制的に共有する。
             name = f"po_{_slug(phase.phase_name)}_h{index}"
@@ -985,6 +992,47 @@ def _apply_preferred_orientation(
             )
         histograms[index] = hist
     return histograms
+
+
+def seed_fixed_values(
+    histograms: "Sequence[TopasHistogram]", phases: "Sequence[TopasPhase]",
+) -> "list[TopasHistogram]":
+    """系列で固定する相の量 (#249 受け入れ条件 3) を**精密化の前に**固定値で張る。
+
+    - 固定の選択配向: 係数展開形の ``PO_Spherical_Harmonics`` を全係数 ``!`` 付きで書く
+      (``y00`` は常に 1)。名前は ``preferred_orientation`` 段と同じ ``po_<相>_h<索引>`` —
+      持ち越し (`topas.carry`) と凍結/解放 (:func:`_toggle_preferred_orientation`) が同じ読み方をする
+    - 固定の結晶子サイズ: ``CS_L(!csl_<相>_h<索引>, 値)`` を CW のヒストグラムにだけ張る
+      (TOF には対応物が無い — ``size_strain`` 段と同じ理由)
+
+    どの段もこれらを解放しない (`_apply_preferred_orientation` / ``size_strain`` 段が固定した相を飛ばす)。
+    """
+    out = list(histograms)
+    for index, hist in enumerate(out):
+        for phase in phases:
+            name = f"po_{_slug(phase.phase_name)}_h{index}"
+            if phase.fixed_preferred_orientation is not None:
+                order, coefficients = phase.fixed_preferred_orientation
+                terms = " ".join(
+                    f"{harmonic} !{name}_c{harmonic[1:]} {value!r}" for harmonic, value in coefficients
+                )
+                hist = _phase_extras(
+                    hist, phase.phase_name,
+                    f"PO_Spherical_Harmonics({name}, {order} load sh_Cij_prm "
+                    f"{{ {_PO_ORIGIN_HARMONIC} !{name}_c00 1 {terms} }} )",
+                    "PO_Spherical_Harmonics",
+                )
+            if phase.fixed_crystallite_size_nm is not None and not hist.is_tof:
+                terms_now = _terms_for(hist, phase.phase_name)
+                hist = _with_terms(
+                    hist, phase.phase_name,
+                    terms_now.with_updates(size_lorentzian=Param(
+                        float(phase.fixed_crystallite_size_nm), refine=False,
+                        name=f"csl_{_slug(phase.phase_name)}_h{index}",
+                    )),
+                )
+        out[index] = hist
+    return out
 
 
 def _apply_absorption(

@@ -28,6 +28,16 @@ class InvalidPhaseSpecError(TsumuginError, ValueError):
     """
 
 
+class UnsupportedHistogramSpecError(TsumuginError, ValueError):
+    """ヒストグラム仕様 (`HistogramSpec`) の指定をそのエンジンが実装していないとき (精密化の前に送出)。
+
+    例 (GSAS 経路, #249 受け入れ条件 3): 系列で固定する背景ピーク (`background_peaks`)・
+    固定ゼロ点 (`fixed_zero_deg`) は TOPAS 経路だけが実装している。黙って捨てると、固定した
+    つもりの量が段で動く・背景ピークが無いまま完走する、が Rwp にも note にも現れない。
+    ② は ``{"error","error_type"}`` へ縮退させる。TOPAS 経路の同種の拒否は `TopasInputError`。
+    """
+
+
 class GSASUnavailableError(TsumuginError):
     """GSAS-II (GSASIIscriptable) が未導入の環境で GSASIIBackend を要求したとき。"""
 
