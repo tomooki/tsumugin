@@ -1766,3 +1766,256 @@ def test_the_profile_is_seeded_from_the_instrument_file_by_default(monkeypatch, 
     unseeded = _first_inp(monkeypatch, tmp_path, seed_profile=False)
     assert default == seeded
     assert default != unseeded, "種付けしても INP が変わらない — 材料のある装置ファイルではない"
+
+
+# ---------------- 逐次経路の初期値 (#249 第 1 段) ----------------
+#
+# 逐次 (M9)・アンカー (M10) の runner は、直前フレームの格子と相分率を次フレームの出発値に
+# 渡し、少数相の格子を分率で凍結する。GSAS 経路 (`run_auto_rietveld`) と同じ意味で効くことを
+# **INP に書かれた値**で確かめる (受け取って捨てる実装はここで落ちる)。
+
+_SCALE_DECL = re.compile(r"(?m)^\s*scale !?(\w+_scale_h\d+) (\S+)$")
+
+
+def _scales(inp_text: str) -> "dict[str, float]":
+    """INP の ``scale`` 宣言 → 値。"""
+    return {name: float(value) for name, value in _SCALE_DECL.findall(inp_text)}
+
+
+def _two_phases() -> "list[PhaseSpec]":
+    return [_phase(), replace(_phase(), phase_name="Minor")]
+
+
+def test_initial_cells_seed_the_first_stage(topas_like_driver):
+    """直前フレームの格子 (``initial_cells``) から始まる。種の無い相は CIF の格子のまま。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        initial_cells={"PbSO4": (8.5, 5.41, 6.97, 90.0, 90.0, 90.0)},
+    )
+    first = seen[0]
+    assert "a PbSO4_a 8.5\n" in first
+    assert "b PbSO4_b 5.41\n" in first
+    assert "c PbSO4_c 6.97\n" in first
+    assert "a Minor_a 8.48\n" in first, "種を渡していない相の格子が変わった"
+
+
+def test_initial_cells_leave_symmetry_tied_axes_as_references():
+    """対称で従属する軸 (``b =Get(a);``) は参照式のまま — 値を書くと結束が切れる。"""
+    from tsumugin.topas.inp import Param, TopasPhase
+
+    phase = TopasPhase(
+        phase_name="C", space_group="Fm-3m",
+        cell={"a": Param(5.0), "b": Param.reference("Get(a)"),
+              "c": Param.reference("Get(a)")},
+    )
+    seeded = eng._seed_cell(phase, (5.1, 5.2, 5.3))
+    assert seeded.cell["a"].value == 5.1
+    assert seeded.cell["b"].expression == "Get(a)"
+    assert seeded.cell["c"].expression == "Get(a)"
+
+
+def test_initial_cells_leave_angles_fixed_at_special_values():
+    """特殊値に固定した角 (単斜の α/γ = 90°) には種を書かない — 種の丸めで 90° から外れる。"""
+    from tsumugin.topas.inp import Param, TopasPhase
+
+    phase = TopasPhase(
+        phase_name="M", space_group="P21/c",
+        cell={"a": Param(5.0), "b": Param(6.0), "c": Param(7.0),
+              "al": Param(90.0), "be": Param(100.0), "ga": Param(90.0)},
+        free_cell_keys=("a", "b", "c", "be"),
+    )
+    seeded = eng._seed_cell(phase, (5.1, 6.1, 7.1, 89.9997, 100.2, 90.0003))
+    assert [seeded.cell[k].value for k in ("a", "b", "c", "be")] == [5.1, 6.1, 7.1, 100.2]
+    assert seeded.cell["al"].value == 90.0
+    assert seeded.cell["ga"].value == 90.0
+
+
+def test_seeded_cell_is_the_validity_reference(topas_like_driver):
+    """種を渡した相の格子妥当性は**種**と比べる (GSAS と同じ: フレーム間ドリフトを見る)。
+
+    a=8.53 は CIF (8.48) から 0.59% (許容 0.5% 超) だが、種 8.53 からは 0%。熱膨張する系列で
+    CIF と比べると後半フレームが必ず不合格になる (`run_auto_rietveld` の reference_cells 規則)。
+    """
+    topas_like_driver([(30.0, {"PbSO4_a": 8.53}, ())])
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        initial_cells={"PbSO4": (8.53, 5.4, 6.96)},
+    )
+    checks = {name: ok for name, ok, _ in result.validity.checks}
+    assert checks["lattice_PbSO4_a"] is True
+    assert checks["lattice_PbSO4_b"] is True
+
+
+def test_explicit_reference_cells_win_over_the_seed(topas_like_driver):
+    topas_like_driver([(30.0, {"PbSO4_a": 8.53}, ())])
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        initial_cells={"PbSO4": (8.53, 5.4, 6.96)},
+        reference_cells={"PbSO4": (8.48, 5.4, 6.96, 90.0, 90.0, 90.0)},
+    )
+    checks = {name: ok for name, ok, _ in result.validity.checks}
+    assert checks["lattice_PbSO4_a"] is False
+
+
+def test_initial_fractions_split_the_starting_scales(topas_like_driver):
+    """相分率の種は**比**として効く: 種を渡した相の出発 scale の合計を比で配り直す。
+
+    TOPAS の相分率は相ごとの ``scale`` そのもので、和の拘束が無い。GSAS の HAP Scale の
+    ように相対値をそのまま書くと、出発 scale の桁 (既定 1e-4) が崩れる。
+    """
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"scale": True}),),
+        initial_fractions={"PbSO4": 0.75, "Minor": 0.25},
+    )
+    scales = _scales(seen[0])
+    assert scales["PbSO4_scale_h0"] == pytest.approx(1.5e-4)
+    assert scales["Minor_scale_h0"] == pytest.approx(0.5e-4)
+
+
+@pytest.mark.parametrize(
+    "fractions",
+    [
+        {"PbSO4": 0.0, "Minor": 0.0},
+        {"PbSO4": float("nan"), "Minor": float("inf")},
+        {"Ghost": 1.0},
+        {},
+    ],
+    ids=["all-zero", "non-finite", "unknown-phase", "empty"],
+)
+def test_initial_fractions_that_cannot_seed_leave_the_default_start(topas_like_driver, fractions):
+    """種にできない分率は**何もしない** (全相 0 で始めると精密化が動けない; GSAS と同じ fail-open)。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"scale": True}),),
+        initial_fractions=fractions,
+    )
+    assert _scales(seen[0]) == {"PbSO4_scale_h0": 1e-4, "Minor_scale_h0": 1e-4}
+
+
+def test_minor_phase_cell_is_frozen_by_the_live_fraction(topas_like_driver):
+    """格子段の時点の**精密化済み** scale で分率を測り、閾値未満の相の格子を解放しない (#80)。"""
+    seen = topas_like_driver([
+        (30.0, {"PbSO4_scale_h0": 1.9e-4, "Minor_scale_h0": 0.1e-4}, ()),
+        (20.0, {}, ()),
+    ])
+    ledger = Ledger()
+    result = eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(
+            RefinementStage(label="S0", flags={"scale": True}),
+            RefinementStage(label="S1", flags={"cell": True}),
+        ),
+        auto_freeze_minor_cells=0.2,
+        ledger=ledger,
+    )
+    cell_stage = seen[1]
+    assert "a PbSO4_a 8.48\n" in cell_stage
+    assert "a !Minor_a 8.48\n" in cell_stage, "分率 5% の相の格子を解放した"
+    assert "auto_frozen_cells=Minor" in result.stage_results[1].note
+    entries = [e.payload for e in ledger.entries if e.kind == "m12_topas_stage"]
+    assert entries[1]["auto_frozen_cells"] == ["Minor"]
+    assert entries[0]["auto_frozen_cells"] == []
+
+
+def test_seeded_fractions_drive_the_freeze_before_any_scale_stage(topas_like_driver):
+    """scale 段より前の格子段は**種の分率**で判定する (GSAS は HAP Scale の種で判定する)。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        initial_fractions={"PbSO4": 0.9, "Minor": 0.1},
+        auto_freeze_minor_cells=0.2,
+    )
+    assert "a PbSO4_a 8.48\n" in seen[0]
+    assert "a !Minor_a 8.48\n" in seen[0]
+
+
+def test_no_threshold_releases_every_cell(topas_like_driver):
+    """閾値 None (既定) は従来動作: 分率を見ずに全相の格子を解放する (非回帰)。"""
+    seen = topas_like_driver([
+        (30.0, {"PbSO4_scale_h0": 1.9e-4, "Minor_scale_h0": 0.1e-4}, ()),
+        (20.0, {}, ()),
+    ])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(
+            RefinementStage(label="S0", flags={"scale": True}),
+            RefinementStage(label="S1", flags={"cell": True}),
+        ),
+    )
+    assert "a Minor_a 8.48\n" in seen[1]
+
+
+def test_manual_freeze_is_not_reported_as_automatic(topas_like_driver):
+    """``refine_cell=False`` の相は手動凍結 — 自動凍結として記録しない (GSAS と同じ)。"""
+    seen = topas_like_driver([
+        (30.0, {"PbSO4_scale_h0": 1.9e-4, "Minor_scale_h0": 0.1e-4}, ()),
+        (20.0, {}, ()),
+    ])
+    phases = [_phase(), replace(_phase(), phase_name="Minor", refine_cell=False)]
+    result = eng.run_topas_rietveld(
+        [_histogram()], phases,
+        recipe=(
+            RefinementStage(label="S0", flags={"scale": True}),
+            RefinementStage(label="S1", flags={"cell": True}),
+        ),
+        auto_freeze_minor_cells=0.2,
+    )
+    assert "a !Minor_a 8.48\n" in seen[1]
+    assert "auto_frozen_cells" not in result.stage_results[1].note
+
+
+def test_single_phase_is_never_frozen(topas_like_driver):
+    """単相の分率は 1.0 — どんな閾値でも凍結しない。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        auto_freeze_minor_cells=0.99,
+    )
+    assert "a PbSO4_a 8.48\n" in seen[0]
+
+
+def test_freeze_skips_the_release_but_keeps_an_earlier_one(topas_like_driver):
+    """自動凍結は**その段で解放しない**だけ — 前の段で解放済みの格子は落とさない。
+
+    GSAS の格子段は解放を足すだけで、閾値未満の相は ``Cell: True`` を立てないだけである。
+    """
+    seen = topas_like_driver([
+        (30.0, {}, ()),
+        (25.0, {"PbSO4_scale_h0": 1.9e-4, "Minor_scale_h0": 0.1e-4}, ()),
+        (20.0, {}, ()),
+    ])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(
+            RefinementStage(label="S0", flags={"cell": True}),
+            RefinementStage(label="S1", flags={"scale": True}),
+            RefinementStage(label="S2", flags={"cell": True}),
+        ),
+        auto_freeze_minor_cells=0.2,
+    )
+    assert "a Minor_a 8.48\n" in seen[0], "等分 (0.5) の段で凍結した"
+    assert "a Minor_a 8.48\n" in seen[2], "前の段で解放した格子を落とした"
+
+
+def test_absorber_layers_are_refused_before_any_refinement(stub_driver):
+    """吸収層 (電解液・窓材) は TOPAS 未実装 — 黙って捨てずに精密化の前に止める。
+
+    捨てると高角の強度が補正されないまま完走し、Rwp にも note にも現れない。
+    """
+    from tsumugin.autorietveld.absorption import AbsorberLayer
+    from tsumugin.errors import TopasInputError
+
+    calls = stub_driver([30.0])
+    hist = replace(_histogram(), absorber_layers=(AbsorberLayer(thickness_cm=0.2, mu_cm=0.4),))
+    with pytest.raises(TopasInputError, match="absorber_layers"):
+        eng.run_topas_rietveld([hist], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert calls == []
