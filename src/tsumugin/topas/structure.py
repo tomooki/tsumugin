@@ -304,6 +304,12 @@ PHASE_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
     "fix_polar_origin": (
         "refused", "極性方向の原点固定は GSAS 経路だけが張る (fit-then-judge P1a)",
     ),
+    "fixed_preferred_orientation": (
+        "honored", "球面調和の係数を ! で固定して全段に張る。preferred_orientation 段も解放しない (#249)",
+    ),
+    "fixed_crystallite_size_nm": (
+        "honored", "CS_L を固定値で張る。size_strain 段は Strain_L だけを解放する (CW のみ, #249)",
+    ),
 }
 
 
@@ -494,6 +500,14 @@ def _resolve_phase_spec(spec: "PhaseSpec", sites: "tuple[TopasSite, ...]") -> di
         "refine_cell": bool(spec.refine_cell),
         "frozen_coord_labels": tuple(spec.frozen_coord_labels),
         "beq_release_labels": beq_release,
+        "fixed_preferred_orientation": (
+            None if spec.fixed_preferred_orientation is None
+            else (
+                spec.fixed_preferred_orientation.order,
+                tuple(sorted(spec.fixed_preferred_orientation.coefficients.items())),
+            )
+        ),
+        "fixed_crystallite_size_nm": spec.fixed_crystallite_size_nm,
     }
 
 

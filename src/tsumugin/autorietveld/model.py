@@ -9,7 +9,9 @@ GSAS-II 非依存の純データ層。実 CIF/相ファイル + 実データ + �
 
 from __future__ import annotations
 
+import math
 import os
+import re
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Callable, Iterable, Mapping, NoReturn, Sequence, TypeVar
@@ -186,6 +188,127 @@ class InstrumentProfile:
         )
 
 
+def _finite(subject: str, value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError(f"{subject} は有限の数である必要があります: {value!r}")
+    return value
+
+
+@dataclass(frozen=True)
+class BackgroundPeak:
+    """フレームに依らない**固定の**背景ピーク 1 本 (#249 受け入れ条件 3 / #194)。
+
+    operando セルの窓材・集電体など、試料でなく装置側に由来して位置・幅・強度が系列を通じて変わらない
+    ピーク。**精密化変数を 1 つも増やさない** — 値は系列のフレーム不変プロファイル (全フレームの下位
+    パーセンタイル等) から測って与え、どの段でも動かさない。除外窓 (``excluded_regions``) と違い
+    その 2θ のデータを捨てずに済む。
+
+    観測パターンの空間にそのまま足す擬 Voigt で、Lorentz-偏光因子・相のスケール・放射の二重線の
+    畳み込みを**受けない** (``area`` は観測強度の積分値そのもの)。Kα1/Kα2 の二重線として見えるピークは
+    2 本の BackgroundPeak として与える。
+
+    :param position: ピーク位置 [°2θ] (CW のみ。TOF には未対応)
+    :param fwhm: 半値全幅 [°2θ] (> 0)
+    :param area: 積分強度 [観測強度 × °2θ] (≥ 0)
+    :param lorentzian_fraction: 擬 Voigt のローレンツ成分の割合 (0 = ガウス, 1 = ローレンツ)
+    """
+
+    position: float
+    fwhm: float
+    area: float
+    lorentzian_fraction: float = 0.5
+
+    def __post_init__(self) -> None:
+        s = "BackgroundPeak"
+        for name in ("position", "fwhm", "area", "lorentzian_fraction"):
+            _finite(f"{s}.{name}", getattr(self, name))
+        if self.fwhm <= 0:
+            raise ValueError(f"{s}.fwhm は正である必要があります: {self.fwhm!r}")
+        if self.area < 0:
+            raise ValueError(f"{s}.area は 0 以上である必要があります: {self.area!r}")
+        if not 0.0 <= self.lorentzian_fraction <= 1.0:
+            raise ValueError(
+                f"{s}.lorentzian_fraction は 0 から 1 の範囲である必要があります: "
+                f"{self.lorentzian_fraction!r}"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "position": self.position,
+            "fwhm": self.fwhm,
+            "area": self.area,
+            "lorentzian_fraction": self.lorentzian_fraction,
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, object]) -> "BackgroundPeak":
+        s = "BackgroundPeak"
+        return cls(
+            position=spec_required(d, "position", s, check_float),
+            fwhm=spec_required(d, "fwhm", s, check_float),
+            area=spec_required(d, "area", s, check_float),
+            lorentzian_fraction=spec_value(d, "lorentzian_fraction", s, 0.5, check_float),
+        )
+
+
+#: 球面調和の項の名前 (``y20`` / ``y22p`` / ``y44m`` …)。``y00`` は規格化の基準 (常に 1)。
+_HARMONIC_NAME = re.compile(r"^y\d\d[pm]?$")
+
+
+@dataclass(frozen=True)
+class FixedPreferredOrientation:
+    """球面調和の選択配向を**この係数で固定する** (#249 受け入れ条件 3 / #194)。
+
+    その相が支配的な代表フレームで 1 回決め、系列の全フレームで固定するのに用いる。係数は
+    精密化結果の ``preferred_orientation`` (相名 → ``"h<索引>"`` → この形) を**そのまま**渡す —
+    項の名前と組はエンジンが空間群 (Laue 群) から決めるので、手で組まない。
+
+    :param order: 球面調和の次数 (偶数, 2–8)
+    :param coefficients: 項 → 係数 (``y00`` を除く。``y00`` は常に 1 で固定)
+    """
+
+    order: int
+    coefficients: Mapping[str, float]
+
+    def __post_init__(self) -> None:
+        s = "FixedPreferredOrientation"
+        if isinstance(self.order, bool) or not isinstance(self.order, int):
+            raise ValueError(f"{s}.order は整数である必要があります: {self.order!r}")
+        if self.order < 2 or self.order > 8 or self.order % 2:
+            raise ValueError(f"{s}.order は 2 から 8 の偶数である必要があります: {self.order!r}")
+        for name, value in self.coefficients.items():
+            if not isinstance(name, str) or not _HARMONIC_NAME.match(name) or name == "y00":
+                raise ValueError(
+                    f"{s}.coefficients の項名 {name!r} が球面調和の項 (y20, y22p, y44m …; y00 を除く) "
+                    "ではありません。精密化結果の preferred_orientation をそのまま渡してください"
+                )
+            if int(name[1]) > self.order:
+                raise ValueError(f"{s}.coefficients の項 {name!r} は次数 {self.order} を超えます")
+            _finite(f"{s}.coefficients.{name}", value)
+
+    def to_dict(self) -> dict[str, object]:
+        return {"order": self.order, "coefficients": dict(self.coefficients)}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, object]) -> "FixedPreferredOrientation":
+        s = "FixedPreferredOrientation"
+        raw = spec_value(d, "coefficients", s, {}, _mapping)
+        return cls(
+            order=spec_required(d, "order", s, check_int),
+            coefficients={str(k): check_float(f"{s}.coefficients.{k}", v) for k, v in raw.items()},
+        )
+
+
+def _background_peaks(name: str, value: object) -> "tuple[BackgroundPeak, ...]":
+    return _list_of(
+        name, value, "背景ピーク (dict)", lambda n, x: BackgroundPeak.from_dict(_mapping(n, x))
+    )
+
+
+def _fixed_preferred_orientation(name: str, value: object) -> FixedPreferredOrientation:
+    return FixedPreferredOrientation.from_dict(_mapping(name, value))
+
+
 @dataclass(frozen=True)
 class CalibrationResult:
     """標準試料からの波長・ゼロ点較正の結果 (Issue #61)。
@@ -297,6 +420,14 @@ class HistogramSpec:
     吸収される。engine がヒストグラム読込直後に `absorption.apply_absorption_correction` で
     Yobs/weight へ角度依存の補正を掛ける (定数部はスケール因子と縮退するため含めない)。
     既定 () (補正なし; 後方互換)。"""
+    background_peaks: tuple[BackgroundPeak, ...] = ()
+    """フレームに依らない固定の背景ピーク (`BackgroundPeak`, #249 受け入れ条件 3)。精密化変数を増やさない。
+    **TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する。既定 () (なし)。"""
+    fixed_zero_deg: float | None = None
+    """ゼロ点 [°2θ] をこの値で**固定**する (どの段でも解放しない; 装置ファイルの Zero より優先)。
+    装置由来で系列を通じて変わらないゼロ点を代表フレームで 1 回決め、全フレームで固定するのに用いる
+    (#249 受け入れ条件 3)。CW のみ。**TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する。
+    既定 None (従来どおり装置ファイルの値から始め、``displacement`` 段で解放する)。"""
 
     def to_dict(self) -> dict[str, object]:
         """MCP JSON 露出用に素の型 dict へ写像する (Enum→値文字列, tuple→list)。"""
@@ -323,6 +454,8 @@ class HistogramSpec:
             if self.profile_bounds is not None
             else None,
             "absorber_layers": [layer.to_dict() for layer in self.absorber_layers],
+            "background_peaks": [peak.to_dict() for peak in self.background_peaks],
+            "fixed_zero_deg": self.fixed_zero_deg,
         }
 
     @classmethod
@@ -347,6 +480,8 @@ class HistogramSpec:
             instrument_profile=spec_value(d, "instrument_profile", s, None, _instrument_profile),
             profile_bounds=spec_value(d, "profile_bounds", s, None, _profile_bounds),
             absorber_layers=spec_value(d, "absorber_layers", s, (), _absorber_layers),
+            background_peaks=spec_value(d, "background_peaks", s, (), _background_peaks),
+            fixed_zero_deg=spec_value(d, "fixed_zero_deg", s, None, check_float),
         )
 
 
@@ -443,6 +578,22 @@ class PhaseSpec:
     段 (`coords: <int>`) とは組み合わせられない** (その段では固定原子以外が凍結されて原点は既に
     決まっており、固定が実在の自由度を消す) — 組み合わせたら例外。固定どうしが重なるときも例外。
     既定 False。"""
+    fixed_preferred_orientation: FixedPreferredOrientation | None = None
+    """選択配向 (球面調和) を**この係数で固定**する (`FixedPreferredOrientation`, #249 受け入れ条件 3)。
+    その相が支配的な代表フレームで決めた値を系列の全フレームで固定するのに用いる。``preferred_orientation``
+    段もこの相の係数は解放しない。**TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する。
+    既定 None (従来どおり)。"""
+    fixed_crystallite_size_nm: float | None = None
+    """結晶子サイズ [nm] (等方ローレンツ) をこの値で**固定**する (#249 受け入れ条件 3)。size と
+    microstrain が縮退する系で、size を固定して microstrain だけを解放するのに用いる — ``size_strain``
+    段はこの相では microstrain だけを解放する。CW のヒストグラムにだけ張る (TOF には対応物が無い)。
+    **TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する。既定 None (従来どおり)。"""
+
+    def __post_init__(self) -> None:
+        if self.fixed_crystallite_size_nm is not None:
+            size = _finite("PhaseSpec.fixed_crystallite_size_nm", self.fixed_crystallite_size_nm)
+            if size <= 0:
+                raise ValueError(f"PhaseSpec.fixed_crystallite_size_nm は正である必要があります: {size!r}")
 
     def to_dict(self) -> dict[str, object]:
         """MCP JSON 露出用に素の型 dict へ写像する (tuple 組→list of list)。"""
@@ -466,6 +617,11 @@ class PhaseSpec:
             "temperature": self.temperature,
             "uiso_equiv_groups": [list(g) for g in self.uiso_equiv_groups],
             "fix_polar_origin": self.fix_polar_origin,
+            "fixed_preferred_orientation": (
+                None if self.fixed_preferred_orientation is None
+                else self.fixed_preferred_orientation.to_dict()
+            ),
+            "fixed_crystallite_size_nm": self.fixed_crystallite_size_nm,
         }
 
     @classmethod
@@ -502,6 +658,12 @@ class PhaseSpec:
             temperature=spec_value(d, "temperature", s, None, check_float),
             uiso_equiv_groups=spec_value(d, "uiso_equiv_groups", s, (), _label_groups),
             fix_polar_origin=spec_value(d, "fix_polar_origin", s, False, check_bool),
+            fixed_preferred_orientation=spec_value(
+                d, "fixed_preferred_orientation", s, None, _fixed_preferred_orientation
+            ),
+            fixed_crystallite_size_nm=spec_value(
+                d, "fixed_crystallite_size_nm", s, None, check_float
+            ),
         )
 
 
@@ -1377,3 +1539,13 @@ class AutoRietveldResult:
     #   昇順)。相集合の完全性の証人 (反射から離れた窓の残差) の入力。None = 計測していない
     #   (反射リストが無い・TOPAS 経路)。空タプルは「範囲内に反射が無い」。観測のみ。
     reflection_two_theta: "tuple[float, ...] | None" = None
+    # 【系列で固定する量の値】(#249 受け入れ条件 3): 代表フレームで決めた値を、系列の全フレームの
+    #   `PhaseSpec.fixed_preferred_orientation` / `fixed_crystallite_size_nm` へそのまま渡すための出力。
+    #   レイアウトは `cell_strain` と同じ (相名 → ``"h<索引>"`` → 値)。**TOPAS 経路だけが埋める**
+    #   (GSAS 経路は空 — 固定の入力も GSAS は拒否する)。ゼロ点は `hist_profile[i]["Zero"]`。
+    #   選択配向は `FixedPreferredOrientation.to_dict` の形 (``{"order", "coefficients"}``,
+    #   ``y00`` を除く)。段に preferred_orientation / size_strain が無く張られていない相は載らない。
+    preferred_orientation: Mapping[str, Mapping[str, Mapping[str, object]]] = field(
+        default_factory=dict
+    )
+    crystallite_size_nm: Mapping[str, Mapping[str, float]] = field(default_factory=dict)

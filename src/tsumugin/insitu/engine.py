@@ -25,7 +25,7 @@ from ..errors import DuplicateAtomLabelError
 from ..gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 
 if TYPE_CHECKING:
-    from ..autorietveld.model import HistogramSpec, RefinementStage
+    from ..autorietveld.model import BackgroundPeak, HistogramSpec, RefinementStage
     from ..autorietveld.residual_report import ResidualReport
 from ..reference.model import ReferencePhase
 from ..sequential.changepoint import ChangepointConfig, detect_changepoint
@@ -975,10 +975,14 @@ def _frame_histogram(
     radiation: object,
     geometry: object,
     two_theta_limits: "tuple[float, float] | None",
+    *,
+    background_peaks: "tuple[BackgroundPeak, ...]" = (),
+    fixed_zero_deg: "float | None" = None,
 ) -> "HistogramSpec":
     """1 フレームを精密化用の `HistogramSpec` にする (XRDML は ``workdir`` に XYE で落とす)。
 
     エンジンに依存しない部分 — GSAS / TOPAS の runner が共有する (片方だけ直す事故を防ぐ)。
+    ``background_peaks`` / ``fixed_zero_deg`` は系列の全フレームに共通の固定値 (#249 受け入れ条件 3)。
     """
     import os
 
@@ -1000,6 +1004,8 @@ def _frame_histogram(
         excluded_regions=frame.excluded_regions,
         temperature=frame.axis_value,
         absorber_layers=frame.absorber_layers,
+        background_peaks=tuple(background_peaks),
+        fixed_zero_deg=fixed_zero_deg,
     )
 
 
@@ -1015,8 +1021,10 @@ def make_runner(
     recipe: "Sequence[RefinementStage] | None" = None,
     auto_freeze_minor_cells: float | None = None,
     charge_constraint: "ChargeConstraintConfig | None" = None,
+    background_peaks: "Sequence[BackgroundPeak]" = (),
+    fixed_zero_deg: "float | None" = None,
 ) -> Runner:
-    """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ。
+    """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ + 系列で固定する量。
 
     ``backend`` は `autorietveld.backends` の語彙 (``None``/``"gsasii"`` = GSAS-II, ``"topas"``)。
     **GSAS は `make_gsas_runner` そのもの**を返す (非回帰 — 既定経路を 1 行も変えない)。
@@ -1030,9 +1038,14 @@ def make_runner(
     - FR-318 の拘束 (``charge_constraint`` が有効) は**作る時点で拒否する** — TOPAS は占有率の
       種付けも ChemComp 拘束も実装していない。黙って外すと、報告側は拘束を掛けたことにする
     - 吸収層 (``FrameSpec.absorber_layers``) はフレームを回す時点で `run_topas_rietveld` が拒否する
+    - 系列で固定する量 (受け入れ条件 3): ``background_peaks`` (セル由来の固定背景ピーク) と
+      ``fixed_zero_deg`` (代表フレームで決めたゼロ点) を全フレームの `HistogramSpec` に入れる。
+      相の固定値 (選択配向・結晶子サイズ) は ``phases`` の `PhaseSpec` が運ぶ。**GSAS は未実装**なので
+      ``backend="gsasii"`` で非空を渡すと**作る時点で拒否する** (フレームごとに止まらせない)
 
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
     :raises TopasInputError: TOPAS で有効な ``charge_constraint`` を渡したとき
+    :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
     :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など)
     """
     from ..autorietveld.backends import normalize_backend, resolve_backend, resolve_recipe_builder
@@ -1040,7 +1053,16 @@ def make_runner(
 
     check_freeze_threshold(auto_freeze_minor_cells)
     key = normalize_backend(backend)
+    fixed = {"background_peaks": tuple(background_peaks), "fixed_zero_deg": fixed_zero_deg}
     if key == "gsasii":
+        used = [name for name, value in fixed.items() if value not in (None, ())]
+        if used:
+            from ..errors import UnsupportedHistogramSpecError
+
+            raise UnsupportedHistogramSpecError(
+                f"{' / '.join(used)} (系列で固定する量) は backend='gsasii' では未実装です "
+                "(TOPAS 経路だけ)。backend='topas' を使うか、指定を外してください"
+            )
         return make_gsas_runner(
             instrument_path=instrument_path, radiation=radiation, geometry=geometry,
             two_theta_limits=two_theta_limits, max_cyc=max_cyc,
@@ -1069,7 +1091,7 @@ def make_runner(
     ) -> AutoRietveldResult:
         with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
             hist = _frame_histogram(
-                frame, tmp, instrument_path, radiation, geometry, two_theta_limits
+                frame, tmp, instrument_path, radiation, geometry, two_theta_limits, **fixed
             )
             recipe_ = (
                 recipe

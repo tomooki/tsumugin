@@ -147,6 +147,8 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `recipe` | **段階解放レシピの全置換** (Issue #114)。`[{"label": str, "flags": {...}, "note": str}, ...]` の列。指定すると既定の `build_recipe` (7 段階) を**使わず**このレシピをそのまま使う (`analyze` skill の `auto_rietveld.stages` = 既定への**追加**とは違う — こちらは丸ごと差し替え)。operando 系列で不要な段階を省いた軽量レシピを注入する用途 (Issue #52)。省略 (既定) なら従来通り |
 | `auto_freeze_minor_cells` | **`phase_fractions` (= Scale) 基準の閾値 (float, 例 0.2)。bool ではない** — **Scale** が閾値未満の相のセルを自動凍結する。少数相のセルを解放すると計量相関で発散し分率が崩壊する (#80)。個別に凍結するなら `PhaseSpec.refine_cell=False` (手動が自動に優先)。⚠ **wt% ではない → 下記** |
 | `backend` | 精密化エンジン。省略/`null` = GSAS-II、`"topas"` = Bruker TOPAS (**下の「どのエンジンで系列を回すか」**)。未知名は `UnknownBackendError`、文字列でない値は `ValueError` の error dict |
+| `background_peaks` | **系列で固定する背景ピーク** (TOPAS 専用, #249) `[{"position", "fwhm", "area", "lorentzian_fraction"}]` (°2θ・積分強度)。全フレームに同じ値で入り精密化変数を増やさない (**下の「系列で固定する量」**)。GSAS では runner を組む時点で `UnsupportedHistogramSpecError` |
+| `fixed_zero_deg` | **系列で固定するゼロ点** [°2θ] (TOPAS 専用, #249)。どの段も解放しない。GSAS では同上の error |
 
 > ### ⚠ 分率の閾値は**すべて Scale 基準** — wt% で考えて数字を決めない
 >
@@ -200,6 +202,33 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 **成果物**: TOPAS のフレームは `.gpx` ではなく**ディレクトリ** (INP/.out/results.txt) が
 **`frames[].project_path`** に残る (`gpx_path` は `""`)。MEM (`mem_density` 等) は `.gpx` を要求するので
 TOPAS のフレームには掛けられない — 掛けるなら同じフレームを GSAS-II で回す。
+
+### 1″. 系列で固定する量 (TOPAS 専用, #249)
+
+operando では**セル・装置に由来する量は系列で共通**、試料に由来する量だけをフレームごとに動かす。
+共通の量までフレームごとに解放すると、試料の量と相関して系列に偽の変化が出る。TOPAS 系列
+(`"backend": "topas"`) では次の 4 つを**固定値として**与えられる (GSAS では error で止まる):
+
+| 量 | 与える場所 | 使いどころ |
+|---|---|---|
+| 背景ピーク | `instrument.background_peaks` | 窓材・集電体など、位置・幅・強度がフレームに依らないピーク。除外窓でその 2θ を捨てずに済み、変数は増えない (実例: 除外窓の外に残ったセル由来ピーク 1 本を固定で置くと全フレームの Rwp が約 2 ポイント下がった) |
+| ゼロ点 | `instrument.fixed_zero_deg` | 装置由来で SOC に依らない |
+| 選択配向 | `phases[].fixed_preferred_orientation` | その相が**支配的なフレーム**で決め、全フレームで固定 (少数相のフレームで決めると決まらない) |
+| 結晶子サイズ | `phases[].fixed_crystallite_size_nm` | size と microstrain が縮退する系で size を固定し、microstrain だけを解放する |
+
+**手順**:
+
+1. 代表フレーム (ゼロ点はどれでもよい・選択配向/サイズはその相が支配的なフレーム) を
+   `auto_rietveld(backend="topas")` で `displacement` / `preferred_orientation` / `size_strain` の段込みで回す。
+2. 結果から値を取る: ゼロ点 = **`hist_profile[0].Zero`**、選択配向 = **`preferred_orientation[相]["h0"]`**
+   (`{"order", "coefficients"}` — **そのまま** `fixed_preferred_orientation` に渡す。項の組は空間群で
+   決まるので手で組まない)、サイズ = **`crystallite_size_nm[相]["h0"]`**。
+3. 背景ピークは全フレームに共通に残る特徴から測る (全フレームの下位パーセンタイル等のフレーム不変
+   プロファイルで、試料の相のどの反射とも位置が合わないピーク)。`area` は観測強度の積分値そのもの
+   (LP 因子・スケールを受けない)。Kα1/Kα2 の二重線に見えるなら 2 本で与える。
+4. 系列を `instrument={"backend": "topas", "fixed_zero_deg": …, "background_peaks": [...]}`・
+   `phases[]` に固定の選択配向/サイズを入れて回す。固定した値は**報告に書く** (どのフレームで決めたか込み)
+   — 固定値の誤りは系列全体に同じ向きで乗るので、フレーム間の比較では見えない。
 
 ### 2. 新相自動同定を設定する
 

@@ -342,6 +342,12 @@ class TopasPhase:
     `PhaseSpec.position_equiv_groups` を合併したもので、組の全員が同じ自由軸を持つことは
     `structure_to_topas_phase` が検証済み (違うと特殊位置の原子が特殊位置から外れる)。
     """
+    fixed_preferred_orientation: "tuple[int, tuple[tuple[str, float], ...]] | None" = None
+    """固定する選択配向 ``(次数, ((項, 係数), …))`` (`PhaseSpec.fixed_preferred_orientation`, #249)。
+    ``preferred_orientation`` 段はこの相の係数を解放しない。"""
+    fixed_crystallite_size_nm: "float | None" = None
+    """固定する結晶子サイズ [nm] (`PhaseSpec.fixed_crystallite_size_nm`, #249)。``CS_L`` を固定値で張り、
+    ``size_strain`` 段は microstrain だけを解放する。"""
 
     def with_updates(self, **kw: object) -> "TopasPhase":
         return replace(self, **kw)  # type: ignore[arg-type]

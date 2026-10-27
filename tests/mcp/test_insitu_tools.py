@@ -1212,3 +1212,45 @@ def test_series_csv_has_the_topas_project_column():
     # 新しい列は**末尾** — 既存の列 (相ごと列を含む) の位置をずらさない (位置で読む下流のため)
     assert header[-2:] == ["project_path", "backend"]
     assert header.index("alpha.a") == header.index("gpx_path") + 1
+
+
+# --- #249 受け入れ条件 3: instrument spec の系列で固定する量 ---------------------------------------
+
+
+def test_sequential_rietveld_series_fixed_values_reach_the_topas_frames(monkeypatch):
+    """``instrument.background_peaks`` / ``fixed_zero_deg`` は TOPAS の全フレームの入力に届く。"""
+    seq = _capture_seq(monkeypatch)
+    calls: list = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        calls.append(histograms[0])
+        return _result(9.0, {}, {})
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    frames, initial = _frames_and_phases()
+    sequential_rietveld(frames, initial, instrument={
+        "path": "sr.instprm", "backend": "topas", "fixed_zero_deg": -0.0126,
+        "background_peaks": [{"position": 25.5, "fwhm": 0.08, "area": 120.0}],
+    })
+    seq["runner"](seq["frames"][0], seq["phases"], None)
+    hist = calls[0]
+    assert hist.fixed_zero_deg == pytest.approx(-0.0126)
+    assert [(p.position, p.fwhm, p.area, p.lorentzian_fraction) for p in hist.background_peaks] \
+        == [(25.5, 0.08, 120.0, 0.5)]
+
+
+@pytest.mark.parametrize("instrument, error_type", [
+    ({"background_peaks": {"position": 25.0}}, "ValueError"),
+    ({"background_peaks": [25.0]}, "ValueError"),
+    ({"background_peaks": [{"position": 25.0, "fwhm": -1.0, "area": 1.0}]}, "ValueError"),
+    ({"fixed_zero_deg": "0.01"}, "ValueError"),
+    ({"fixed_zero_deg": True}, "ValueError"),
+    ({"fixed_zero_deg": 0.01}, "UnsupportedHistogramSpecError"),  # GSAS (既定) は未実装
+], ids=["peaks-not-list", "peak-not-dict", "bad-fwhm", "zero-str", "zero-bool", "gsas"])
+def test_sequential_rietveld_bad_series_fixed_values_are_error_dicts(monkeypatch, instrument,
+                                                                       error_type):
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+    out = sequential_rietveld(frames, initial, instrument={"path": "x.instprm", **instrument})
+    assert out["error_type"] == error_type, out
+    json.dumps(out, allow_nan=False)

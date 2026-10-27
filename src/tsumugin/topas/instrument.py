@@ -58,7 +58,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from ..autorietveld.model import Geometry, HistogramSpec, Radiation
+from ..autorietveld.model import BackgroundPeak, Geometry, HistogramSpec, Radiation
 from .inp import Param, TopasHistogram
 
 __all__ = [
@@ -371,6 +371,12 @@ HISTOGRAM_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
     "absorber_layers": (
         "refused", "operando セルの吸収層補正 (#54) は未実装 — 高角の強度が補正されないまま完走する",
     ),
+    "background_peaks": (
+        "honored", "観測空間の固定擬 Voigt (PV マクロ = fit_obj)。精密化変数を増やさない。CW のみ (#249)",
+    ),
+    "fixed_zero_deg": (
+        "honored", "th2_offset の定数 (prm を宣言しない = どの段も解放しない)。CW のみ (#249)",
+    ),
 }
 
 #: 既定値ではないが**既定と同じ意味**になる値。``bank`` は TOPAS 経路が先頭のバンクを読むので 1 と同じ。
@@ -529,7 +535,22 @@ def histogram_to_topas(
         else:
             # Bragg-Brentano の Lorentz-偏光因子。単結晶モノクロメータ角は既定値を用いる。
             preamble.append("LP_Factor(26.4)")
-    if not instrument.is_tof:
+    if instrument.is_tof and (spec.fixed_zero_deg is not None or spec.background_peaks):
+        from ..errors import TopasInputError
+
+        used = [name for name, value in (("fixed_zero_deg", spec.fixed_zero_deg),
+                                         ("background_peaks", spec.background_peaks))
+                if value not in (None, ())]
+        raise TopasInputError(
+            f"ヒストグラム {index}: {' / '.join(used)} は 2θ (CW) の量で、TOF のヒストグラムには"
+            "当てられません (TOF のゼロ点は装置ファイルの Zero = t0)。指定を外してください"
+        )
+    if not instrument.is_tof and spec.fixed_zero_deg is not None:
+        # 【固定ゼロ点は定数で書く】 (#249): prm を宣言しなければ、どの段 (displacement /
+        #   freeze_others の解放) も解放しようがない。値は装置ファイルの Zero より優先する。
+        preamble.append(f"th2_offset = {float(spec.fixed_zero_deg)!r};")
+        preamble.append(f"One_on_X(!oox{index}, 0)")
+    elif not instrument.is_tof:
         # 【ZE マクロを使わず箱を自前で張る】: マクロ内蔵の箱 (±100 ステップ) は緩すぎて
         #   ゼロ点が暴走する (ZERO_POINT_LIMIT_DEG 参照)。マクロの実体は th2_offset への
         #   代入だけなので、束縛付きの prm を宣言して同じ式を書く。
@@ -581,7 +602,20 @@ def histogram_to_topas(
         is_bragg_brentano=spec.geometry is Geometry.BRAGG_BRENTANO,
         calculation_step=step,
         tof_calibration=tof_cal,
+        extras=tuple(background_peak_line(peak) for peak in spec.background_peaks),
     )
+
+
+def background_peak_line(peak: "BackgroundPeak") -> str:
+    """固定の背景ピーク 1 本を ``xdd`` 直下の ``PV(area, xo, fwhm, g)`` (``topas.inc``) で書く。
+
+    マクロの実体は ``fit_obj`` = **観測パターンの空間に足す関数**で、Lorentz-偏光因子・相の
+    スケール・放射の二重線の畳み込みを受けない (実 tc.exe で積分強度が 25°/60° とも指定値 500 に
+    一致することを確認, 2026-10-27)。値はすべて定数なので精密化変数は増えない。``g`` は
+    **ガウス**成分の割合 (= 1 − ``lorentzian_fraction``)。
+    """
+    gauss = 1.0 - peak.lorentzian_fraction
+    return f"PV({peak.area!r}, {peak.position!r}, {peak.fwhm!r}, {gauss!r})"
 
 
 _TCHZ_KEYS = ("u", "v", "w", "z", "x", "y")

@@ -7,6 +7,8 @@ error dict になることの両方を固定する。
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tsumugin.refine_loop.action import AnalysisInput
@@ -129,6 +131,35 @@ def test_cell_strain_reaches_layer_two_output():
         result, AnalysisInput(histograms=(), phases=(), background_coeffs=6, extra_stages=())
     )
     assert payload["cell_strain"] == {"PbSO4": {"a_h1": 0.0031}}
+
+
+
+def test_series_fixed_values_reach_layer_two_output_in_the_input_shape():
+    """代表フレームの値 (ゼロ点・選択配向・サイズ) は ② の出力に**系列の固定値へそのまま渡せる形**で出る (#249)。"""
+    from tsumugin.autorietveld.model import (
+        AutoRietveldResult,
+        FixedPreferredOrientation,
+        ValidityReport,
+    )
+    from tsumugin.mcp.rietveld_tools import _result_to_dict
+
+    po = {"order": 4, "coefficients": {"y20": -0.0666, "y22p": -0.021}}
+    result = AutoRietveldResult(
+        stage_results=(), final_rwp=7.9, final_gof=1.4,
+        refined_cells={"PbSO4": (8.48, 5.40, 6.96, 90.0, 90.0, 90.0)},
+        validity=ValidityReport(passed=True, checks=(), warnings=()),
+        hist_profile=({"Zero": -0.0126},),
+        preferred_orientation={"PbSO4": {"h0": po}},
+        crystallite_size_nm={"PbSO4": {"h0": 338.2}},
+    )
+    payload = _result_to_dict(
+        result, AnalysisInput(histograms=(), phases=(), background_coeffs=6, extra_stages=())
+    )
+    json.dumps(payload, allow_nan=False)
+    assert payload["hist_profile"] == [{"Zero": -0.0126}]
+    assert payload["crystallite_size_nm"] == {"PbSO4": {"h0": 338.2}}
+    reported = payload["preferred_orientation"]["PbSO4"]["h0"]
+    assert FixedPreferredOrientation.from_dict(reported) == FixedPreferredOrientation.from_dict(po)
 
 
 def test_seed_profile_with_search_is_refused_not_silently_dropped():

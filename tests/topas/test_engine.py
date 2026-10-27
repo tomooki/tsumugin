@@ -2064,3 +2064,203 @@ def test_boolean_freeze_threshold_is_refused_before_any_refinement(stub_driver):
             auto_freeze_minor_cells=True,
         )
     assert calls == []
+
+
+# ---------------- 系列で固定する量 (#249 受け入れ条件 3) ----------------
+
+
+def _po_fixed():
+    from tsumugin.autorietveld.model import FixedPreferredOrientation
+
+    return FixedPreferredOrientation(order=4, coefficients={"y20": -0.066, "y40": 0.012})
+
+
+def _fixed_stages():
+    """固定した量を解放しうる段を全部並べる (固定が段で外れないことを見る)。"""
+    return (
+        RefinementStage(label="S0", flags={"scale": True}),
+        RefinementStage(label="S1", flags={"displacement": True}),
+        RefinementStage(label="S2", flags={"preferred_orientation": 4}),
+        RefinementStage(label="S3", flags={"size_strain": True}),
+        RefinementStage(label="S4", flags={"cell": True, "freeze_others": ["cell"]}),
+    )
+
+
+def test_background_peaks_are_fixed_pseudo_voigts_in_every_stage(topas_like_driver):
+    """背景ピークは**観測空間の固定擬 Voigt** — 精密化変数を増やさず、全段に同じ行で入る。
+
+    ``PV(area, xo, fwhm, g)`` の ``g`` はガウス成分 (= 1 − lorentzian_fraction)。
+    """
+    from tsumugin.autorietveld.model import BackgroundPeak
+
+    seen = topas_like_driver([(30.0, {}, ())] * 5)
+    hist = replace(_histogram(), background_peaks=(
+        BackgroundPeak(position=25.5, fwhm=0.08, area=120.0, lorentzian_fraction=0.25),
+        BackgroundPeak(position=33.0, fwhm=0.1, area=40.0),
+    ))
+    eng.run_topas_rietveld([hist], [_phase()], recipe=_fixed_stages())
+    for inp in seen:
+        assert "PV(120.0, 25.5, 0.08, 0.75)" in inp
+        assert "PV(40.0, 33.0, 0.1, 0.5)" in inp
+
+
+@pytest.mark.parametrize("changes", [
+    {"background_peaks": "peak"},
+    {"fixed_zero_deg": 0.01},
+], ids=lambda c: next(iter(c)))
+def test_series_fixed_histogram_values_are_refused_on_tof(stub_driver, tmp_path, changes):
+    """背景ピーク・固定ゼロ点は 2θ (CW) の量 — TOF に黙って当てない。"""
+    from tsumugin.autorietveld.model import BackgroundPeak
+    from tsumugin.errors import TopasInputError
+
+    if changes.get("background_peaks") == "peak":
+        changes = {"background_peaks": (BackgroundPeak(position=1000.0, fwhm=5.0, area=1.0),)}
+    data = tmp_path / "d.fxye"
+    data.write_text("t\nBANK 1 3 3 SLOG 1000.0 3000.0 0.001 0 FXYE\n"
+                    "1000.0 10.0 1.0\n2000.0 11.0 1.0\n3000.0 12.0 1.0\n", encoding="utf-8")
+    inst = tmp_path / "i.instprm"
+    inst.write_text("Type:PNT\ndifC:5000.0\ndifA:0.0\nZero:0.0\n", encoding="utf-8")
+    hist = HistogramSpec(data_path=str(data), instrument_path=str(inst),
+                         radiation=Radiation.NEUTRON_TOF, geometry=Geometry.DEBYE_SCHERRER,
+                         data_format="FXYE", **changes)
+    calls = stub_driver([30.0])
+    with pytest.raises(TopasInputError, match=next(iter(changes))):
+        eng.run_topas_rietveld([hist], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert calls == []
+
+
+def test_fixed_zero_is_written_as_a_constant_that_no_stage_releases(topas_like_driver):
+    """固定ゼロ点は ``th2_offset`` の定数 — ``displacement`` 段も解放しない (宣言そのものが無い)。"""
+    seen = topas_like_driver([(30.0, {}, ())] * 5)
+    hist = replace(_histogram(), fixed_zero_deg=-0.0123)
+    eng.run_topas_rietveld([hist], [_phase()], recipe=_fixed_stages())
+    for inp in seen:
+        assert "th2_offset = -0.0123;" in inp
+        assert "ze0" not in inp, "ゼロ点の prm が残っている (段で解放されうる)"
+
+
+def test_without_a_fixed_zero_the_displacement_stage_still_releases_it(topas_like_driver):
+    """非回帰: 固定しなければ従来どおり ``displacement`` 段がゼロ点を解放する。"""
+    seen = topas_like_driver([(30.0, {}, ())] * 5)
+    eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_fixed_stages())
+    assert "prm !ze0" in seen[0] and "prm ze0" in seen[1]
+
+
+def test_fixed_preferred_orientation_is_frozen_in_every_stage(topas_like_driver):
+    """固定した選択配向は全段で係数が ``!`` 付き — ``preferred_orientation`` 段も解放しない。"""
+    seen = topas_like_driver([(30.0, {}, ())] * 5)
+    phase = replace(_phase(), fixed_preferred_orientation=_po_fixed())
+    eng.run_topas_rietveld([_histogram()], [phase], recipe=_fixed_stages())
+    expected = ("PO_Spherical_Harmonics(po_PbSO4_h0, 4 load sh_Cij_prm { y00 !po_PbSO4_h0_c00 1 "
+                "y20 !po_PbSO4_h0_c20 -0.066 y40 !po_PbSO4_h0_c40 0.012 } )")
+    for inp in seen:
+        assert expected in inp
+        assert inp.count("PO_Spherical_Harmonics") == 1
+
+
+def test_preferred_orientation_stage_still_releases_unfixed_phases(topas_like_driver):
+    """固定は相ごと — 固定しない相は ``preferred_orientation`` 段で従来どおり解放される。"""
+    seen = topas_like_driver([(30.0, {}, ())] * 5)
+    phases = _two_phases()
+    phases = [replace(phases[0], fixed_preferred_orientation=_po_fixed()), phases[1]]
+    eng.run_topas_rietveld([_histogram()], phases, recipe=_fixed_stages())
+    assert "PO_Spherical_Harmonics(po_Minor_h0, 4)" in seen[2]
+    assert "y20 !po_PbSO4_h0_c20 -0.066" in seen[2]
+
+
+def test_fixed_size_stays_fixed_while_size_strain_releases_only_the_strain(topas_like_driver):
+    """size を固定すると ``size_strain`` 段は microstrain だけを解放する (縮退の切り分け)。"""
+    seen = topas_like_driver([(30.0, {}, ())] * 3 + [(20.0, {"strl_PbSO4_h0": 0.05}, ())]
+                             + [(19.0, {}, ())])
+    phase = replace(_phase(), fixed_crystallite_size_nm=85.0)
+    eng.run_topas_rietveld([_histogram()], [phase], recipe=_fixed_stages())
+    for inp in seen:
+        assert "CS_L(!csl_PbSO4_h0, 85.0)" in inp
+    assert "Strain_L(strl_PbSO4_h0, " in seen[3], "size_strain 段で microstrain が解放されない"
+
+
+def test_series_fixed_values_are_reported_for_the_next_series(topas_like_driver):
+    """代表フレームで決めた値を系列へ渡せるよう、結果がゼロ点・選択配向・サイズを返す。
+
+    ゼロ点は ``hist_profile[i]["Zero"]``、選択配向は ``preferred_orientation[相]["h<i>"]``
+    (`FixedPreferredOrientation` の形そのもの)、サイズは ``crystallite_size_nm[相]["h<i>"]``。
+    """
+    from tsumugin.autorietveld.model import FixedPreferredOrientation
+
+    topas_like_driver([
+        (30.0, {}, ()),
+        (25.0, {"ze0": -0.0207}, ()),
+        (24.0, {}, ()),
+        (20.0, {"csl_PbSO4_h0": 152.5, "strl_PbSO4_h0": 0.04}, ()),
+        (19.0, {}, ()),
+    ])
+    phase = replace(_phase(), fixed_preferred_orientation=_po_fixed())
+    result = eng.run_topas_rietveld([_histogram()], [phase], recipe=_fixed_stages())
+    assert result.hist_profile[0]["Zero"] == pytest.approx(-0.0207)
+    assert result.crystallite_size_nm["PbSO4"]["h0"] == pytest.approx(152.5)
+    po = result.preferred_orientation["PbSO4"]["h0"]
+    assert FixedPreferredOrientation.from_dict(po) == _po_fixed(), "そのまま渡せる形でない"
+
+
+def test_a_fixed_zero_is_reported_as_the_fixed_value(topas_like_driver):
+    topas_like_driver([(30.0, {}, ())])
+    hist = replace(_histogram(), fixed_zero_deg=0.031)
+    result = eng.run_topas_rietveld([hist], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert result.hist_profile[0]["Zero"] == pytest.approx(0.031)
+
+
+@pytest.mark.topas
+@_real_data
+def test_real_representative_values_can_be_fixed_for_a_series(tmp_path):
+    """実 tc.exe: 代表フレームで決めたゼロ点・選択配向・サイズを**そのまま**固定値として渡せる。
+
+    1 回目 (代表) は displacement / preferred_orientation / size_strain を解放して値を取る。2 回目は
+    その値で固定 + 背景ピークを 1 本置く。tc.exe が固定の行 (係数展開形の選択配向・``!`` 名の CS_L・
+    定数の th2_offset・PV) を受理し、固定した値が動かずに報告され、Rwp が代表と同等圏に留まること。
+    """
+    from tsumugin.autorietveld.model import BackgroundPeak, FixedPreferredOrientation
+
+    hist = HistogramSpec(
+        data_path=str(_PBSO4_XRA), instrument_path=str(_PBSO4_PRM),
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="GSAS",
+    )
+    phase = PhaseSpec(structure_path=str(_PBSO4_CIF), phase_name="PbSO4")
+    from tsumugin.topas.recipe import build_topas_recipe
+
+    stages = (
+        *build_topas_recipe([hist], [phase]),
+        RefinementStage(label="po", flags={"preferred_orientation": 4}),
+        RefinementStage(label="ss", flags={"size_strain": True}),
+    )
+    first = eng.run_topas_rietveld([hist], [phase], recipe=stages, save_gpx=False)
+    assert math.isfinite(first.final_rwp)
+    zero = first.hist_profile[0]["Zero"]
+    po = first.preferred_orientation["PbSO4"]["h0"]
+    size = first.crystallite_size_nm["PbSO4"]["h0"]
+    assert po["coefficients"], "選択配向の係数が報告されていない"
+
+    fixed_po = FixedPreferredOrientation.from_dict(po)
+    second = eng.run_topas_rietveld(
+        [replace(hist, fixed_zero_deg=zero,
+                 background_peaks=(BackgroundPeak(position=12.0, fwhm=0.1, area=1.0),))],
+        [replace(phase, fixed_preferred_orientation=fixed_po, fixed_crystallite_size_nm=size)],
+        recipe=stages, save_gpx=False,
+    )
+    assert math.isfinite(second.final_rwp)
+    assert second.hist_profile[0]["Zero"] == pytest.approx(zero)
+    assert FixedPreferredOrientation.from_dict(
+        second.preferred_orientation["PbSO4"]["h0"]) == fixed_po
+    assert second.crystallite_size_nm["PbSO4"]["h0"] == pytest.approx(size)
+    assert second.final_rwp < first.final_rwp * 1.1, (first.final_rwp, second.final_rwp)
+
+
+def test_fixed_size_is_not_put_on_tof_histograms():
+    """``CS_L`` は角度分散のモデル — TOF に張ると実 tc.exe が Negative FWHM で落ちる (size_strain と同じ)。"""
+    from tsumugin.topas.flags import seed_fixed_values
+    from tsumugin.topas.inp import TopasHistogram, TopasPhase
+
+    phase = TopasPhase(phase_name="P", space_group="Pnma", cell={}, fixed_crystallite_size_nm=80.0)
+    cw, tof = TopasHistogram(data_path="a.xye"), TopasHistogram(data_path="b.xye", is_tof=True)
+    seeded = seed_fixed_values([cw, tof], [phase])
+    assert seeded[0].phase_terms["P"].size_lorentzian.value == 80.0
+    assert "P" not in seeded[1].phase_terms or seeded[1].phase_terms["P"].size_lorentzian is None

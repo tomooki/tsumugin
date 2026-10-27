@@ -602,7 +602,22 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "単体で出す価値は薄い)。None=未精密化 / >0=共分散由来 の 2 状態 (0.0 捏造なし)",
     ),
     "hist_absorption": (UNEXPOSED, "Issue #97: 同上 (① 内省フィールド。負吸収の検出源)"),
-    "hist_profile": (UNEXPOSED, "Issue #97: 同上 (① 内省フィールド。プロファイル現値)"),
+    "hist_profile": (
+        "hist_profile",
+        "**露出** (#249): ヒストグラムごとのプロファイル現値。ゼロ点 [°2θ] `Zero` を代表フレームで決めて "
+        "系列の `fixed_zero_deg` へ渡すのに要る (TOPAS は Zero だけ、GSAS は U,V,W 等も)。"
+        "以前は ① 内省フィールド (Issue #97) として未露出",
+    ),
+    "preferred_orientation": (
+        "preferred_orientation",
+        "#249: 代表フレームで決めた選択配向を系列の `fixed_preferred_orientation` へそのまま渡す "
+        "(相名 → `h<索引>` → {order, coefficients})。TOPAS 経路だけが埋める",
+    ),
+    "crystallite_size_nm": (
+        "crystallite_size_nm",
+        "#249: 代表フレームで決めた結晶子サイズ [nm] を系列の `fixed_crystallite_size_nm` へ渡す。"
+        "TOPAS 経路だけが埋める (GSAS の size は `hap_size` [µm])",
+    ),
     # --- 構造の一致判定 (収束安定性): 座標は出版値なので esd とセットで露出する ---
     "atom_coords": (
         "atom_coords",
@@ -1593,6 +1608,13 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
         BASIS_FREE,
         "精密化エンジン名 (null=GSAS-II / 'topas', #249)。相分率と比較しない — ただし TOPAS の "
         "`auto_freeze_minor_cells` も同じ Scale 基準 (相ごとの scale を和=1 正規化) で比べる",
+    ),
+    "instrument.background_peaks": (
+        BASIS_FREE,
+        "系列で固定する背景ピーク (位置/幅/積分強度, #249)。相分率と比較しない",
+    ),
+    "instrument.fixed_zero_deg": (
+        BASIS_FREE, "系列で固定するゼロ点 [°2θ] (#249)。相分率と比較しない",
     ),
     "instrument.path": (BASIS_FREE, "instprm ファイルパス (系列共通)。相分率と比較しない"),
     "instrument.paths": (BASIS_FREE, "instprm パス列 (frames と 1:1)。相分率と比較しない"),

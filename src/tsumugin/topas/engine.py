@@ -165,6 +165,10 @@ def _build_document(
                 }
             )
         topas_hists.append(converted)
+    # 【系列で固定する相の量】 (#249): 選択配向・結晶子サイズを精密化の前に固定値で張る。
+    from .flags import seed_fixed_values
+
+    topas_hists = seed_fixed_values(topas_hists, topas_phases)
     return TopasDocument(
         histograms=tuple(topas_hists),
         phases=tuple(topas_phases),
@@ -623,6 +627,7 @@ def run_topas_rietveld(
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
+        hist_profile, preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
 
         return AutoRietveldResult(
             stage_results=tuple(stage_results),
@@ -651,6 +656,9 @@ def run_topas_rietveld(
             atom_uiso_esd=atom_uiso_esd,
             cell_strain=cell_strain,
             cell_strain_esd=cell_strain_esd,
+            hist_profile=hist_profile,
+            preferred_orientation=preferred_orientation,
+            crystallite_size_nm=crystallite_size_nm,
             backend=_BACKEND,
             project_path=out_project,
             histogram_rwp=_histogram_rwp_tuple(best_results, len(histograms)),
@@ -658,6 +666,57 @@ def run_topas_rietveld(
             #   `m12_project_fallback` も残らない) なので、理由は結果に載せる (設計 §5)。
             artifact_fallback_reason=plan.fallback_reason if out_project else "",
         )
+
+
+_ZERO_DECL = re.compile(r"^prm !?ze(\d+) (\S+) ")
+_ZERO_CONST = re.compile(r"^th2_offset = ([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?);$")
+_PO_EXPANDED_LINE = re.compile(
+    r"PO_Spherical_Harmonics\(\s*\w+\s*,\s*(\d+)\s+load\s+sh_Cij_prm\s*\{(.*?)\}\s*\)"
+)
+
+
+def _series_fixed_values(doc: TopasDocument) -> "tuple[tuple[dict[str, float], ...], dict, dict]":
+    """系列で固定する量の値 (#249): ``(hist_profile, preferred_orientation, crystallite_size_nm)``。
+
+    代表フレームの結果をそのまま系列の固定値へ渡せるよう、入力 (`HistogramSpec.fixed_zero_deg` /
+    `PhaseSpec.fixed_preferred_orientation` / `fixed_crystallite_size_nm`) と同じ単位・形で返す。
+    値は**採用した文書** (持ち越し済み) から読む — 解放されたものは精密化値、固定したものは固定値。
+
+    - ゼロ点 [°2θ]: ``prm ze<i>`` (持ち越し値が優先) か固定の ``th2_offset = 値;``。TOF は載せない
+    - 選択配向: 係数展開形の行 (`topas.carry` が精密化値で書き換えたもの)。短い形 (係数が一度も
+      持ち越されていない) は載せない — 値が無いものを 0 と報告しない
+    - 結晶子サイズ [nm]: ``CS_L`` の値 (持ち越し値が優先)
+    """
+    carried = doc.carried_values
+    profiles: list[dict[str, float]] = []
+    orientation: dict[str, dict[str, dict[str, object]]] = {}
+    size: dict[str, dict[str, float]] = {}
+    for index, hist in enumerate(doc.histograms):
+        profile: dict[str, float] = {}
+        for line in hist.preamble:
+            if (decl := _ZERO_DECL.match(line.strip())) and int(decl.group(1)) == index:
+                profile["Zero"] = float(carried.get(f"ze{index}", float(decl.group(2))))
+            elif const := _ZERO_CONST.match(line.strip()):
+                profile["Zero"] = float(const.group(1))
+        profiles.append(profile)
+        for phase_name, terms in hist.phase_terms.items():
+            if terms.size_lorentzian is not None:
+                param = terms.size_lorentzian
+                value = carried.get(param.name, param.value) if param.name else param.value
+                size.setdefault(phase_name, {})[f"h{index}"] = float(value)
+            for line in terms.extras:
+                if not (match := _PO_EXPANDED_LINE.search(line)):
+                    continue
+                tokens = match.group(2).split()
+                coefficients = {
+                    tokens[k]: float(tokens[k + 2])
+                    for k in range(0, len(tokens) - 2, 3)
+                    if tokens[k] != "y00"
+                }
+                orientation.setdefault(phase_name, {})[f"h{index}"] = {
+                    "order": int(match.group(1)), "coefficients": coefficients,
+                }
+    return tuple(profiles), orientation, size
 
 
 def _uiso_all_frozen(doc: TopasDocument, stage: RefinementStage) -> bool:

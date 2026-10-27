@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import csv
 import math
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Mapping, NoReturn, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld import PhaseSpec
@@ -599,6 +599,22 @@ def _runner_from_instrument(
         raise ValueError(
             f"instrument.backend はエンジン名の文字列 ('gsasii' / 'topas') か null です: {backend!r}"
         )
+    # 【系列で固定する量 (#249 受け入れ条件 3)】: 全フレーム共通の背景ピーク・ゼロ点。型違いは
+    #   ValueError (null/省略 = 固定しない)。GSAS は未実装なので `make_runner` が作る時点で止める。
+    from .._config_spec import check_float
+    from ..autorietveld.model import BackgroundPeak
+
+    raw_peaks = spec.get("background_peaks")
+    if raw_peaks is not None and not isinstance(raw_peaks, list):
+        raise ValueError(
+            f"instrument.background_peaks は背景ピーク (dict) のリストか null です: {raw_peaks!r}"
+        )
+    background_peaks = tuple(
+        BackgroundPeak.from_dict(item) if isinstance(item, Mapping) else _not_a_peak(item)
+        for item in (raw_peaks or [])
+    )
+    raw_zero = spec.get("fixed_zero_deg")
+    fixed_zero_deg = None if raw_zero is None else check_float("instrument.fixed_zero_deg", raw_zero)
     return make_runner(
         backend=backend,
         instrument_path=_instrument_path_resolver(spec, frame_specs),
@@ -610,7 +626,13 @@ def _runner_from_instrument(
         recipe=recipe,
         auto_freeze_minor_cells=None if afmc is None else float(afmc),  # type: ignore[arg-type]
         charge_constraint=charge_constraint,
+        background_peaks=background_peaks,
+        fixed_zero_deg=fixed_zero_deg,
     )
+
+
+def _not_a_peak(item: object) -> NoReturn:
+    raise ValueError(f"instrument.background_peaks の要素は dict である必要があります: {item!r}")
 
 
 def _apply_charge_constraint_spec(
@@ -826,6 +848,13 @@ def sequential_rietveld(
           フレームの ``absorber_layers`` (セルの吸収層) はそのフレームを回す時点。``recipe`` の
           段フラグも TOPAS が翻訳できない名前・値は精密化の前に止まる。未知名は
           ``UnknownBackendError``、文字列でない値は ``ValueError`` の error dict
+        - ``background_peaks`` / ``fixed_zero_deg``: **系列で固定する量** (#249 受け入れ条件 3, TOPAS 専用)。
+          ``background_peaks`` = ``[{"position": °2θ, "fwhm": °2θ, "area": 積分強度,
+          "lorentzian_fraction": 0-1}]`` (全フレームに同じ値の固定擬 Voigt、精密化変数を増やさない)、
+          ``fixed_zero_deg`` = ゼロ点 [°2θ] (どの段も解放しない)。相の固定値 (選択配向・結晶子サイズ) は
+          ``phases[]`` の ``fixed_preferred_orientation`` / ``fixed_crystallite_size_nm``。値は代表フレームの
+          ``auto_rietveld(backend="topas")`` の ``hist_profile[i].Zero`` / ``preferred_orientation`` /
+          ``crystallite_size_nm`` から取る。GSAS では runner を組む時点で ``UnsupportedHistogramSpecError``
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``

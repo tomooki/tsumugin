@@ -498,3 +498,22 @@ def test_insitu_skills_say_when_and_how_to_run_the_series_on_topas():
     assert "charge_constraint" in insitu and "absorber_layers" in insitu, "GSAS 専用の機能が書かれていない"
     assert "| `backend` |" in diag, "operando-diagnose の instrument キー表に backend が無い"
     assert "同じ `backend`" in diag, "修復を系列と同じエンジンで回す指示が無い"
+
+
+def test_insitu_skill_says_how_to_fix_series_shared_values_on_topas():
+    """系列で固定する量 (#249 受け入れ条件 3) を ③ が組めるだけの案内があること。
+
+    ② が受け取れても、どこから値を取るか (代表フレームの結果のキー) が無ければ ③ は手で組む
+    (選択配向の項の組は空間群で決まるので手では組めない)。GSAS で止まることも書く。
+    """
+    insitu = _SKILL.read_text(encoding="utf-8")
+    assert "| `background_peaks` |" in insitu and "| `fixed_zero_deg` |" in insitu, (
+        "instrument キー表に系列で固定する量が無い"
+    )
+    section = insitu.split("系列で固定する量 (TOPAS 専用", 1)[1].split("\n### ", 1)[0]
+    for name in ("fixed_preferred_orientation", "fixed_crystallite_size_nm"):
+        assert name in section, f"{name} の与え方が無い"
+    for key in ("hist_profile[0].Zero", "preferred_orientation[相]", "crystallite_size_nm[相]"):
+        assert key in section, f"代表フレームの結果のどこから値を取るか ({key}) が無い"
+    assert "手で組まない" in section, "選択配向の係数を手で組まない指示が無い"
+    assert "報告に書く" in section, "固定した値を報告する指示が無い"

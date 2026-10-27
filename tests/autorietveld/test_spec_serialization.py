@@ -235,6 +235,8 @@ _PHASE_WRONG = {
     "frozen_uiso_labels": [1],
     "uiso_equiv_groups": ["O1", "O2"],
     "fix_polar_origin": "true",
+    "fixed_preferred_orientation": "y20",
+    "fixed_crystallite_size_nm": "85",
 }
 _HIST_WRONG = {
     "data_format": True,
@@ -247,6 +249,8 @@ _HIST_WRONG = {
     "instrument_profile": "x",
     "profile_bounds": {"U": [0.0]},
     "absorber_layers": [{"thickness_cm": 0.1, "mu_cm": 2.0, "geometry": 5}],
+    "background_peaks": {"position": 25.0, "fwhm": 0.1, "area": 1.0},
+    "fixed_zero_deg": "0.01",
 }
 
 
