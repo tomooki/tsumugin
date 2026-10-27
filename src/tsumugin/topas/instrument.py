@@ -54,7 +54,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 import numpy as np
 
@@ -63,9 +63,11 @@ from .inp import Param, TopasHistogram
 
 __all__ = [
     "GSAS_SIGMA_TO_TCHZ",
+    "HISTOGRAM_SPEC_FIELDS",
     "ZERO_POINT_LIMIT_DEG",
     "InstrumentSpec",
     "TOF_RELATIVE_RESOLUTION",
+    "check_histogram_specs_supported",
     "gsas_cw_profile_to_tchz",
     "histogram_to_topas",
     "read_instrument",
@@ -330,6 +332,151 @@ def _emission_lines(spec: InstrumentSpec, radiation: Radiation) -> list[str]:
     return lines
 
 
+#: `HistogramSpec` の各フィールドを TOPAS 経路がどう扱うか (**単一の真実源**)。値は (分類, 説明)。
+#: 分類の意味は `structure.PHASE_SPEC_FIELDS` と同じ (``honored`` / ``refused`` / ``unused``)。
+#:
+#: **HistogramSpec にフィールドを足したら、ここで分類しない限りテストが落ちる**
+#: (`tests/topas/test_histogram_spec_fields.py`)。以前の TOPAS 経路は ``absorption`` /
+#: ``instrument_profile`` / ``profile_bounds`` / ``bank`` を一度も読まず、渡しても何もせずに
+#: 完走していた — 装置分解能を固定したつもりで U,V,W が解放される・2 番目のバンクを頼んで
+#: 先頭のバンクを解く、が Rwp にも note にも現れない。③ の手順書 (`skills/analyze`) もこの表と
+#: 突き合わせる。
+HISTOGRAM_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
+    "data_path": ("honored", "`load_pattern_with_esd` で読み .xye に書き出す"),
+    "instrument_path": ("honored", "波長・ゼロ点・TOF の difC/difA/difB・プロファイル係数を読む"),
+    "radiation": ("honored", "放射源 (X 線/中性子/TOF) で INP の装置行を変える"),
+    "geometry": ("honored", "Bragg-Brentano は LP 係数と吸収段の可否を変える"),
+    "data_format": ("honored", "`load_pattern_with_esd` の読み方"),
+    "bank": (
+        "refused",
+        "TOPAS 経路はバンクを選べず 1 バンクのファイルしか受けない (省略/1 は通る。複数バンクの"
+        "ファイルは変換の時点で止まる)。2 以降は GSAS で回すか、そのバンクだけのファイルにして渡す",
+    ),
+    "two_theta_limits": ("honored", "start_X / finish_X"),
+    "excluded_regions": ("honored", "exclude"),
+    "temperature": ("honored", "ヒストグラム間の温度差で hydrostatic_strain 段を入れる (レシピ)"),
+    "weight": ("honored", "weighting を係数倍する"),
+    "absorption": (
+        "refused",
+        "吸収の**初期値**は読まない (absorption 段は µR=0.5 から始める)。GSAS は段を回さなくても"
+        "この値で補正を掛けるので、0 以外は意味が変わる",
+    ),
+    "instrument_profile": (
+        "refused",
+        "実測の装置分解能での固定 (#38) は未実装 — 渡すと U,V,W が段で解放されたままになる",
+    ),
+    "profile_bounds": (
+        "refused", "装置パラメータの物理拘束 (GSAS parmMin/parmMax) は GSAS 経路だけが張る",
+    ),
+    "absorber_layers": (
+        "refused", "operando セルの吸収層補正 (#54) は未実装 — 高角の強度が補正されないまま完走する",
+    ),
+}
+
+#: 既定値ではないが**既定と同じ意味**になる値。``bank`` は TOPAS 経路が先頭のバンクを読むので 1 と同じ。
+_SAME_AS_DEFAULT: "dict[str, tuple[object, ...]]" = {"bank": (1,)}
+
+
+def _differs_from_default(name: str, value: object, default: object) -> bool:
+    # bool は int の子なので ``True in (1,)`` が真になる — bank=True を bank 1 と読まない。
+    same = () if isinstance(value, bool) else _SAME_AS_DEFAULT.get(name, ())
+    if value == default or value in same:
+        return False
+    # 空の拘束・空の層は「指定なし」と同じ (None/() の既定と型が違うだけ)。
+    if default in (None, ()) and isinstance(value, (Mapping, tuple, list)) and not value:
+        return False
+    return True
+
+
+def _field_defaults(spec: HistogramSpec) -> "dict[str, object]":
+    """フィールド名 → 既定値。``default_factory`` の欄も評価する (飛ばすと検査から漏れる)。"""
+    from dataclasses import MISSING, fields
+
+    defaults: dict[str, object] = {}
+    for f in fields(spec):
+        if f.default is not MISSING:
+            defaults[f.name] = f.default
+        elif f.default_factory is not MISSING:
+            defaults[f.name] = f.default_factory()
+    return defaults
+
+
+def unsupported_histogram_fields(spec: HistogramSpec) -> "list[str]":
+    """``refused`` に分類した欄のうち、既定値でないもの (``"名前 (説明)"`` の列)。"""
+    defaults = _field_defaults(spec)
+    return [
+        f"{name} ({note})"
+        for name, (kind, note) in HISTOGRAM_SPEC_FIELDS.items()
+        if kind == "refused" and name in defaults
+        and _differs_from_default(name, getattr(spec, name), defaults[name])
+    ]
+
+
+def check_histogram_specs_supported(histograms: "Sequence[HistogramSpec]") -> None:
+    """TOPAS 経路が実装していないヒストグラムの指定を、**データを読む前に**拒否する。
+
+    全ヒストグラムの該当欄を 1 度に全部名指す (直して回して次の欄・次のヒストグラムで止まる、を
+    繰り返させない)。
+
+    :raises TopasInputError: ``refused`` に分類したフィールドが既定値でないとき
+        (② は error dict へ縮退する)
+    """
+    from ..errors import TopasInputError
+
+    problems = [
+        f"ヒストグラム {index}: " + " / ".join(used)
+        for index, spec in enumerate(histograms)
+        if (used := unsupported_histogram_fields(spec))
+    ]
+    if problems:
+        raise TopasInputError(
+            "TOPAS バックエンドはこの指定を実装していません — "
+            + "; ".join(problems)
+            + "。黙って捨てて精密化しないよう止めます。backend='gsasii' を使うか、指定を外してください"
+        )
+
+
+def _bank_count(text: str) -> int:
+    """FXYE の ``BANK`` レコードの数。"""
+    return sum(1 for line in text.splitlines() if line.lstrip().upper().startswith("BANK"))
+
+
+def _check_single_bank(spec: HistogramSpec) -> None:
+    """データ・装置ファイルが**1 バンク**であることを確かめる。
+
+    TOPAS 経路の読み手はバンクを選べない: FXYE は全 ``BANK`` のデータ行を 1 本に**連結**し、
+    ``.instprm`` は同じキーを後のバンクで上書きする (= 最後のバンクの校正になる)。GSAS は
+    ``bank`` (省略時は 1) の 1 本だけを読むので、複数バンクのファイルを渡すと**両エンジンが
+    別のデータを解いたまま完走する**。
+
+    :raises TopasInputError: 複数バンクのファイルのとき
+    """
+    from ..errors import TopasInputError
+
+    found: list[str] = []
+    # GSAS (STD) 形式は先頭の BANK の npts 点だけを読むので連結は起きない (FXYE だけ検める)。
+    if spec.data_format.upper() == "FXYE":
+        text = Path(spec.data_path).read_text(encoding="utf-8", errors="replace")
+        if (count := _bank_count(text)) > 1:
+            found.append(f"データ {spec.data_path} に BANK が {count} 本")
+    path = Path(spec.instrument_path)
+    if path.suffix.lower() == ".instprm":
+        keys = [
+            line.partition(":")[0].strip()
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if ":" in line and not line.lstrip().startswith("#")
+        ]
+        repeated = sorted({k for k in keys if keys.count(k) > 1})
+        if repeated:
+            found.append(f"装置ファイル {spec.instrument_path} に同じキーが複数 ({', '.join(repeated)})")
+    if found:
+        raise TopasInputError(
+            "TOPAS 経路は 1 バンクのファイルしか読めません (バンクを選べず、データは全バンクを連結・"
+            "装置は最後のバンクの値になる): " + " / ".join(found)
+            + "。そのバンクだけのファイルにして渡すか、backend='gsasii' で bank を指定してください"
+        )
+
+
 def histogram_to_topas(
     spec: HistogramSpec,
     *,
@@ -349,6 +496,7 @@ def histogram_to_topas(
     from ..reference.io import load_pattern_with_esd
 
     work = Path(workdir)
+    _check_single_bank(spec)
     instrument = read_instrument(spec.instrument_path)
     # 【σ はファイルのものを使う】: 捨てて √y を書くと、σ ≠ √y のデータ (ビン幅で割った
     #   GSAS 形式の TOF・規格化済みデータ) で GSAS-II と重みが食い違う (#179)。

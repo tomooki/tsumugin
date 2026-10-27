@@ -16,6 +16,7 @@ import pytest
 from tsumugin.autorietveld.model import (
     Geometry,
     HistogramSpec,
+    InstrumentProfile,
     PhaseSpec,
     Radiation,
     RefinementStage,
@@ -2018,6 +2019,28 @@ def test_absorber_layers_are_refused_before_any_refinement(stub_driver):
     hist = replace(_histogram(), absorber_layers=(AbsorberLayer(thickness_cm=0.2, mu_cm=0.4),))
     with pytest.raises(TopasInputError, match="absorber_layers"):
         eng.run_topas_rietveld([hist], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert calls == []
+
+
+@pytest.mark.parametrize("changes", [
+    {"absorption": 0.7},
+    {"instrument_profile": InstrumentProfile(values={"U": 1.0, "W": 2.0})},
+    {"profile_bounds": {"U": (0.0, None)}},
+    {"bank": 2},
+], ids=lambda c: next(iter(c)))
+def test_histogram_fields_topas_ignored_are_refused_before_any_refinement(stub_driver, changes):
+    """吸収の初期値・実測の装置分解能・装置パラメータの拘束・TOF のバンクは TOPAS が読まない。
+
+    以前は黙って捨てて完走していた: 装置分解能を固定したつもりで U,V,W が解放される・
+    2 番目のバンクを頼んで先頭のバンクを解く、が Rwp にも note にも現れない。
+    **2 本目のヒストグラムだけ**に指定しても止まること (先頭だけ検めない)。
+    """
+    from tsumugin.errors import TopasInputError
+
+    calls = stub_driver([30.0])
+    hists = [_histogram(), replace(_histogram(), **changes)]
+    with pytest.raises(TopasInputError, match=next(iter(changes))):
+        eng.run_topas_rietveld(hists, [_phase()], recipe=_stages(("S0", 30.0)))
     assert calls == []
 
 

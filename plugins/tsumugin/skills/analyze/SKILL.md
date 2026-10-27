@@ -166,6 +166,20 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
     無い等) は `error_type: "TopasInputError"` — エラー文が原因を名指すので入力を直す。
   - 相の `temperature` は**どちらのエンジンも読まない**。ヒストグラム間の温度差は
     `histograms[].temperature` に入れる。
+- **ヒストグラムの指定 (`histograms[]`) のうち TOPAS が読まないものは精密化の前に
+  `error_type: "TopasInputError"` で止まる** (エラー文がヒストグラムの索引と欄を名指す。該当する欄は
+  1 度に全部並ぶ): `absorption` (吸収の**初期値** — 0 以外。TOPAS の `absorption` 段は µR=0.5 から
+  始める) / `instrument_profile` (標準試料で実測した装置分解能での固定, #38) / `profile_bounds`
+  (装置パラメータの物理拘束) / `bank` (2 以降 — TOPAS はバンクを選べない。省略・1 は通る) /
+  `absorber_layers` (operando セルの吸収層)。これらが要る解析は **GSAS で回す** (`bank` は
+  そのバンクだけのファイルにして渡してもよい)。**複数バンクのファイル** (BANK が 2 本以上の FXYE・
+  同じキーが繰り返す `.instprm`) も `TopasInputError` で止まる — TOPAS の読み手は FXYE の全バンクを
+  1 本に連結し、`.instprm` は最後のバンクの値で上書きするので、`bank` を省いても 1 にしても
+  GSAS と同じデータにならない。⚠ **2026-10-27 より前の TOPAS 経路はこの 4 欄
+  (`absorber_layers` 以外) を黙って捨てて完走していた** — 装置分解能を固定したつもりの古い TOPAS
+  結果は U,V,W が解放されていた・2 番目のバンクを頼んだ結果は先頭のバンクを解いていたので、
+  **回し直す**。同じ意味で効くのは `two_theta_limits` / `excluded_regions` / `weight` /
+  `temperature` / `data_format` と装置ファイル。
 - 段階フラグは**全て翻訳できる**が、条件が合わない指定は**明示的に失敗して revert される**
   (黙って無視されない)。段の `note` に `UnsupportedStageFlagError` が出る。
   - `hydrostatic_strain` は **joint (複数ヒストグラム) 専用**。単一ヒストグラムでは格子

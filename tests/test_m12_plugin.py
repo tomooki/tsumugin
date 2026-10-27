@@ -266,6 +266,25 @@ def test_topas_phase_spec_refusal_is_documented(analyze_text: str):
     assert "回し直す" in section, "以前の TOPAS 結果が凍結を無視していたことの扱いが無い"
 
 
+def test_topas_histogram_refusals_match_the_implementation(analyze_text: str):
+    """TOPAS が読まないヒストグラムの欄 (`HISTOGRAM_SPEC_FIELDS` の ``refused``) が TOPAS 節に並ぶ。
+
+    以前の TOPAS 経路は ``instrument_profile`` 等を黙って捨てていた — ③ が「装置分解能を固定した」と
+    読んで TOPAS に回すと、U,V,W は解放されたまま。拒否する欄は**実装から**引く。
+    """
+    from tsumugin.topas.instrument import HISTOGRAM_SPEC_FIELDS
+
+    section = _topas_constraints_section(analyze_text)
+    refused = [name for name, (kind, _note) in HISTOGRAM_SPEC_FIELDS.items() if kind == "refused"]
+    assert refused, "拒否する欄が無い (分類表が空になった)"
+    for name in refused:
+        assert f"`{name}`" in section, f"histograms[].{name} の拒否が TOPAS 節に書かれていない"
+    assert "`histograms[]`" in section
+    assert "回し直す" in section.split("`histograms[]`", 1)[1], "古い TOPAS 結果の扱いが無い"
+    # bank を省いても 1 にしても、複数バンクのファイルは GSAS と同じデータにならない (連結/上書き)。
+    assert "複数バンクのファイル" in section, "複数バンクのファイルが止まることが書かれていない"
+
+
 def test_label_refusal_is_documented_for_both_engines(analyze_text: str):
     """相の指定のラベル検査は**両エンジン共通** (`autorietveld.model.check_phase_spec_labels`)。
 
