@@ -1609,3 +1609,21 @@ def test_make_runner_gsas_refuses_series_fixed_values_at_construction(kwargs):
     with pytest.raises(UnsupportedHistogramSpecError, match=next(iter(kwargs))):
         make_runner(instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
                     geometry=Geometry.BRAGG_BRENTANO, **kwargs)
+
+
+def test_only_the_topas_runner_declares_frame_parallelism():
+    """TOPAS の runner はフレームごとに別の作業ディレクトリ・別の tc.exe なので並列にしてよい。
+
+    GSAS-II の scriptable はプロセス内の大域状態を持つので申告しない (`insitu._parallel`)。
+    """
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+    from tsumugin.topas.symmetry import prepare_space_groups
+
+    kw = dict(instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+              geometry=Geometry.BRAGG_BRENTANO)
+    topas = make_runner(backend="topas", **kw)
+    gsas = make_runner(backend="gsasii", **kw)
+    assert topas._parallel_safe is True and topas.prepare_parallel is prepare_space_groups
+    assert not getattr(gsas, "_parallel_safe", False)
+    assert getattr(gsas, "prepare_parallel", None) is None

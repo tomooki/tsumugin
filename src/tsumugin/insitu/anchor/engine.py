@@ -143,10 +143,15 @@ def _run_anchored_sequential(
     from ..engine import _warn_runner_constraint_mismatch
 
     _warn_runner_constraint_mismatch(runner, charge_constraint, warnings)
+    # 【フレーム並列 (#249)】: 互いの結果を使わない精密化 (アンカーの確定・区間の前方/後方) だけを
+    #   並列にする。並列にしてよいと申告した runner (TOPAS) だけ — 他は逐次に落として警告する。
+    from .._parallel import effective_workers, ordered_map
+
+    workers = effective_workers(cfg.max_workers, runner, warnings)
 
     anchors = extract_anchors(
         frames, base, runner=runner, identifier=identifier, cfg=cfg,
-        charge_constraint=charge_constraint, warn_sink=warnings,
+        charge_constraint=charge_constraint, warn_sink=warnings, max_workers=workers,
     )
     for a in anchors:
         ledger.append("m10_anchor", {
@@ -200,9 +205,18 @@ def _run_anchored_sequential(
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
     onsets: dict[str, int] = {}  # 新相 → onset フレーム (crossover 由来)
 
+    def run_pass(task: "tuple[object, str]") -> "tuple[dict, list[str]]":
+        seg_, direction = task
+        sink: list[str] = []  # タスクごとに集めて入力の順で合流する (警告の順を逐次と同じにする)
+        refine = refine_segment_forward if direction == "forward" else refine_segment_backward
+        return refine(seg_, frames, runner, charge_constraint, sink), sink
+
+    # 区間の前方/後方パスはそれぞれアンカーから出発する独立な逐次 → 区間 × 方向で並列にできる。
+    tasks = [(seg, direction) for seg in segments for direction in ("forward", "backward")]
+    passes = iter(ordered_map(run_pass, tasks, max_workers=workers))
     for seg in segments:
-        fwd = refine_segment_forward(seg, frames, runner, charge_constraint, warnings)
-        bwd = refine_segment_backward(seg, frames, runner, charge_constraint, warnings)
+        (fwd, fwd_warnings), (bwd, bwd_warnings) = next(passes), next(passes)
+        warnings.extend((*fwd_warnings, *bwd_warnings))
         choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)

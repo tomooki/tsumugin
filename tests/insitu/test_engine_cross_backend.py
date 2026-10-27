@@ -98,3 +98,77 @@ def test_topas_series_follows_the_dehydration_into_delta():
     assert last.phase_fractions["delta"] > 0.6
     assert last.rwp < 10.0
     assert [f.backend for f in result.frames] == ["topas", "topas"]
+
+
+@requires_cateo3
+@pytest.mark.topas
+def test_topas_anchored_series_in_parallel_matches_serial_and_is_faster(tmp_path):
+    """実 tc.exe: アンカー双方向解析を並列に回しても**逐次とビット同一**で、壁時計は短くなる (#249)。
+
+    030 を 3 枚・180 を 3 枚並べ、両端をアンカーにする (030 = alpha、180 = alpha+delta)。並列になるのは
+    アンカー 2 本の確定と区間の前方/後方パス 2 本。tc.exe は 1 スレッドで決定論的なので、並列の
+    結果は逐次と同じでなければならない。成果物は系列の run ディレクトリにフレーム・方向ごとに残る
+    (worker スレッドに文脈が届かないと run ディレクトリの外へ散るか、名前が衝突する)。
+    """
+    import time
+
+    from tsumugin.autorietveld.model import Geometry, PhaseSpec, Radiation
+    from tsumugin.gpxstore import read_manifest
+    from tsumugin.insitu import FrameSpec, make_runner
+    from tsumugin.insitu.anchor import run_anchored_sequential
+    from tsumugin.insitu.anchor.model import AnchorConfig
+
+    alpha = PhaseSpec(str(_CATEO3 / "alpha_CaTeO3_H2O.cif"), "alpha", format_hint="CIF")
+    delta = PhaseSpec(str(_CATEO3 / "delta_CaTeO3.cif"), "delta", format_hint="CIF")
+    files = ["030"] * 3 + ["180"] * 3
+    frames = [
+        FrameSpec(str(_CATEO3 / f"NB-LM01MO_{name}.XRDML"), axis_value=float(i),
+                  data_format="XRDML", two_theta_limits=(12.0, 70.0))
+        for i, name in enumerate(files)
+    ]
+
+    def identifier(frame):
+        i = int(frame.axis_value)
+        if i == 0:
+            return (1.0, (alpha,))
+        if i == len(files) - 1:
+            return (1.0, (alpha, delta))
+        return (0.0, (alpha,))
+
+    def run(workers: int, gpx_dir):
+        runner = make_runner(
+            backend="topas", instrument_path=str(_INSTR), radiation=Radiation.XRAY_LAB,
+            geometry=Geometry.BRAGG_BRENTANO, max_cyc=20, background_coeffs=24,
+        )
+        start = time.perf_counter()
+        result = run_anchored_sequential(
+            frames, [alpha], runner=runner, identifier=identifier,
+            cfg=AnchorConfig(max_workers=workers), gpx_dir=str(gpx_dir),
+        )
+        return result, time.perf_counter() - start
+
+    serial, t_serial = run(1, tmp_path / "serial")
+    parallel, t_parallel = run(4, tmp_path / "parallel")
+
+    def digest(result):
+        return [(f.frame_index, f.rwp, f.phase_names, f.refined_cells, f.phase_fractions)
+                for f in result.frames]
+
+    assert digest(parallel) == digest(serial)
+    assert parallel.warnings == serial.warnings
+    assert all(not f.refine_failed for f in parallel.frames)
+    assert t_parallel < 0.8 * t_serial, (t_serial, t_parallel)
+
+    def artifacts(root):
+        """系列の run ディレクトリ (1 つだけのはず) の索引に載った成果物の名前 (run ディレクトリ相対)。"""
+        manifests = list(root.rglob("manifest.jsonl"))
+        assert len(manifests) == 1, manifests
+        run_dir = manifests[0].parent
+        names = [str(Path(e["path"]).relative_to(run_dir)) for e in read_manifest(str(run_dir))]
+        assert all((run_dir / n).exists() for n in names)
+        return sorted(names)
+
+    serial_names, parallel_names = artifacts(tmp_path / "serial"), artifacts(tmp_path / "parallel")
+    assert parallel_names == serial_names, "並列の成果物の名前が逐次と違う (文脈が worker に届いていない)"
+    assert len(set(parallel_names)) == len(parallel_names)
+    print(f"serial {t_serial:.1f}s / parallel {t_parallel:.1f}s")

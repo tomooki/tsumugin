@@ -1746,6 +1746,9 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
     "anchor_config.hysteresis_frames": (
         BASIS_FREE, "相 death 判定のヒステリシス窓 (連続本数, int)。フレーム数であり相分率ではない"
     ),
+    "anchor_config.max_workers": (
+        BASIS_FREE, "独立な精密化を並列に回す本数 (int, #249; TOPAS の runner だけ)。相分率ではない"
+    ),
 }
 
 #: spec 名 → (spec dict を受ける変数名, その dict からキーを**読む** ② 関数群)。手組み spec 用の

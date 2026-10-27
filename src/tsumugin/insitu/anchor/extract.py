@@ -161,8 +161,13 @@ def extract_anchors(
     cfg: AnchorConfig = AnchorConfig(),
     charge_constraint: "ChargeConstraintConfig | None" = None,
     warn_sink: "list[str] | None" = None,
+    max_workers: int = 1,
 ) -> tuple[Anchor, ...]:
     """確定アンカー列 (フレーム順) を返す。
+
+    ``max_workers`` > 1 なら段階 B の候補を並列に精密化する (候補どうしは互いの結果を使わない;
+    `insitu._parallel`)。結果と警告の順は逐次と同じ。並列にしてよいかの判定は呼び出し側
+    (`_parallel.effective_workers`)。
 
     - **identifier=None** (相同定無効, REQ-1004): frame 0 を単一 fallback アンカーとし M9 前方単一パスに縮退。
     - **段階 A**: 各フレームの (信頼度, 相集合) を identifier で得る。
@@ -196,15 +201,28 @@ def extract_anchors(
             specs = tuple(out[1]) or base
         screened.append((i, conf, specs))
 
-    # 段階 B: 高信頼候補のみ実構造 Rietveld で確認
-    anchors: list[Anchor] = []
-    for i, conf, specs in screened:
-        if conf < cfg.anchor_confidence_min:
-            continue
-        a = _refine_anchor(
+    # 段階 B: 高信頼候補のみ実構造 Rietveld で確認 (候補どうしは独立 → 並列にできる)
+    from .._parallel import ordered_map
+
+    candidates = [(i, conf, specs) for i, conf, specs in screened if conf >= cfg.anchor_confidence_min]
+    prepare = getattr(runner, "prepare_parallel", None)
+    if max_workers > 1 and len(candidates) > 1 and prepare is not None:
+        # 並列の精密化が共有キャッシュ (TOPAS の ``Sg/``) を同時に書かないよう、先に逐次で用意する。
+        prepare([spec for _, _, specs in candidates for spec in specs])
+
+    def refine(candidate: "tuple[int, float, tuple[PhaseSpec, ...]]") -> "tuple[Anchor, list[str]]":
+        i, conf, specs = candidate
+        sink: list[str] = []  # タスクごとに集めて入力の順で合流する (警告の順を逐次と同じにする)
+        anchor = _refine_anchor(
             i, frames[i], specs, runner, confidence=conf,
-            charge_constraint=charge_constraint, warn_sink=warn_sink,
+            charge_constraint=charge_constraint, warn_sink=sink,
         )
+        return anchor, sink
+
+    anchors: list[Anchor] = []
+    for a, sink in ordered_map(refine, candidates, max_workers=max_workers):
+        if warn_sink is not None:
+            warn_sink.extend(sink)
         # 高温/時間系列では室温 CIF 基準の validity が正当な格子伸長を fail するため既定で課さない
         # (M9 H1 と同根)。Rwp + 信頼度でアンカーを確定する。
         if a.rwp <= cfg.anchor_rwp_max and (not cfg.require_anchor_validity or a.validity_passed):

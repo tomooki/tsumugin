@@ -25,7 +25,9 @@ x と z のみ解放、y は 1/4 に固定。
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
+from typing import TYPE_CHECKING, Sequence
 
 # 射影の本体はバックエンド非依存 (GSAS 経路も使う)。ここは同じ実体を再エクスポートする。
 from ..site_symmetry import (
@@ -41,11 +43,15 @@ from ..site_symmetry import (
     snap_to_special_position,
 )
 
+if TYPE_CHECKING:
+    from ..autorietveld.model import PhaseSpec
+
 __all__ = [
     "SITE_MERGE_TOLERANCE",
     "CoordTie",
     "SiteCoordClasses",
     "ensure_symops",
+    "prepare_space_groups",
     "fixed_coord_axes",
     "free_coord_axes",
     "parse_symop",
@@ -128,6 +134,41 @@ def ensure_symops(
     found = read_sg_symops(space_group)
     if found or not generate:
         return found
+    with _SG_LOCK:
+        # 【生成は 1 本ずつ】 (#249 のフレーム並列): 同じ空間群を 2 つのスレッドが同時に生成すると、
+        #   片方が書きかけの ``.sg`` を読みうる。ロックを取った後にもう一度読む (先に生成された)。
+        return read_sg_symops(space_group) or _generate_and_read(space_group)
+
+
+#: ``Sg/`` の生成を直列にするロック (プロセス内のスレッド間)。
+_SG_LOCK = threading.Lock()
+
+
+def prepare_space_groups(phases: "Sequence[PhaseSpec]") -> None:
+    """並列に精密化する前に、相の空間群の ``Sg/<sg>.sg`` を**逐次で**用意する (#249)。
+
+    TOPAS は精密化のたびに ``Sg/`` を育てる (無ければ sgcom6 で生成して書く)。CIF が対称操作を
+    持っていても INP の ``space_group`` は ``Sg/`` を引くので、**まだ無い空間群を複数の tc.exe が同時に
+    生成すると書きかけのファイルを読み合いうる**。先に 1 本ずつ作っておけば、並列の tc.exe は
+    読むだけになる。読めない CIF は飛ばす (精密化の側が同じ CIF で正しく止まる)。
+    """
+    from ..autorietveld.cif_normalize import read_structure_cif
+    from .structure import to_topas_spacegroup
+
+    for spec in phases:
+        try:
+            structure = read_structure_cif(spec.structure_path)
+        except Exception:  # noqa: BLE001 — 精密化側が同じ入力で止まる (ここで先に落とさない)
+            continue
+        sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
+        try:
+            ensure_symops(sg, (), generate=True)  # 既にあれば読むだけ (生成しない)
+        except Exception:  # noqa: BLE001 — 同上 (TopasSymmetryError は精密化側が送出する)
+            continue
+
+
+def _generate_and_read(space_group: str) -> "tuple[str, ...]":
+    """``Sg/<sg>.sg`` を生成して読む (`ensure_symops` の生成部分; ロックの中で呼ぶ)。"""
     from ..errors import TopasSymmetryError
 
     # 【成否は「Sg/ から読めるか」で決める】: 探査の目的はファイルであって精密化ではない。

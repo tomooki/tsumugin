@@ -1113,6 +1113,13 @@ def make_runner(
     # 照合用の自己申告 (`make_gsas_runner` と同じ): 拘束は消費しない (無効な設定か None のみ)。
     runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
     runner._backend = key  # type: ignore[attr-defined]
+    # 【フレーム並列してよい】 (#249): フレームごとに別の作業ディレクトリ (TemporaryDirectory) と
+    #   別の tc.exe プロセスで回るので、独立な精密化を並列にしてよい (`insitu._parallel`)。
+    runner._parallel_safe = True  # type: ignore[attr-defined]
+    # 並列にする前に相の空間群の ``Sg/`` を逐次で用意する (並列の tc.exe が同時に生成しないように)。
+    from ..topas.symmetry import prepare_space_groups
+
+    runner.prepare_parallel = prepare_space_groups  # type: ignore[attr-defined]
     return runner
 
 
