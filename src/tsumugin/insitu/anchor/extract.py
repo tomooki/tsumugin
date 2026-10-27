@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Callable
 from ...autorietveld.model import AutoRietveldResult, PhaseSpec, coerce_cell_esd
 from ...gpxstore import child_context, gpx_context
 from ..model import Cell, ChargeConstraintConfig, FrameSpec
+from ..engine import _artifact_of
 from .model import Anchor, AnchorConfig
 
 if TYPE_CHECKING:  # 型注釈のみ (実行時 import を避け reference 依存を持たない)
@@ -147,7 +148,7 @@ def _refine_anchor(
         phase_fractions=fracs, confidence=float(confidence), validity_passed=res.validity.passed,
         n_obs=int(getattr(res, "n_obs", 0)), fallback=fallback,
         phase_weight_fractions=wfracs, phase_weight_fraction_esd=wfrac_esd, cell_esd=cesd,
-        alkali=alkali, ab_check=ab_check, gpx_path=str(getattr(res, "gpx_path", "") or ""),
+        alkali=alkali, ab_check=ab_check, **_artifact_of(res),  # type: ignore[arg-type]
     )
 
 

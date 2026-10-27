@@ -61,7 +61,9 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
   理由ごと書き、残す成果物は書ける場所へ移す。`repair_frames` の退避は `ledger_entries` の
   `m9_gpx_fallback` 行に出る。
 - **どのフレームがどれか**: 返り値の **`frames[].gpx_path`**。任意のフレームへ
-  `mem_density` を掛けるとき・fit を開き直すときはここを使う。
+  `mem_density` を掛けるとき・fit を開き直すときはここを使う。TOPAS で回したフレームは
+  `gpx_path` が `""` で、**`frames[].project_path`** (TOPAS のプロジェクトディレクトリ) に残る
+  (CSV にも `project_path` / `backend` 列がある)。
 - **なぜ棄却された fit まで残すのか**: 相分率 ~0 の棄却が「残差を説明できない相」なのか
   「セルがずれて説明**できなかった**相」なのかは Rwp と相分率だけでは切れない。M10 の
   bic crossover も**採られなかった方向**が残っていないと検算できない。
@@ -144,6 +146,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `max_cyc` | 各段階の最大精密化サイクル数 (既定 12)。収束が遅い/振動する系で増やす |
 | `recipe` | **段階解放レシピの全置換** (Issue #114)。`[{"label": str, "flags": {...}, "note": str}, ...]` の列。指定すると既定の `build_recipe` (7 段階) を**使わず**このレシピをそのまま使う (`analyze` skill の `auto_rietveld.stages` = 既定への**追加**とは違う — こちらは丸ごと差し替え)。operando 系列で不要な段階を省いた軽量レシピを注入する用途 (Issue #52)。省略 (既定) なら従来通り |
 | `auto_freeze_minor_cells` | **`phase_fractions` (= Scale) 基準の閾値 (float, 例 0.2)。bool ではない** — **Scale** が閾値未満の相のセルを自動凍結する。少数相のセルを解放すると計量相関で発散し分率が崩壊する (#80)。個別に凍結するなら `PhaseSpec.refine_cell=False` (手動が自動に優先)。⚠ **wt% ではない → 下記** |
+| `backend` | 精密化エンジン。省略/`null` = GSAS-II、`"topas"` = Bruker TOPAS (**下の「どのエンジンで系列を回すか」**)。未知名は `UnknownBackendError`、文字列でない値は `ValueError` の error dict |
 
 > ### ⚠ 分率の閾値は**すべて Scale 基準** — wt% で考えて数字を決めない
 >
@@ -163,6 +166,40 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 > `phase_id` の `frac_min` (新相採用の最小分率, 既定 0.02) も **Scale** 基準である。
 > `check_phase_set` / `repair_frames` の分率系の閾値 (`min_amplitude` / `frac_delta`) も同じく
 > Scale 基準である (各ツールの出力 `fraction_basis` がそれを明示する)。
+
+### 1′. どのエンジンで系列を回すか (`instrument.backend`)
+
+既定は GSAS-II。`instrument` に `"backend": "topas"` を足すと、`sequential_rietveld` /
+`anchored_sequential` / `repair_frames` の全フレームを TOPAS で回す (#249)。
+
+**手順**: `list_refinement_backends` で `topas.available` が `true` か確かめる →
+`instrument={"path": ..., "backend": "topas", ...}` → 返り値の **`frames[].backend` が全部 `"topas"`**
+であることを検算する (注入した runner など属性を持たない経路は `""`)。
+
+**TOPAS で回すのはこういうとき**:
+
+- **GSAS の系列結果がエンジンに依存しないかを確かめる** — 同じ相集合・同じ CIF で系列全体を
+  TOPAS でもう一度回し、相列・格子・相分率の**傾向**が一致するかを見る。実例 (NaK operando
+  754 枚): 結論 (Na 共挿入なし) は一致したが、単斜晶の K 量で 0.06-0.08、正方晶の wt で
+  0.03-0.05 の**エンジン依存の系統差**が出た。系統差があることを報告し、片方の値を黙って採らない。
+- GSAS-II では乗り切らない線幅・微細構造に TOPAS 固有のモデルが要る (`analyze` skill と同じ理由)。
+
+**TOPAS では使えないもの (黙って外さず error で止まる)**:
+
+- `charge_constraint` (FR-318 の電気化学制約) — runner を組む時点で error dict。電気化学制約付きの
+  系列は GSAS-II で回す。
+- フレームの `absorber_layers` (operando セルの電解液/窓材の吸収層) — そのフレームを回す時点で
+  `TopasInputError`。
+- `recipe` の段フラグのうち TOPAS が GSAS と同じ意味で翻訳できない名前・値 — 精密化の前に止まる。
+  **既定レシピもエンジンごと**に違う (TOPAS は格子より先にプロファイル): `recipe` を省けば
+  TOPAS 用の既定が使われる。GSAS 用に手で組んだ `recipe` をそのまま TOPAS に渡さない。
+
+**同じ意味で効くもの**: 直前フレームの格子 (`warm_start`)・相分率の種 (`warm_start_fractions`)・
+`auto_freeze_minor_cells` (**Scale 基準**も同じ — TOPAS の相ごとの scale を和 = 1 に正規化して比べる)。
+
+**成果物**: TOPAS のフレームは `.gpx` ではなく**ディレクトリ** (INP/.out/results.txt) が
+**`frames[].project_path`** に残る (`gpx_path` は `""`)。MEM (`mem_density` 等) は `.gpx` を要求するので
+TOPAS のフレームには掛けられない — 掛けるなら同じフレームを GSAS-II で回す。
 
 ### 2. 新相自動同定を設定する
 
@@ -518,6 +555,11 @@ scale/wt_frac/wt_frac_esd) + **`gpx_path`** (そのフレームの fit) — `sca
 ## 禁止事項
 
 - **Rwp が良いことを根拠に相集合を正しいと結論しない**。実データの失敗は Rwp 8% で起きた。
+- **系列・区間・修復の途中でエンジンを混ぜない** (`instrument.backend`)。エンジンを跨いだ Rwp/BIC は
+  比べられない — `repair_frames` も `check_phase_set` 後の再実行も**系列を回したのと同じ `backend`** で
+  回す。混ざっていないかは `frames[].backend` で確かめる。`repair_frames` は系列と違うエンジン・
+  エンジンが混ざった系列を**精密化の前に error dict で止める** (`instrument` に `backend` を書き忘れると
+  GSAS 既定になり、TOPAS の系列ならここで止まる — 系列と同じ `backend` を足して呼び直す)。
 - **`phase_fractions` (Scale) を wt% として報告しない** (実測 1.39-1.62 倍誤る。**倍率はフレーム
   毎に違うので換算係数で直せない**)。出版値は
   `phase_weight_fractions` ± `phase_weight_fraction_esd`。

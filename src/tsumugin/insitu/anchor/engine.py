@@ -45,6 +45,8 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
         # FR-318: 段階 B で事前計算した alkali 診断を展開 (機能無効なら空 = 既定値)。
         **dict(anchor.alkali),  # type: ignore[arg-type]
         gpx_path=anchor.gpx_path,
+        project_path=anchor.project_path,
+        backend=anchor.backend,
     )
 
 

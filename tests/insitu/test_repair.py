@@ -727,3 +727,28 @@ def test_repair_trials_share_one_run_dir(tmp_path):
     assert seen, "修復試行が 1 回も走っていない"
     assert {r for r, _, _ in seen} == {"repair"}
     assert len({d for _, _, d in seen}) == 1, f"run ディレクトリが割れている: {seen}"
+
+
+
+def test_repair_carries_the_topas_project_of_the_adopted_trial():
+    """TOPAS で修復した fit は `project_path` に残る (#249)。`gpx_path` だけだと "" になり開けない。"""
+    from dataclasses import replace
+
+    frames = _base_frames(5)
+    fr_results = tuple(
+        _frame(i, r, {"alpha": 1.0}, cells=GOOD_CELL) for i, r in enumerate([8.0, 8.0, 15.0, 8.0, 8.0])
+    )
+    result = SequentialRietveldResult(frames=fr_results)
+    disc = detect_discontinuities(result, rwp_delta=1.8)
+    ledger = Ledger()
+
+    def runner(frame, phases, initial_cells):
+        return replace(
+            _result(rwp=7.0, cells=GOOD_CELL, fractions={"alpha": 1.0}),
+            backend="topas", project_path="runs/repair-f2",
+        )
+
+    report = repair_isolated(frames, result, [ALPHA], runner, disc, ledger=ledger)
+    assert report.repairs[0].project_path == "runs/repair-f2"
+    adopted = [e.payload for e in ledger.entries if e.kind == "insitu_repair_adopted"]
+    assert adopted[0]["project_path"] == "runs/repair-f2"

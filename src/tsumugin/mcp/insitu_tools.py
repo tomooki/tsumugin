@@ -67,6 +67,10 @@ _SEQ_CSV_COMMON_COLUMNS = [
     #   "" = 未保存 (save_gpx=false / 保存無効)。
     "gpx_path",
 ]
+#: 相ごと列の**後ろ**に置く列 (#249: TOPAS の成果物と使ったエンジン)。TOPAS の fit は .gpx ではなく
+#: ディレクトリに残るので `gpx_path` 列だけだと TOPAS の系列は全行が空欄になる。末尾に足すのは、
+#: 既存の列 (相ごと列を含む) の位置をずらさないため — 位置で読む下流を壊さない。
+_SEQ_CSV_TRAILING_COLUMNS = ["project_path", "backend"]
 #: 相ごと列の接尾辞。``refined_cells``/``cell_esd`` は (a,b,c,α,β,γ) の先頭 3 (a,b,c) のみを
 #: CSV へ出す (M2 Trajectory と同じ設計裁量 — 角度 σ は CSV 列を肥大させないため JSON 側で見る)。
 #: M2 の ``sigma_source``/lifecycle 3 列 (birth_frame/death_frame/confidence) は含めない —
@@ -117,6 +121,7 @@ def _seq_csv_header(phase_refs: Sequence[str]) -> list[str]:
     columns = list(_SEQ_CSV_COMMON_COLUMNS)
     for ref in phase_refs:
         columns.extend(f"{ref}.{suffix}" for suffix in _SEQ_CSV_PHASE_SUFFIXES)
+    columns.extend(_SEQ_CSV_TRAILING_COLUMNS)
     return columns
 
 
@@ -153,6 +158,7 @@ def _seq_csv_row(fd: Mapping[str, object], phase_refs: Sequence[str]) -> list[st
                 _seq_csv_num_cell(weight_esd.get(ref)),  # type: ignore[union-attr]
             ]
         )
+    row.extend(str(fd.get(key, "") or "") for key in _SEQ_CSV_TRAILING_COLUMNS)
     return row
 
 
@@ -242,6 +248,11 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   ③ が任意のフレームへ `mem_density` / `mem_rietveld_iterate` を掛ける、
                 #   あるいは後から fit を開き直すための**唯一の**ハンドル (§4.5 到達可能性)。
                 "gpx_path": str(f.gpx_path),
+                # 【TOPAS の成果物 (#249)】: TOPAS は `gpx_path` が "" でこちらにディレクトリが入る
+                #   (MEM は .gpx を要求するので混ぜない)。`backend` = 実際に回ったエンジン —
+                #   系列の途中でエンジンが混ざっていないかの検算に使う。
+                "project_path": str(f.project_path),
+                "backend": str(f.backend),
             }
             for f in result.frames
         ],
@@ -311,6 +322,9 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()
                     if v is not None
                 },
+                gpx_path=str(fd.get("gpx_path", "") or ""),
+                project_path=str(fd.get("project_path", "") or ""),
+                backend=str(fd.get("backend", "") or ""),
             )
         )
     return SequentialRietveldResult(
@@ -555,7 +569,7 @@ def _runner_from_instrument(
     `rietveld_tools` と共有する `_recipe_spec.stages_from_dicts` を使う (二重実装を避ける)。
     """
     from ..autorietveld.model import Geometry, Radiation
-    from ..insitu.engine import make_gsas_runner
+    from ..insitu.engine import make_runner
     from ._recipe_spec import stages_from_dicts
 
     afmc = spec.get("auto_freeze_minor_cells")
@@ -577,7 +591,16 @@ def _runner_from_instrument(
             "なります。既定レシピを使うなら recipe キーを省略してください"
         )
     recipe = stages_from_dicts(raw_recipe) if raw_recipe is not None else None  # type: ignore[arg-type]
-    return make_gsas_runner(
+    # 【精密化エンジン (#249)】: null/省略 = GSAS-II (既定)。型違いを既定へ黙って落とさない —
+    #   「TOPAS で回したつもりが GSAS だった」は結果の数字からは区別できない。未知名は
+    #   `make_runner` が UnknownBackendError で止める (② は error dict へ縮退する)。
+    backend = spec.get("backend")
+    if backend is not None and not isinstance(backend, str):
+        raise ValueError(
+            f"instrument.backend はエンジン名の文字列 ('gsasii' / 'topas') か null です: {backend!r}"
+        )
+    return make_runner(
+        backend=backend,
         instrument_path=_instrument_path_resolver(spec, frame_specs),
         radiation=_enum_from_value(Radiation, spec.get("radiation", "xray_lab"), "radiation"),
         geometry=_enum_from_value(Geometry, spec.get("geometry", "bragg_brentano"), "geometry"),
@@ -795,6 +818,14 @@ def sequential_rietveld(
           **使わず**このレシピをそのまま使う (`auto_rietveld` の ``stages`` = 既定への**追加**とは
           意味論が違う点に注意)。省略 (None, 既定) なら従来通り `build_recipe` が組む。不正な
           段階 spec は error dict へ縮退する
+        - ``backend``: 精密化エンジン (str|None, #249)。``null``/省略 = GSAS-II、``"topas"`` =
+          Bruker TOPAS (`list_refinement_backends` で可用性を確かめる)。TOPAS では既定レシピも
+          TOPAS 用 (`build_topas_recipe`: 格子より先にプロファイル) になり、``initial_cells`` /
+          分率の種 / ``auto_freeze_minor_cells`` は GSAS と同じ意味で効く。**TOPAS 未実装のもの
+          は黙って外さず error で止まる**: ``charge_constraint`` (FR-318) は runner を組む時点、
+          フレームの ``absorber_layers`` (セルの吸収層) はそのフレームを回す時点。``recipe`` の
+          段フラグも TOPAS が翻訳できない名前・値は精密化の前に止まる。未知名は
+          ``UnknownBackendError``、文字列でない値は ``ValueError`` の error dict
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``

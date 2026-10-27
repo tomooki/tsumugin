@@ -1191,3 +1191,61 @@ def test_repair_frames_degrades_a_phase_spec_error():
     )
     assert out.get("error_type") == "InvalidPhaseSpecError", out
     assert "Ox" in out["error"]
+
+
+
+# --- #249: 修復は系列と同じエンジンで (エンジンを跨いだ Rwp は比べられない) ---
+
+
+def _repair_inputs_on(backends):
+    """frames[].backend を指定した修復入力 (TOPAS で回した系列など)。"""
+    from dataclasses import replace
+
+    frame_specs = _base_frames(len(backends))
+    rwps = [8.0, 8.0, 15.0] + [8.0] * (len(backends) - 3)
+    fr_results = tuple(
+        replace(_frame(i, r, {"alpha": 1.0}, cells=GOOD_CELL), backend=b)
+        for i, (r, b) in enumerate(zip(rwps, backends))
+    )
+    result = seq_result_to_dict(SequentialRietveldResult(frames=fr_results))
+    return result, [f.to_dict() for f in frame_specs], [ALPHA.to_dict()]
+
+
+def test_repair_frames_refuses_a_runner_on_another_engine():
+    """TOPAS の系列を GSAS で修復しない — `backend` を書き忘れると GSAS の Rwp と TOPAS の Rwp を比べる。"""
+    result, frames, phases = _repair_inputs_on(["topas"] * 5)
+
+    out = repair_frames(result, frames, phases, instrument={"path": "x.instprm"})
+    assert out["error_type"] == "ValueError"
+    assert "backend" in out["error"] and "topas" in out["error"]
+
+
+def test_repair_frames_refuses_a_series_that_mixes_engines():
+    result, frames, phases = _repair_inputs_on(["topas", "topas", "gsasii", "topas", "topas"])
+
+    out = repair_frames(
+        result, frames, phases, instrument={"path": "x.instprm", "backend": "topas"}
+    )
+    assert out["error_type"] == "ValueError"
+    assert "混ざ" in out["error"]
+
+
+def test_repair_frames_on_the_same_engine_proceeds(monkeypatch):
+    """系列と同じ `backend` なら修復は走る (TOPAS の試行で採否を決める)。"""
+    calls = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        calls.append(kwargs)
+        return _autorietveld_result(7.0, GOOD_CELL, {"alpha": 1.0})
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    # フレームは XRDML 名 (実ファイルなし) — 変換は TOPAS の runner も通るので素通しにする。
+    monkeypatch.setattr("tsumugin.insitu.engine._xrdml_to_xye", lambda src, dst: None)
+    result, frames, phases = _repair_inputs_on(["topas"] * 5)
+
+    out = repair_frames(
+        result, frames, phases, instrument={"path": "x.instprm", "backend": "topas"}
+    )
+    assert "error" not in out, out
+    assert len(out["repairs"]) == 1
+    assert calls, "TOPAS で修復していない"

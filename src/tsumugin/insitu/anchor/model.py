@@ -124,6 +124,8 @@ class Anchor:
     :param gpx_path: 段階 B (アンカー確定) の精密化成果物パス ("" = 未保存)。アンカーフレームの
         成果物は Anchor 経由でしか出力フレームへ届かないための貫通フィールド
         (2026-08-20 規定「全解析で保存する」)。
+    :param project_path: 同じく TOPAS の成果物ディレクトリ (#249; GSAS なら "")。
+    :param backend: 段階 B を精密化したエンジン (#249; "" = 不明)。
     """
 
     frame_index: int
@@ -143,6 +145,8 @@ class Anchor:
     alkali: Mapping[str, object] = field(default_factory=dict)
     ab_check: Mapping[str, float] | None = None
     gpx_path: str = ""
+    project_path: str = ""
+    backend: str = ""
 
     @property
     def phase_names(self) -> tuple[str, ...]:

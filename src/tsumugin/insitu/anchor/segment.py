@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from ...autorietveld.model import PhaseSpec, coerce_cell_esd
 from ...gpxstore import child_context, gpx_context
+from ..engine import _artifact_of
 from .._warmstart import call_runner, seed_fractions
 from ..charge import alkali_fields
 from ..model import Cell, ChargeConstraintConfig, FrameRietveldResult, FrameSpec
@@ -91,7 +92,7 @@ def _frame_result(
         phase_weight_fractions=weight_fracs, phase_weight_fraction_esd=weight_frac_esd,
         cell_esd=cell_esd,
         **alkali,  # type: ignore[arg-type]
-        gpx_path=str(getattr(res, "gpx_path", "") or ""),
+        **_artifact_of(res),  # type: ignore[arg-type]
     )
 
 

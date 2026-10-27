@@ -38,7 +38,7 @@ from ..autorietveld.model import AutoRietveldResult, CellEsd, PhaseSpec
 from ..store.ledger import Ledger
 from ._warmstart import call_runner, seed_fractions
 from ..gpxstore import GpxContext, gpx_context, group_context
-from .engine import Runner, _publication_of
+from .engine import Runner, _artifact_of, _publication_of
 from .model import Cell, FrameRietveldResult, FrameSpec, SequentialRietveldResult
 
 
@@ -86,6 +86,7 @@ class FrameRepair:
     :param gpx_path: 採用した修復 fit の成果物パス ("" = 未保存)。修復は**元の系列結果を
         置き換える**ので、③ が修復後のフレームを MEM/再プロットに掛けるにはこちらを見る
         (2026-08-20 規定「全解析で保存する」)
+    :param project_path: 同じく TOPAS の成果物ディレクトリ (#249; GSAS なら "")
     """
 
     frame_index: int
@@ -97,6 +98,7 @@ class FrameRepair:
     phase_weight_fraction_esd: Mapping[str, float | None] = field(default_factory=dict)
     cell_esd: Mapping[str, CellEsd] = field(default_factory=dict)
     gpx_path: str = ""
+    project_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -483,7 +485,8 @@ def repair_isolated(
         # 比較に使った側の試行の成果物 ("" = 未保存)。採否どちらの台帳行にも同じ行の数字と並べて
         #   載せる — **棄却された修復**は `repairs[]` に現れないので、ここが唯一の直接ハンドル
         #   (相追加トライアル `m9_phaseid_trial` と同じ流儀)。
-        trial_gpx = str(getattr(trial, "gpx_path", "") or "")
+        artifact = _artifact_of(trial)
+        trial_gpx, trial_project = artifact["gpx_path"], artifact["project_path"]
         if rwp_after < rwp_before - rwp_tol:
             repairs.append(
                 FrameRepair(
@@ -501,6 +504,7 @@ def repair_isolated(
                     #   「その相は 0 wt%」という測定していない主張になる)。
                     **_publication_of(trial),  # type: ignore[arg-type]
                     gpx_path=trial_gpx,
+                    project_path=trial_project,
                 )
             )
             if ledger is not None:
@@ -512,6 +516,7 @@ def repair_isolated(
                         "rwp_after": rwp_after,
                         "source": source,
                         "gpx_path": trial_gpx,
+                        "project_path": trial_project,
                     },
                 )
         else:
@@ -526,6 +531,7 @@ def repair_isolated(
                         "rwp_after": rwp_after,
                         "source": source,
                         "gpx_path": trial_gpx,
+                        "project_path": trial_project,
                     },
                 )
 
