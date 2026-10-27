@@ -349,9 +349,8 @@ HISTOGRAM_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
     "data_format": ("honored", "`load_pattern_with_esd` の読み方"),
     "bank": (
         "refused",
-        "TOPAS 経路はバンクを選べず**1 バンクのファイル**しか受けない (省略/1 は通る。複数バンクの"
-        "ファイルは `_check_single_bank` が止める)。2 以降は GSAS で回すか、そのバンクだけのファイルに"
-        "して渡す",
+        "TOPAS 経路はバンクを選べず 1 バンクのファイルしか受けない (省略/1 は通る。複数バンクの"
+        "ファイルは変換の時点で止まる)。2 以降は GSAS で回すか、そのバンクだけのファイルにして渡す",
     ),
     "two_theta_limits": ("honored", "start_X / finish_X"),
     "excluded_regions": ("honored", "exclude"),
