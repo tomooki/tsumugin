@@ -1216,8 +1216,9 @@ def list_refinement_backends() -> dict:
     ③ が「今この環境でどのエンジンを ``backend`` 引数に渡せるか」を問える唯一の窓口。
     ``auto_rietveld`` / ``refine_with_revisions`` / ``discriminate`` に ``backend`` を渡す
     **前に**呼ぶこと。
-    (``sequential_rietveld`` / ``anchored_sequential`` は**まだ ``backend`` を受け取らない** —
-    operando 経路は GSAS-II 固定である。)
+    operando 経路 (``sequential_rietveld`` / ``anchored_sequential`` / ``repair_frames``) は
+    引数 ``backend`` を**持たず**、``instrument`` spec の ``"backend"`` キーで選ぶ (#249)。
+    FR-318 の ``charge_constraint`` と吸収層 ``absorber_layers`` は GSAS-II 専用 (TOPAS では error)。
 
     返り値: ``{"backends": {"gsasii": {"available": bool, "hint": str},
     "topas": {"available": bool, "tc_path": str|null, "home": str|null, "hint": str}},

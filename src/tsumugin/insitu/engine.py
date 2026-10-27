@@ -25,7 +25,7 @@ from ..errors import DuplicateAtomLabelError
 from ..gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 
 if TYPE_CHECKING:
-    from ..autorietveld.model import RefinementStage
+    from ..autorietveld.model import HistogramSpec, RefinementStage
     from ..autorietveld.residual_report import ResidualReport
 from ..reference.model import ReferencePhase
 from ..sequential.changepoint import ChangepointConfig, detect_changepoint
@@ -94,6 +94,21 @@ def _fractions_of(result: AutoRietveldResult, phase_names: Sequence[str]) -> dic
     if not fr and len(phase_names) == 1:
         return {phase_names[0]: 1.0}
     return {name: float(fr.get(name, 0.0)) for name in phase_names}
+
+
+def _artifact_of(result: object) -> dict[str, str]:
+    """精密化結果の成果物ハンドルと、実際に回ったエンジンをフレーム構築 kwargs へ写す (#249)。
+
+    GSAS は ``gpx_path`` (.gpx)、TOPAS は ``project_path`` (INP/.out を残したディレクトリ) —
+    `AutoRietveldResult` と同じ 2 本立て (MEM 経路が .gpx を要求するので混ぜない)。以前は
+    ``gpx_path`` だけを写しており、TOPAS の系列は全フレームの成果物ハンドルが "" になっていた。
+    フレームを組む経路 (M9 逐次・再精密化・M10 アンカー/区間・修復) はすべてこれを使う。
+    """
+    return {
+        "gpx_path": str(getattr(result, "gpx_path", "") or ""),
+        "project_path": str(getattr(result, "project_path", "") or ""),
+        "backend": str(getattr(result, "backend", "") or ""),
+    }
 
 
 def _publication_of(result: AutoRietveldResult) -> dict[str, object]:
@@ -442,7 +457,7 @@ def _run_sequential_rietveld(
                 #   機能無効なら空 dict = 既定値のまま (後方互換)。
                 **_alkali_of(frame, config.charge_constraint, active_names, result, warnings),  # type: ignore[arg-type]
                 # 【このフレームの成果物】: 保存は下流が済ませている (規定 2026-08-20)。
-                gpx_path=str(result.gpx_path or ""),
+                **_artifact_of(result),  # type: ignore[arg-type]
             )
         )
         ledger.append(
@@ -541,7 +556,7 @@ def _rebuild_frame(
         **alkali,  # type: ignore[arg-type]
         # 再精密化で置き換わったフレームは**その fit** の成果物を指す (古い方を指すと、
         # 報告している数値と開ける gpx が食い違う)。
-        gpx_path=str(getattr(res, "gpx_path", "") or ""),
+        **_artifact_of(res),  # type: ignore[arg-type]
     )
 
 
@@ -808,6 +823,7 @@ def _try_add_phase(
                 "refined_cell": meta.get("refined_cell"),
                 # 棄却されたトライアルの fit そのもの (規定「全解析で保存」)。"" = 未保存。
                 "gpx_path": str(trial.gpx_path or ""),
+                "project_path": _artifact_of(trial)["project_path"],
             },
         )
         # 受理基準を満たす中で最小 Rwp の候補を保持する (Dara 順でなく Rietveld フィットで選ぶ)。
@@ -901,11 +917,9 @@ def make_gsas_runner(
     `insitu.charge.plan_frame_constraint` で拘束 kwargs (占有率凍結シード/相間 EqnConstr) を
     組み立てて ``run_auto_rietveld`` へ渡す。None (既定) で従来動作 (非回帰)。
     """
-    import os
     import tempfile
 
     from ..autorietveld.engine import run_auto_rietveld
-    from ..autorietveld.model import HistogramSpec
     from ..autorietveld.recipe import build_recipe
 
     def runner(
@@ -914,24 +928,9 @@ def make_gsas_runner(
         initial_cells: "dict[str, Cell] | None",
         initial_fractions: "dict[str, float] | None" = None,
     ) -> AutoRietveldResult:
-        instr = instrument_path(frame) if callable(instrument_path) else instrument_path
-        limits = frame.two_theta_limits or two_theta_limits
         with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
-            data_path, data_format = frame.data_path, frame.data_format
-            if frame.data_format.upper() == "XRDML":
-                data_path = os.path.join(tmp, "frame.xye")
-                _xrdml_to_xye(frame.data_path, data_path)
-                data_format = "XYE"
-            hist = HistogramSpec(
-                data_path=data_path,
-                instrument_path=instr,
-                radiation=radiation,  # type: ignore[arg-type]
-                geometry=geometry,  # type: ignore[arg-type]
-                data_format=data_format,
-                two_theta_limits=limits,
-                excluded_regions=frame.excluded_regions,
-                temperature=frame.axis_value,
-                absorber_layers=frame.absorber_layers,
+            hist = _frame_histogram(
+                frame, tmp, instrument_path, radiation, geometry, two_theta_limits
             )
             recipe_ = (
                 recipe
@@ -962,6 +961,126 @@ def make_gsas_runner(
     # 報告側は plan を独立に再計算するため、**別の設定を持つ/消費しない runner** だと
     # 「報告された拘束 ≠ 実際に適用された拘束」の乖離が黙って起きる — エンジンがこの属性を
     # 照合して不一致に警告を出す (`_warn_runner_constraint_mismatch`)。
+    runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
+    return runner
+
+
+def _frame_histogram(
+    frame: FrameSpec,
+    workdir: str,
+    instrument_path: "str | Callable[[FrameSpec], str]",
+    radiation: object,
+    geometry: object,
+    two_theta_limits: "tuple[float, float] | None",
+) -> "HistogramSpec":
+    """1 フレームを精密化用の `HistogramSpec` にする (XRDML は ``workdir`` に XYE で落とす)。
+
+    エンジンに依存しない部分 — GSAS / TOPAS の runner が共有する (片方だけ直す事故を防ぐ)。
+    """
+    import os
+
+    from ..autorietveld.model import HistogramSpec
+
+    instr = instrument_path(frame) if callable(instrument_path) else instrument_path
+    data_path, data_format = frame.data_path, frame.data_format
+    if frame.data_format.upper() == "XRDML":
+        data_path = os.path.join(workdir, "frame.xye")
+        _xrdml_to_xye(frame.data_path, data_path)
+        data_format = "XYE"
+    return HistogramSpec(
+        data_path=data_path,
+        instrument_path=instr,
+        radiation=radiation,  # type: ignore[arg-type]
+        geometry=geometry,  # type: ignore[arg-type]
+        data_format=data_format,
+        two_theta_limits=frame.two_theta_limits or two_theta_limits,
+        excluded_regions=frame.excluded_regions,
+        temperature=frame.axis_value,
+        absorber_layers=frame.absorber_layers,
+    )
+
+
+def make_runner(
+    *,
+    backend: "str | None" = None,
+    instrument_path: str | Callable[[FrameSpec], str],
+    radiation: object,
+    geometry: object,
+    two_theta_limits: tuple[float, float] | None = None,
+    max_cyc: int = 12,
+    background_coeffs: int = 6,
+    recipe: "Sequence[RefinementStage] | None" = None,
+    auto_freeze_minor_cells: float | None = None,
+    charge_constraint: "ChargeConstraintConfig | None" = None,
+) -> Runner:
+    """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ。
+
+    ``backend`` は `autorietveld.backends` の語彙 (``None``/``"gsasii"`` = GSAS-II, ``"topas"``)。
+    **GSAS は `make_gsas_runner` そのもの**を返す (非回帰 — 既定経路を 1 行も変えない)。
+
+    TOPAS の runner は:
+
+    - 逐次の初期値 (``initial_cells`` / ``initial_fractions`` / ``auto_freeze_minor_cells``) を
+      `run_topas_rietveld` へ渡す (GSAS と同じ意味で効く)
+    - 既定レシピは **TOPAS 用** (`resolve_recipe_builder`): GSAS の既定レシピを TOPAS で回すと、
+      幅が合わないまま格子を解放して悪化する
+    - FR-318 の拘束 (``charge_constraint`` が有効) は**作る時点で拒否する** — TOPAS は占有率の
+      種付けも ChemComp 拘束も実装していない。黙って外すと、報告側は拘束を掛けたことにする
+    - 吸収層 (``FrameSpec.absorber_layers``) はフレームを回す時点で `run_topas_rietveld` が拒否する
+
+    :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
+    :raises TopasInputError: TOPAS で有効な ``charge_constraint`` を渡したとき
+    :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など)
+    """
+    from ..autorietveld.backends import normalize_backend, resolve_backend, resolve_recipe_builder
+    from ..autorietveld.stagepolicy import check_freeze_threshold
+
+    check_freeze_threshold(auto_freeze_minor_cells)
+    key = normalize_backend(backend)
+    if key == "gsasii":
+        return make_gsas_runner(
+            instrument_path=instrument_path, radiation=radiation, geometry=geometry,
+            two_theta_limits=two_theta_limits, max_cyc=max_cyc,
+            background_coeffs=background_coeffs, recipe=recipe,
+            auto_freeze_minor_cells=auto_freeze_minor_cells,
+            charge_constraint=charge_constraint,
+        )
+    run = resolve_backend(key)  # 未知名はここで UnknownBackendError
+    build = resolve_recipe_builder(key)
+    if charge_constraint is not None and charge_constraint.enabled:
+        from ..errors import TopasInputError
+
+        raise TopasInputError(
+            f"charge_constraint (FR-318 の電気化学制約) は backend={key!r} では未実装です。"
+            "拘束を外して回すと、報告側は拘束を掛けたことにしてしまうので止めます。"
+            "backend='gsasii' を使うか、charge_constraint を外してください"
+        )
+
+    import tempfile
+
+    def runner(
+        frame: FrameSpec,
+        phases: Sequence[PhaseSpec],
+        initial_cells: "dict[str, Cell] | None",
+        initial_fractions: "dict[str, float] | None" = None,
+    ) -> AutoRietveldResult:
+        with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
+            hist = _frame_histogram(
+                frame, tmp, instrument_path, radiation, geometry, two_theta_limits
+            )
+            recipe_ = (
+                recipe
+                if recipe is not None
+                else build([hist], list(phases), background_coeffs=background_coeffs)
+            )
+            return run(  # type: ignore[return-value]
+                [hist], list(phases), recipe=recipe_, max_cyc=max_cyc,
+                initial_cells=dict(initial_cells) if initial_cells else None,
+                initial_fractions=dict(initial_fractions) if initial_fractions else None,
+                auto_freeze_minor_cells=auto_freeze_minor_cells,
+            )
+
+    # 照合用の自己申告 (`make_gsas_runner` と同じ): 拘束は消費しない (無効な設定か None のみ)。
     runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
     return runner
 

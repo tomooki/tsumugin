@@ -181,8 +181,10 @@ def anchored_sequential(
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
         未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
     :param instrument: **実運用の runner を組む JSON spec** (#93 と共有; sequential_rietveld と同一キー
-        path/paths/radiation/geometry/background_coeffs/max_cyc/auto_freeze_minor_cells)。runner 未指定
-        時のみ使う。None かつ runner も None なら engine 既定 GSAS runner (実験室 X 線)
+        path/paths/radiation/geometry/background_coeffs/max_cyc/auto_freeze_minor_cells/recipe/
+        backend)。runner 未指定時のみ使う。None かつ runner も None なら engine 既定 GSAS runner
+        (実験室 X 線)。``backend: "topas"`` でアンカーも区間も TOPAS で回す (#249; TOPAS 未実装の
+        ``charge_constraint`` は runner を組む時点で error dict)
     :param charge_constraint: **FR-318 電気化学制約の JSON spec** (sequential_rietveld と同一形:
         ``config`` + ``targets`` [= ``alkali_budget`` 出力] + ``per_phase_content``)。有効時は
         (1) 単相アンカーで制約有無 A/B → ΔRwp 超過で不可逆容量疑いの警告 + **x₀ 校正の提案**

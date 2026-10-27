@@ -807,6 +807,16 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "フレームへ `mem_density`/`mem_rietveld_iterate` を掛ける・後から fit を開き直すための"
         "唯一のハンドル。系列全体の置き場は結果直下の `gpx_dir` (索引 manifest.jsonl)",
     ),
+    "project_path": (
+        "project_path",
+        "このフレームの **TOPAS** 精密化成果物 (INP/.out を残したディレクトリ, #249)。TOPAS の "
+        "フレームは `gpx_path` が空になる (MEM は .gpx を要求するので混ぜない)",
+    ),
+    "backend": (
+        "backend",
+        "このフレームを実際に精密化したエンジン (#249)。系列の途中でエンジンが混ざっていないか "
+        "(混ざると Rwp/BIC を比べられない) を ③ が検算する",
+    ),
     # --- 未露出 (宣言することで「忘れた」ではなく「既知の穴」であることを示す) ---
     "n_obs": (
         UNEXPOSED,
@@ -1578,6 +1588,11 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
         "答えが basis で割れる。Scale が正しい basis である — 凍結したいのは「計量が近い相同士の"
         "相関でセルが発散する」相であり、相関の強さは GSAS が実際に動かすパラメータ (Scale) の"
         "大きさで決まる (質量は無関係)",
+    ),
+    "instrument.backend": (
+        BASIS_FREE,
+        "精密化エンジン名 (null=GSAS-II / 'topas', #249)。相分率と比較しない — ただし TOPAS の "
+        "`auto_freeze_minor_cells` も同じ Scale 基準 (相ごとの scale を和=1 正規化) で比べる",
     ),
     "instrument.path": (BASIS_FREE, "instprm ファイルパス (系列共通)。相分率と比較しない"),
     "instrument.paths": (BASIS_FREE, "instprm パス列 (frames と 1:1)。相分率と比較しない"),

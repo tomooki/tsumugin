@@ -82,6 +82,7 @@ sequential_rietveld(
 | `geometry` | `bragg_brentano` / `debye_scherrer` |
 | `background_coeffs` | 背景項数 (既定 6)。実測で **18 が最良** の系があった (26%→6.7% の一部) |
 | `auto_freeze_minor_cells` | **`phase_fractions` (= Scale) 基準の閾値 (float, 例 0.2)。bool ではない** — **Scale** が閾値未満の相のセルを自動凍結する (解放すると計量相関で発散・分率崩壊)。`True` は `float(True)==1.0` = 全相凍結になるため ② が拒否する。**`instrument` の中に置く** (tool の kwarg ではない)。⚠ **wt% ではない → 下記** |
+| `backend` | 精密化エンジン (省略 = GSAS-II / `"topas"`)。**疑う側の使いどころ**: GSAS の系列で出た描像がエンジン依存でないかを、同じ相集合で TOPAS 系列を回して確かめる (傾向が一致するか; エンジン依存の系統差は報告する)。**修復 (`repair_frames`) は系列と同じ `backend` で回す** — 別エンジンの Rwp と比べると採否の判断が無効になる。`frames[].backend` で混在を検算する。TOPAS は `charge_constraint`・`absorber_layers` を受けない (error で止まる) — 詳細は `insitu` skill の「どのエンジンで系列を回すか」 |
 
 > `refine_cell=False` は **`PhaseSpec` のキー** (相ごとの手動凍結。手動が自動に優先)。
 > `auto_freeze_minor_cells` とは階層が違うので混同しないこと。

@@ -98,8 +98,9 @@ description: 粉末回折 (X線/中性子) の全自動 Rietveld 解析を閉ル
 
 **手順**: `list_refinement_backends` → 目的のエンジンの `available` が `true` であることを確認 →
 `auto_rietveld(..., backend="topas")`。返り値の `backend` キーで**実際にどちらで回ったか**を検算する。
-`backend` を取るのは `auto_rietveld` / `refine_with_revisions` / **`discriminate`** の 3 つで、
-operando 経路 (`sequential_rietveld` / `anchored_sequential`) は GSAS-II 固定である。
+`backend` を取るのは `auto_rietveld` / `refine_with_revisions` / **`discriminate`** の 3 つ。
+operando 経路 (`sequential_rietveld` / `anchored_sequential` / `repair_frames`) は **`instrument`
+spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで系列を回すか」)。
 
 **TOPAS を選ぶのはこういうとき**:
 

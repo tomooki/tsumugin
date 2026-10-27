@@ -211,3 +211,19 @@ def test_bond_gate_result_surfaces_in_warnings_and_ledger(monkeypatch):
         f"ゲート結果が warnings に出ていない (③ から不可視): {res.warnings}"
     )
     assert res.ledger.verify()
+
+
+
+def test_anchored_frames_carry_the_engine_and_the_topas_project():
+    """アンカーのフレームも区間のフレームも、TOPAS の成果物と使ったエンジンを持つ (#249)。"""
+    from dataclasses import replace
+
+    def runner(frame, phases, cells):
+        return replace(
+            _res(9.0, {"alpha": (5.0, 5.0, 5.0, 90, 90, 90)}, {"alpha": 1.0}),
+            backend="topas", project_path=f"runs/{frame.data_path}",
+        )
+
+    res = run_anchored_sequential(_frames(3), [ALPHA], runner=runner, identifier=None)
+    assert [f.backend for f in res.frames] == ["topas"] * 3
+    assert [f.project_path for f in res.frames] == [f"runs/f{i}.xye" for i in range(3)]

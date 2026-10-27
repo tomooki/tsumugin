@@ -514,7 +514,9 @@ def repair_frames(
         ならこの spec からサーバ側で ``make_gsas_runner`` を組み立てる。キー/既定は
         ``sequential_rietveld`` の同名引数と**完全に同一** (同じ ``_runner_from_instrument`` を
         共有する): ``path``/``paths``/``radiation``/``geometry``/``background_coeffs``/``max_cyc``/
-        ``auto_freeze_minor_cells`` (float 閾値; bool は拒否)。指定なし (None) は従来通り
+        ``auto_freeze_minor_cells`` (float 閾値; bool は拒否)/``recipe``/``backend`` (null=GSAS-II・
+        ``"topas"``, #249 — 系列を回したのと**同じエンジン**で修復すること: 別エンジンの Rwp と
+        比べると採否の判断が無効になる)。指定なし (None) は従来通り
         実験室 X 線 Bragg-Brentano・背景 6 項・data_path 隣接 ``.instprm`` 規約の既定 runner
         — **放射光データはこの spec 無しでは修復できない**
     :param runner: **注入/テスト用**の Python callable
@@ -692,6 +694,7 @@ def repair_frames(
                 #   ので、③ が修復後のフレームに MEM を掛ける/開き直すときは
                 #   `result["frames"][i]["gpx_path"]` (修復前) ではなくこちらを見る。"" = 未保存。
                 "gpx_path": str(r.gpx_path),
+                "project_path": str(r.project_path),  # TOPAS で修復したとき (#249)
             }
             for r in report.repairs
         ],

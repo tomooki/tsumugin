@@ -1108,3 +1108,103 @@ def test_sequential_rietveld_min_identify_score_null_disables_gate(monkeypatch):
 
     assert "error" not in out, out
     assert seq["config"].phase_id.min_identify_score is None
+
+
+
+# --- #249 第 2 段: instrument.backend で TOPAS の逐次解析に到達する -----------------------------
+
+
+def test_sequential_rietveld_instrument_backend_reaches_topas(monkeypatch):
+    """``instrument.backend="topas"`` で組まれた runner は TOPAS エンジンを回す (③ の到達経路)。"""
+    seq = _capture_seq(monkeypatch)
+    calls: list[dict] = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        calls.append(kwargs)
+        return _result(9.0, {}, {})
+
+    def boom_gsas(*a, **k):
+        raise AssertionError("backend='topas' なのに GSAS で回った")
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    monkeypatch.setattr("tsumugin.autorietveld.engine.run_auto_rietveld", boom_gsas)
+    frames, initial = _frames_and_phases()
+
+    sequential_rietveld(
+        frames, initial,
+        instrument={"path": "sr.instprm", "backend": "topas", "auto_freeze_minor_cells": 0.2},
+    )
+    runner = seq["runner"]
+    cells = {"alpha": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    runner(seq["frames"][0], seq["phases"], cells)
+    assert len(calls) == 1
+    assert calls[0]["auto_freeze_minor_cells"] == pytest.approx(0.2)
+    assert calls[0]["initial_cells"] == cells
+
+
+def test_sequential_rietveld_instrument_backend_defaults_to_gsas(monkeypatch):
+    """backend キーを省くと従来どおり GSAS の runner (非回帰)。"""
+    made = _capture_make_runner(monkeypatch)
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+
+    sequential_rietveld(frames, initial, instrument={"path": "x.instprm"})
+    assert made["instrument_path"] == "x.instprm"
+
+
+def test_sequential_rietveld_unknown_backend_is_an_error_dict(monkeypatch):
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+
+    out = sequential_rietveld(
+        frames, initial, instrument={"path": "x.instprm", "backend": "topaz"}
+    )
+    assert out["error_type"] == "UnknownBackendError"
+    json.dumps(out, allow_nan=False)
+
+
+def test_sequential_rietveld_non_string_backend_is_an_error_dict(monkeypatch):
+    """型違いは黙って既定にしない (`null` は既定 = GSAS)。"""
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+
+    out = sequential_rietveld(frames, initial, instrument={"path": "x.instprm", "backend": 1})
+    assert out["error_type"] == "ValueError"
+    assert "backend" in out["error"]
+
+
+
+def test_frame_engine_and_project_survive_the_json_round_trip():
+    """② の frames[] は `backend` と `project_path` を出し、`_result_from_dict` が読み戻す。"""
+    from tsumugin.insitu.model import FrameRietveldResult, SequentialRietveldResult
+    from tsumugin.mcp.insitu_tools import _result_from_dict, seq_result_to_dict
+
+    frame = FrameRietveldResult(
+        frame_index=0, axis_value=300.0, data_path="f0.xye", rwp=9.0, gof=1.0,
+        refined_cells={"alpha": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)},
+        phase_fractions={"alpha": 1.0}, phase_names=("alpha",),
+        backend="topas", project_path="runs/f0",
+    )
+    out = seq_result_to_dict(SequentialRietveldResult(frames=(frame,), phase_names=("alpha",)))
+    assert out["frames"][0]["backend"] == "topas"
+    assert out["frames"][0]["project_path"] == "runs/f0"
+    back = _result_from_dict(json.loads(json.dumps(out)))
+    assert back.frames[0].backend == "topas"
+    assert back.frames[0].project_path == "runs/f0"
+
+
+def test_series_csv_has_the_topas_project_column():
+    """CSV にも TOPAS の成果物を出す (`gpx_path` だけだと TOPAS の行は全部空欄になる)。"""
+    from tsumugin.insitu.model import FrameRietveldResult, SequentialRietveldResult
+    from tsumugin.mcp.insitu_tools import _seq_csv_header, _seq_csv_row, seq_result_to_dict
+
+    frame = FrameRietveldResult(
+        frame_index=0, axis_value=300.0, data_path="f0.xye", rwp=9.0, gof=1.0,
+        refined_cells={}, phase_fractions={}, phase_names=(),
+        backend="topas", project_path="runs/f0",
+    )
+    out = seq_result_to_dict(SequentialRietveldResult(frames=(frame,), phase_names=()))
+    header = _seq_csv_header([])
+    row = _seq_csv_row(out["frames"][0], [])
+    assert row[header.index("project_path")] == "runs/f0"
+    assert row[header.index("backend")] == "topas"

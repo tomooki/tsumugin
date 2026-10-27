@@ -479,3 +479,22 @@ def test_layer3_docs_warn_that_phase_id_wavelength_defaults_to_cu():
             f"{doc}: 非 Cu 線源で波長指定が必須である旨の指示が無い"
         )
 
+
+
+
+def test_insitu_skills_say_when_and_how_to_run_the_series_on_topas():
+    """`instrument.backend` (#249) を ③ が使えるだけの案内があること (②に足したら③にも)。
+
+    ツールが受け取れても手順書に無ければ ③ は使わない (CLAUDE.md 露出規則)。特に**エンジンを
+    混ぜない**指示が無いと、修復だけ別エンジンで回して Rwp を比べる事故が起きる。
+    """
+    insitu = _SKILL.read_text(encoding="utf-8")
+    diag = (_PLUGIN / "skills" / "operando-diagnose" / "SKILL.md").read_text(encoding="utf-8")
+    assert "| `backend` |" in insitu, "insitu の instrument キー表に backend が無い"
+    assert "どのエンジンで系列を回すか" in insitu
+    assert "frames[].backend" in insitu, "実際に回ったエンジンの検算方法が無い"
+    assert "frames[].project_path" in insitu, "TOPAS の成果物の在処が無い"
+    assert "エンジンを混ぜない" in insitu
+    assert "charge_constraint" in insitu and "absorber_layers" in insitu, "GSAS 専用の機能が書かれていない"
+    assert "| `backend` |" in diag, "operando-diagnose の instrument キー表に backend が無い"
+    assert "同じ `backend`" in diag, "修復を系列と同じエンジンで回す指示が無い"

@@ -102,17 +102,21 @@ def test_every_tool_named_as_backend_aware_actually_takes_backend():
         assert "backend" in params, f"{tool} は backend を受け取らないのに案内されている"
 
 
-def test_operando_tools_are_declared_as_gsas_only():
-    """逆方向: backend を持たない operando 経路は「持たない」と明記されていること。
+def test_operando_tools_are_declared_to_take_the_engine_through_instrument():
+    """逆方向: operando 経路は引数 ``backend`` を持たず ``instrument.backend`` で選ぶ (#249)。
 
-    黙って省くと ③ は「書いていないだけで渡せるのだろう」と推測する。
+    その事実が案内に書かれていること。黙って省くと ③ は「書いていないだけで ``backend=`` を
+    渡せるのだろう」と推測する (渡すと TypeError)。
     """
     import inspect
 
     doc = inspect.getdoc(MCP_TOOLS["list_refinement_backends"]) or ""
-    for tool in ("sequential_rietveld", "anchored_sequential"):
-        assert "backend" not in inspect.signature(MCP_TOOLS[tool]).parameters
-        assert tool in doc, f"{tool} が backend 非対応であることが書かれていない"
+    assert '``instrument`` spec の ``"backend"`` キー' in doc
+    for tool in ("sequential_rietveld", "anchored_sequential", "repair_frames"):
+        params = inspect.signature(MCP_TOOLS[tool]).parameters
+        assert "backend" not in params
+        assert "instrument" in params, f"{tool} に instrument spec が無い"
+        assert tool in doc, f"{tool} のエンジンの選び方が書かれていない"
 
 
 # ---------------- joint の内訳 (#174) ----------------

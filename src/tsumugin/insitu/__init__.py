@@ -26,7 +26,7 @@ from .model import (
     SequentialRietveldResult,
     TargetComposition,
 )
-from .engine import make_gsas_runner, run_sequential_rietveld
+from .engine import make_gsas_runner, make_runner, run_sequential_rietveld
 from .parametric import (
     ParametricAnalysis,
     analyze_phase,
@@ -95,6 +95,7 @@ __all__ = [
     "is_seed_pinned",
     "lattice_baseline",
     "make_gsas_runner",
+    "make_runner",
     "phasespec_to_reference",
     "pseudo_variable_series",
     "repair_isolated",

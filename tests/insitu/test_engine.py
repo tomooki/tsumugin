@@ -1341,3 +1341,225 @@ def test_other_trial_errors_are_not_swallowed():
     """対照: 捕まえるのは構造の誤りだけ (論理バグを候補の棄却に見せない)。"""
     with pytest.raises(RuntimeError, match="bug"):
         _dup_label_series(["dup"], exc=RuntimeError("bug"))
+
+
+# --- #249 第 2 段: backend を選べる runner ファクトリ (make_runner) -------------------------------
+
+
+def _capture_topas(monkeypatch):
+    """TOPAS エンジンを捕捉スタブに差し替える (tc.exe を呼ばない)。"""
+    captured: dict[str, object] = {}
+
+    def fake_topas(histograms, phases, **kwargs):
+        captured["histograms"] = list(histograms)
+        captured["phases"] = list(phases)
+        captured.update(kwargs)
+        return object()
+
+    def boom_gsas(*a, **k):
+        raise AssertionError("backend='topas' なのに GSAS で回った")
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    monkeypatch.setattr("tsumugin.autorietveld.engine.run_auto_rietveld", boom_gsas)
+    return captured
+
+
+def test_make_runner_topas_forwards_the_warm_start_arguments(monkeypatch):
+    """TOPAS の runner は逐次の初期値 3 つを `run_topas_rietveld` へ渡す (#249 第 1 段で受けられる)。"""
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    captured = _capture_topas(monkeypatch)
+    runner = make_runner(
+        backend="topas",
+        instrument_path="sr.instprm",
+        radiation=Radiation.XRAY_SYNCHROTRON,
+        geometry=Geometry.DEBYE_SCHERRER,
+        max_cyc=7,
+        auto_freeze_minor_cells=0.2,
+    )
+    frame = FrameSpec(data_path="dummy.xye", data_format="XYE", axis_value=300.0)
+    phase = PhaseSpec(structure_path="dummy.cif", phase_name="alpha")
+    cells = {"alpha": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+
+    runner(frame, [phase], cells, initial_fractions={"alpha": 1.0})
+
+    assert captured["initial_cells"] == cells
+    assert captured["initial_fractions"] == {"alpha": 1.0}
+    assert captured["auto_freeze_minor_cells"] == pytest.approx(0.2)
+    assert captured["max_cyc"] == 7
+    hist = captured["histograms"][0]
+    assert hist.instrument_path == "sr.instprm"
+    assert hist.radiation is Radiation.XRAY_SYNCHROTRON
+
+
+def test_make_runner_topas_uses_the_topas_default_recipe(monkeypatch):
+    """既定レシピは**エンジンごと**: TOPAS は格子より先にプロファイル (`resolve_recipe_builder`)。
+
+    GSAS の `build_recipe` を TOPAS に渡すと、幅が合わないまま格子を解放して悪化する
+    (実測 garnet 23.6% 頭打ち、TOPAS 順なら 11.8%)。
+    """
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+    from tsumugin.topas.recipe import build_topas_recipe
+
+    captured = _capture_topas(monkeypatch)
+
+    def boom_build_recipe(*a, **k):
+        raise AssertionError("TOPAS の runner が GSAS の既定レシピを組んだ")
+
+    monkeypatch.setattr("tsumugin.autorietveld.recipe.build_recipe", boom_build_recipe)
+    runner = make_runner(
+        backend="topas", instrument_path="sr.instprm",
+        radiation=Radiation.XRAY_SYNCHROTRON, geometry=Geometry.DEBYE_SCHERRER,
+        background_coeffs=12,
+    )
+    runner(FrameSpec(data_path="d.xye", data_format="XYE"), [PhaseSpec("a.cif", "alpha")], None)
+
+    expected = build_topas_recipe(captured["histograms"], captured["phases"], background_coeffs=12)
+    assert captured["recipe"] == expected
+
+
+def test_make_runner_default_backend_is_gsas(monkeypatch):
+    """backend 未指定は GSAS (非回帰): `make_gsas_runner` と同じ runner が返る。"""
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    called: dict[str, object] = {}
+
+    def fake_run(histograms, phases, **kwargs):
+        called.update(kwargs)
+        return object()
+
+    def boom_topas(*a, **k):
+        raise AssertionError("既定なのに TOPAS で回った")
+
+    monkeypatch.setattr("tsumugin.autorietveld.engine.run_auto_rietveld", fake_run)
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", boom_topas)
+    for backend in (None, "gsasii", " GSASII "):
+        called.clear()
+        runner = make_runner(
+            backend=backend, instrument_path="x.instprm",
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+        )
+        runner(FrameSpec(data_path="d.xye", data_format="XYE"), [PhaseSpec("a.cif", "alpha")], None)
+        assert "recipe" in called, backend
+
+
+def test_make_runner_unknown_backend_fails_at_construction():
+    """綴り違いを GSAS へ黙って落とさない — 系列を回す前に止める。"""
+    from tsumugin.autorietveld.backends import UnknownBackendError
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    with pytest.raises(UnknownBackendError):
+        make_runner(
+            backend="topaz", instrument_path="x.instprm",
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+        )
+
+
+def test_make_runner_topas_refuses_an_enabled_charge_constraint():
+    """FR-318 の拘束 (占有率シード・ChemComp) は TOPAS 未実装 — 黙って外して回さない。
+
+    外すと、エンジンの報告側は拘束を掛けたことにして ``alkali_constraint_applied`` を立てる
+    (`make_gsas_runner` の ``_fr318_charge_constraint`` 照合と同じ病理)。
+    """
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.errors import TsumuginError
+    from tsumugin.insitu.engine import make_runner
+    from tsumugin.insitu.model import ChargeConstraintConfig
+    from tsumugin.operando.coulometry import MobileSiteSpec
+
+    config = ChargeConstraintConfig(
+        mobile_sites=(
+            MobileSiteSpec(phase_name="mono", site_labels=("K",), multiplicities=(4.0,)),
+        ),
+    )
+    with pytest.raises(TsumuginError, match="charge_constraint"):
+        make_runner(
+            backend="topas", instrument_path="x.instprm",
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+            charge_constraint=config,
+        )
+
+
+def test_make_runner_topas_accepts_a_disabled_charge_constraint(monkeypatch):
+    """無効な (mobile_sites 空の) 設定は拘束しないので通す。照合用に自己申告する。"""
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+    from tsumugin.insitu.model import ChargeConstraintConfig
+
+    _capture_topas(monkeypatch)
+    config = ChargeConstraintConfig()
+    runner = make_runner(
+        backend="topas", instrument_path="x.instprm",
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+        charge_constraint=config,
+    )
+    assert runner._fr318_charge_constraint is config
+
+
+def test_make_runner_topas_accepts_initial_fractions_keyword():
+    """逐次エンジンはシグネチャで分率の種を渡すか決める — TOPAS の runner も受けると申告する。"""
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu._warmstart import runner_accepts_initial_fractions
+    from tsumugin.insitu.engine import make_runner
+
+    runner = make_runner(
+        backend="topas", instrument_path="x.instprm",
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+    )
+    assert runner_accepts_initial_fractions(runner)
+
+
+def test_make_runner_rejects_a_boolean_threshold_at_construction():
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    with pytest.raises(TypeError, match="auto_freeze_minor_cells"):
+        make_runner(
+            backend="topas", instrument_path="x.instprm",
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+            auto_freeze_minor_cells=True,
+        )
+
+
+
+def _topas_result(rwp=9.0):
+    """TOPAS の結果の形: 成果物はプロジェクト**ディレクトリ** (`project_path`)、`gpx_path` は空。"""
+    from dataclasses import replace
+
+    return replace(
+        _result(rwp, {"alpha": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}, {"alpha": 1.0}),
+        backend="topas", gpx_path="", project_path="runs/frame-topas",
+    )
+
+
+def test_frames_carry_the_engine_and_the_topas_project(monkeypatch):
+    """TOPAS で回したフレームは `backend` と `project_path` を持つ (#249)。
+
+    以前は `gpx_path` だけを写しており、TOPAS の系列は全フレームの成果物ハンドルが "" になって
+    いた (③ が fit を開き直せない)。`gpx_path` に TOPAS のディレクトリを入れないのは、MEM 経路が
+    .gpx を要求するため (`AutoRietveldResult.project_path` の注記)。
+    """
+    alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
+
+    def runner(frame, phases, initial_cells):
+        return _topas_result()
+
+    result = run_sequential_rietveld(_frames(2), [alpha], runner=runner)
+    assert [f.backend for f in result.frames] == ["topas", "topas"]
+    assert [f.project_path for f in result.frames] == ["runs/frame-topas"] * 2
+    assert [f.gpx_path for f in result.frames] == ["", ""]
+
+
+def test_gsas_frames_report_the_gsas_engine():
+    alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
+
+    def runner(frame, phases, initial_cells):
+        return _result(9.0, {"alpha": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}, {"alpha": 1.0})
+
+    result = run_sequential_rietveld(_frames(1), [alpha], runner=runner)
+    assert result.frames[0].backend == "gsasii"
+    assert result.frames[0].project_path == ""

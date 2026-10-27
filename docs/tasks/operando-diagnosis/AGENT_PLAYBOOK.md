@@ -85,6 +85,7 @@ sequential_rietveld(
 | `two_theta_limits=[2.4, 18.0]` | 30°→18° で **369s→8s** かつ収束改善 |
 | 少数相のセル凍結 (`PhaseSpec.refine_cell=False` / `instrument["auto_freeze_minor_cells"]=0.2`) | 解放すると計量相関で発散・分率崩壊 |
 | `warm_start_fractions=True` (tool の kwarg) | 分率が初期値に張り付くフレームを是正 (#82) |
+| `instrument["backend"]="topas"` (#249) | 系列全体を TOPAS で回す。GSAS の系列結果がエンジン依存でないかの検算用 (NaK 754 枚で結論一致・K 量 0.06-0.08 / 正方晶 wt 0.03-0.05 の系統差)。`charge_constraint`・`absorber_layers` は GSAS 専用 (TOPAS では error)。修復も**同じ backend** で |
 
 > **置き場所に注意** (2 つは階層が違う):
 > - `refine_cell` は **`PhaseSpec` のキー** (相ごとの手動凍結。手動が自動に優先する)。

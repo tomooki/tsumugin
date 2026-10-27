@@ -467,14 +467,21 @@ class FrameRietveldResult:
         "soft"/"fix"/"lock_fractions")。
     :param alkali_feasibility: 多相拘束の実行可能性 ("" = 未評価,
         "feasible"/"infeasible"/"degenerate")。infeasible = 不可逆容量の疑い (REQ-318-004)。
-    :param gpx_path: **このフレームの精密化成果物** (.gpx / TOPAS プロジェクト) のパス
+    :param gpx_path: **このフレームの GSAS 精密化成果物** (.gpx) のパス
         (2026-08-20 規定「全解析で保存する」)。"" = 未保存 (``save_gpx=False`` / 保存無効 /
-        文脈を読まないスタブ runner)。
+        文脈を読まないスタブ runner) または TOPAS で回したフレーム (→ ``project_path``)。
+        MEM 経路が .gpx を要求するので TOPAS のディレクトリは入れない
+        (`AutoRietveldResult.project_path` と同じ 2 本立て)。
 
         **なぜフレームが持つのか**: 系列の報告は数値に畳まれるが、後から「このフレームだけ
         MEM を掛ける」「段が無言 no-op でないか見る」「再プロットする」には fit そのものが
         要る。系列結果からフレーム→成果物を引けないと、754 枚の中から目的の fit を探す術が
         ファイル名の推測しかなくなる。
+    :param project_path: **このフレームの TOPAS 精密化成果物** (INP/.out/results.txt を残した
+        ディレクトリ, #249)。"" = 未保存 / GSAS で回したフレーム。
+    :param backend: このフレームを**実際に**精密化したエンジン (``"gsasii"`` / ``"topas"``,
+        #249)。"" = 不明 (属性を持たない注入スタブ)。系列の途中でエンジンが混ざっていないかを
+        ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
     """
 
     frame_index: int
@@ -502,6 +509,8 @@ class FrameRietveldResult:
     alkali_constraint_applied: str = ""
     alkali_feasibility: str = ""
     gpx_path: str = ""
+    project_path: str = ""
+    backend: str = ""
 
 
 @dataclass(frozen=True)
