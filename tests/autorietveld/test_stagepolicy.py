@@ -208,3 +208,15 @@ def test_freeze_threshold_rejects_non_finite_and_accepts_numbers():
         check_freeze_threshold(math.nan)
     for ok in (None, 0.2, 0, 1):
         check_freeze_threshold(ok)
+
+
+def test_freeze_threshold_accepts_numpy_scalars():
+    """np.float32 は float の子でない — 数として受けないと numpy で閾値を作る呼び手が壊れる。"""
+    import numpy as np
+
+    from tsumugin.autorietveld.stagepolicy import check_freeze_threshold
+
+    check_freeze_threshold(np.float32(0.2))
+    check_freeze_threshold(np.int64(0))
+    with pytest.raises(TypeError):
+        check_freeze_threshold(np.bool_(True))

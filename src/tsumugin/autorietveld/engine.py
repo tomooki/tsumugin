@@ -1052,6 +1052,11 @@ def _apply_stage(
                 fraction_map = _phase_fraction_map(phases, hists)
             except Exception:  # noqa: BLE001 — 分率抽出不能は fail open (凍結しない)
                 fraction_map = None
+            # 【全相の Scale が 0 以下 = 分率不明】: `_phase_fraction_map` はこのとき全相 0.0 を
+            #   返すので、そのまま比べると**全相の格子を凍結**する。分率が決まっていないのだから
+            #   fail open (TOPAS `_live_phase_fractions` と同じ入力を共有規則へ渡す, #249)。
+            if fraction_map and len(fraction_map) > 1 and not any(fraction_map.values()):
+                fraction_map = None
         # 【相を絞る (fit-then-judge P1-1B)】: ``cell_phases`` があれば名前の合う相だけ。手動/自動の
         #   凍結には勝たない (`_should_refine_cell` の判定はそのまま通す)。
         only = flags.get("cell_phases")

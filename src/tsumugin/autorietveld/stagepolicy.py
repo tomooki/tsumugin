@@ -20,6 +20,7 @@ no-op 検出は GSAS 側にしか無く、TOPAS の T4 では S3 phase_fractions
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass
 
 __all__ = [
@@ -184,7 +185,8 @@ def check_freeze_threshold(threshold: object) -> None:
     """
     if threshold is None:
         return
-    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+    # numbers.Real: numpy のスカラー (np.float32 は float の子でない) も数として受ける。
+    if isinstance(threshold, bool) or not isinstance(threshold, numbers.Real):
         raise TypeError(
             f"auto_freeze_minor_cells は相分率の閾値 (float, 例 0.2) か None です: {threshold!r}"
             " (真偽値は 1.0 と比べられ、多相の全相を凍結してしまうため受け付けません)"
