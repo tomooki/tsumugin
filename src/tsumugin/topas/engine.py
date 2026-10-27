@@ -65,7 +65,7 @@ from .inp import (
     _slug,
     scale_param_name,
 )
-from .instrument import histogram_to_topas
+from .instrument import check_histogram_spec_supported, histogram_to_topas
 from .parse import (
     TopasRecords,
     limit_hits_from_out,
@@ -352,15 +352,11 @@ def run_topas_rietveld(
     for spec in phases:
         check_phase_spec_supported(spec)
     check_freeze_threshold(auto_freeze_minor_cells)
-    # 【吸収層は未実装 — 黙って捨てない】 (#249): 電解液・窓材の 2θ 依存透過を補正しないまま
-    #   完走すると、高角の強度の誤りが Rwp にも note にも現れない。
-    layered = [index for index, hist in enumerate(histograms) if hist.absorber_layers]
-    if layered:
-        raise TopasInputError(
-            f"ヒストグラム {layered}: absorber_layers (operando セルの吸収層補正, Issue #54) は "
-            "TOPAS バックエンド未実装です。補正しないまま精密化しないよう止めます。"
-            "backend='gsasii' を使うか、指定を外してください"
-        )
+    # 【ヒストグラムの指定も精密化の前に検める】: TOPAS が読まない指定 (`HISTOGRAM_SPEC_FIELDS` の
+    #   ``refused`` — 吸収層・吸収の初期値・実測の装置分解能・装置パラメータの拘束・2 番目以降の
+    #   バンク) は黙って捨てずに止める。捨てると誤りが Rwp にも note にも現れない (#249)。
+    for index, hist in enumerate(histograms):
+        check_histogram_spec_supported(hist, index=index)
     unsupported_warnings: list[str] = []
     if stability is not None:
         unsupported_warnings.append(

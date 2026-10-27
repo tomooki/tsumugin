@@ -2021,6 +2021,31 @@ def test_absorber_layers_are_refused_before_any_refinement(stub_driver):
     assert calls == []
 
 
+@pytest.mark.parametrize("changes", [
+    {"absorption": 0.7},
+    {"instrument_profile": "profile"},
+    {"profile_bounds": {"U": (0.0, None)}},
+    {"bank": 2},
+], ids=lambda c: next(iter(c)))
+def test_histogram_fields_topas_ignored_are_refused_before_any_refinement(stub_driver, changes):
+    """吸収の初期値・実測の装置分解能・装置パラメータの拘束・TOF のバンクは TOPAS が読まない。
+
+    以前は黙って捨てて完走していた: 装置分解能を固定したつもりで U,V,W が解放される・
+    2 番目のバンクを頼んで先頭のバンクを解く、が Rwp にも note にも現れない。
+    **2 本目のヒストグラムだけ**に指定しても止まること (先頭だけ検めない)。
+    """
+    from tsumugin.autorietveld.model import InstrumentProfile
+    from tsumugin.errors import TopasInputError
+
+    if changes.get("instrument_profile") == "profile":
+        changes = {"instrument_profile": InstrumentProfile(values={"U": 1.0, "W": 2.0})}
+    calls = stub_driver([30.0])
+    hists = [_histogram(), replace(_histogram(), **changes)]
+    with pytest.raises(TopasInputError, match=next(iter(changes))):
+        eng.run_topas_rietveld(hists, [_phase()], recipe=_stages(("S0", 30.0)))
+    assert calls == []
+
+
 
 def test_non_numeric_fractions_are_ignored_not_raised(topas_like_driver):
     """JSON 往復の null・文字列は種にできない値として扱う (例外で精密化を止めない)。"""
