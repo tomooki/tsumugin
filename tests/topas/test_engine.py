@@ -2019,3 +2019,25 @@ def test_absorber_layers_are_refused_before_any_refinement(stub_driver):
     with pytest.raises(TopasInputError, match="absorber_layers"):
         eng.run_topas_rietveld([hist], [_phase()], recipe=_stages(("S0", 30.0)))
     assert calls == []
+
+
+
+def test_non_numeric_fractions_are_ignored_not_raised(topas_like_driver):
+    """JSON 往復の null・文字列は種にできない値として扱う (例外で精密化を止めない)。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"scale": True}),),
+        initial_fractions={"PbSO4": None, "Minor": "x"},  # type: ignore[dict-item]
+    )
+    assert _scales(seen[0]) == {"PbSO4_scale_h0": 1e-4, "Minor_scale_h0": 1e-4}
+
+
+def test_boolean_freeze_threshold_is_refused_before_any_refinement(stub_driver):
+    calls = stub_driver([30.0])
+    with pytest.raises(TypeError, match="auto_freeze_minor_cells"):
+        eng.run_topas_rietveld(
+            [_histogram()], _two_phases(), recipe=_stages(("S0", 30.0)),
+            auto_freeze_minor_cells=True,
+        )
+    assert calls == []

@@ -213,3 +213,17 @@ def test_apply_stage_fraction_unavailable_fails_open():
     assert dominant.cell_refined() is True
     assert minor.cell_refined() is True
     assert auto_frozen == []
+
+
+
+def test_boolean_threshold_is_refused_before_gsas_is_touched():
+    """``auto_freeze_minor_cells=True`` は 1.0 として効き多相の全相を凍結する — 入口で止める (#249)。
+
+    GSAS を import する前に落ちるので GSAS 非依存で検められる。
+    """
+    import pytest
+
+    from tsumugin.autorietveld.engine import run_auto_rietveld
+
+    with pytest.raises(TypeError, match="auto_freeze_minor_cells"):
+        run_auto_rietveld([], [], auto_freeze_minor_cells=True)

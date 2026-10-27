@@ -22,7 +22,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-__all__ = ["REVERT_CAUSES", "StageDecision", "StageMetrics", "decide_stage", "revert_reason"]
+__all__ = [
+    "REVERT_CAUSES",
+    "StageDecision",
+    "StageMetrics",
+    "check_freeze_threshold",
+    "decide_stage",
+    "revert_reason",
+    "should_refine_cell",
+]
 
 #: 悪化とみなす閾値 (数値ノイズで段を捨てないための余裕)。両エンジンの実測既定。
 DEFAULT_WORSEN_EPS = 1e-6
@@ -134,3 +142,52 @@ def revert_reason(decision: StageDecision, *, cause: "str | None") -> "str | Non
     if cause is not None:
         return cause
     return decision.reason
+
+
+def should_refine_cell(
+    refine_cell: bool, fraction: "float | None", threshold: "float | None"
+) -> bool:
+    """格子段で相の格子を解放するか (Issue #47 手動凍結 + Issue #80 分率連動の自動凍結)。
+
+    ⚠ **`fraction`/`threshold` の basis は Scale を和 = 1 に正規化した相分率** (`phase_fractions`)
+    であり、`phase_weight_fractions` (wt%) ではない。**答えは basis で割れる**: 実測
+    K₂Mn[Fe(CN)₆] (cubic 1103.4 / tetra 517.8 amu) の `Scale {cubic .75, tetra .25}` は
+    `wt% {cubic .865, tetra .135}` であり、`threshold=0.2` は **Scale では tetra を解放し wt% では
+    凍結する**。出版値は wt% なので、閾値を wt% の直感で決めると静かに外れる。
+
+    判定優先順位 (手動 > 自動 > 既定解放)。**両エンジンが同じ規則で判定する** (GSAS
+    `engine._apply_stage` / TOPAS `topas.engine._auto_frozen_cells`):
+
+    1. ``refine_cell=False`` (手動, Issue #47) は常に凍結 (**手動が自動に勝つ**)。
+    2. ``threshold`` が ``None`` → 従来動作 (分率を見ず解放)。
+    3. 分率が不明 (``fraction=None``) → **fail open** (凍結しない)。少数相と誤認して全相を
+       凍結する事故を避ける。
+    4. 分率が ``threshold`` 未満 → 凍結 (計量が近い相同士の相関による発散を防ぐ, Issue #80)。
+    5. それ以外 (単相の分率 1.0 を含む) → 解放。
+    """
+    if not refine_cell:
+        return False
+    if threshold is None or fraction is None:
+        return True
+    return fraction >= threshold
+
+
+def check_freeze_threshold(threshold: object) -> None:
+    """``auto_freeze_minor_cells`` を精密化の前に検める (None か有限の数)。
+
+    **bool を拒否する**: ``True`` は ``1.0`` と比べられ、多相の全相 (分率 < 1) を黙って凍結する
+    — 「有効にする」つもりの真偽値が別の意味で効く。② `insitu_tools` は以前から拒否していたが、
+    Python から runner を組む経路は素通りしていた。
+
+    :raises TypeError: bool・数でない値
+    :raises ValueError: 非有限の値
+    """
+    if threshold is None:
+        return
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        raise TypeError(
+            f"auto_freeze_minor_cells は相分率の閾値 (float, 例 0.2) か None です: {threshold!r}"
+            " (真偽値は 1.0 と比べられ、多相の全相を凍結してしまうため受け付けません)"
+        )
+    if not math.isfinite(float(threshold)):
+        raise ValueError(f"auto_freeze_minor_cells が有限の数ではありません: {threshold!r}")

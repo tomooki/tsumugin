@@ -175,3 +175,36 @@ def test_unknown_cause_is_rejected():
 
     with pytest.raises(ValueError):
         revert_reason(decide_stage(_m(10.0), _m(math.inf)), cause="exploded")
+
+
+# ---------------- 格子段の凍結判定 (#249: 両エンジン共通) ----------------
+
+
+def test_cell_freeze_rule_is_manual_then_threshold_then_fail_open():
+    """手動凍結 > 閾値 > 既定解放。分率不明は凍結しない (両エンジンがこの 1 関数で判定する)。"""
+    from tsumugin.autorietveld.stagepolicy import should_refine_cell
+
+    assert should_refine_cell(False, 0.9, 0.2) is False  # 手動が勝つ
+    assert should_refine_cell(True, 0.1, None) is True  # 閾値なし = 従来動作
+    assert should_refine_cell(True, None, 0.2) is True  # 分率不明 = fail open
+    assert should_refine_cell(True, 0.1, 0.2) is False
+    assert should_refine_cell(True, 0.2, 0.2) is True  # 境界は解放
+    assert should_refine_cell(True, 1.0, 0.99) is True  # 単相
+
+
+@pytest.mark.parametrize("value", [True, False, "0.2", [0.2]])
+def test_freeze_threshold_rejects_non_numbers_and_booleans(value):
+    """``True`` は 1.0 と比べられ多相の全相を凍結する — 有効化のつもりの真偽値を通さない。"""
+    from tsumugin.autorietveld.stagepolicy import check_freeze_threshold
+
+    with pytest.raises(TypeError):
+        check_freeze_threshold(value)
+
+
+def test_freeze_threshold_rejects_non_finite_and_accepts_numbers():
+    from tsumugin.autorietveld.stagepolicy import check_freeze_threshold
+
+    with pytest.raises(ValueError):
+        check_freeze_threshold(math.nan)
+    for ok in (None, 0.2, 0, 1):
+        check_freeze_threshold(ok)

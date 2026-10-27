@@ -42,7 +42,13 @@ from ..autorietveld.model import (
     StageResult,
     ValidityReport,
 )
-from ..autorietveld.stagepolicy import StageMetrics, decide_stage, revert_reason
+from ..autorietveld.stagepolicy import (
+    StageMetrics,
+    check_freeze_threshold,
+    decide_stage,
+    revert_reason,
+    should_refine_cell,
+)
 from ..errors import TopasInputError, TopasRunError, TsumuginError
 from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
 from ..gpxstore import record_artifact as _record_artifact
@@ -345,6 +351,7 @@ def run_topas_rietveld(
     #   段のループの中で投げると「段の失敗 = rwp=inf → revert」に吸われて完走してしまう。
     for spec in phases:
         check_phase_spec_supported(spec)
+    check_freeze_threshold(auto_freeze_minor_cells)
     # 【吸収層は未実装 — 黙って捨てない】 (#249): 電解液・窓材の 2θ 依存透過を補正しないまま
     #   完走すると、高角の強度の誤りが Rwp にも note にも現れない。
     layered = [index for index, hist in enumerate(histograms) if hist.absorber_layers]
@@ -398,21 +405,19 @@ def run_topas_rietveld(
 
         # 【逐次経路の出発値】 (#249): 参照格子は種を書く**前**の格子から組む (角の既定値に
         #   CIF の値を使うため)。明示 ``reference_cells`` があればそちらが勝つ (GSAS と同じ)。
-        if reference_cells is None and initial_cells:
-            reference_cells = {
-                phase.phase_name: _reference_from_seed(phase, initial_cells[phase.phase_name])
-                for phase in doc.phases
-                if initial_cells.get(phase.phase_name) is not None
-            }
         if initial_cells:
-            doc = doc.with_updates(
-                phases=tuple(
-                    _seed_cell(phase, initial_cells[phase.phase_name])
-                    if initial_cells.get(phase.phase_name) is not None
-                    else phase
-                    for phase in doc.phases
-                )
-            )
+            seeded_reference: dict[str, tuple[float, ...]] = {}
+            seeded_phases = []
+            for phase in doc.phases:
+                seed = initial_cells.get(phase.phase_name)
+                if seed is None:
+                    seeded_phases.append(phase)
+                    continue
+                seeded_reference[phase.phase_name] = _reference_from_seed(phase, seed)
+                seeded_phases.append(_seed_cell(phase, seed))
+            doc = doc.with_updates(phases=tuple(seeded_phases))
+            if reference_cells is None:
+                reference_cells = seeded_reference  # type: ignore[assignment]
         if initial_fractions:
             doc = _seed_fractions(doc, initial_fractions)
 
@@ -682,6 +687,18 @@ _DEFAULT_ANGLES = {"al": 90.0, "be": 90.0, "ga": 90.0}
 # ------------------------------------------------ 逐次経路の出発値 (#249)
 
 
+def _reference_source(param: Param) -> "str | None":
+    """従属軸 (``=Get(a);``) が参照する独立軸の名前。参照でない・読めない式なら None。
+
+    式の形は `structure._cell_block` が決める。読む側をここ 1 か所にしておく (読み手が
+    ばらばらだと、式の形が変わったとき一部だけが黙って 0/None に落ちる)。
+    """
+    if not param.is_reference or not param.expression:
+        return None
+    match = re.fullmatch(r"Get\((\w+)\)", param.expression.strip())
+    return match.group(1) if match else None
+
+
 def _starting_cell(phase: TopasPhase) -> "tuple[float, float, float, float, float, float]":
     """相の出発格子を (a,b,c,α,β,γ) で返す (従属軸 ``=Get(a);`` は独立軸の値で解く)。"""
     values: dict[str, float] = {}
@@ -690,8 +707,8 @@ def _starting_cell(phase: TopasPhase) -> "tuple[float, float, float, float, floa
         if param is None:
             values[axis] = _DEFAULT_ANGLES.get(axis, 0.0)
         elif param.is_reference:
-            match = re.fullmatch(r"Get\((\w+)\)", (param.expression or "").strip())
-            values[axis] = values.get(match.group(1), 0.0) if match else 0.0
+            source = _reference_source(param)
+            values[axis] = values.get(source, 0.0) if source else 0.0
         else:
             values[axis] = float(param.value)
     return tuple(values[axis] for axis in _CELL_ORDER)  # type: ignore[return-value]
@@ -727,15 +744,22 @@ def _seed_fractions(doc: TopasDocument, fractions: "Mapping[str, float]") -> Top
 
     TOPAS の相分率は相ごとの ``scale`` そのもので和の拘束が無い。GSAS の HAP Scale のように
     相対値をそのまま書くと出発 scale の桁が崩れるので、**種を渡した相の出発 scale の合計**を
-    保ったまま比で配り直す (ヒストグラムごと)。非有限・負・未知の相名は使わず、使える値の
-    和が 0 以下なら文書をそのまま返す (fail-open)。
+    保ったまま比で配り直す (ヒストグラムごと)。数でない・非有限・負・未知の相名は使わず、使える
+    値の和が 0 以下なら文書をそのまま返す (fail-open)。
+
+    分率がちょうど 0 の相は scale 0 から始まる (GSAS も HAP Scale に 0 を書く)。前フレームで
+    消えた相を消えたまま始めるのは種の意味どおりで、床を設けると「種を渡したのに別の値で
+    始まる」になる。
     """
     names = {phase.phase_name for phase in doc.phases}
     usable: dict[str, float] = {}
     for name, value in fractions.items():
         if name not in names:
             continue
-        val = float(value)
+        try:
+            val = float(value)
+        except (TypeError, ValueError):
+            continue  # JSON 往復の null・文字列 — 種にできない値として扱う
         if math.isfinite(val) and val >= 0.0:
             usable[name] = val
     total = sum(usable.values())
@@ -787,18 +811,18 @@ def _auto_frozen_cells(
 ) -> "tuple[str, ...]":
     """この段で分率が閾値未満のため格子を解放しない相 (``auto_freeze_minor_cells``, Issue #80)。
 
-    格子を解放する段でだけ判定する。手動凍結 (``refine_cell=False``) は自動凍結として数えない
-    (GSAS `_apply_stage` の ``auto_frozen`` と同じ)。分率が取れなければ凍結しない (fail open)。
+    格子を解放する段でだけ判定する。規則は GSAS と共有 (`stagepolicy.should_refine_cell`)。
+    手動凍結 (``refine_cell=False``) は自動凍結として数えない (GSAS `_apply_stage` の
+    ``auto_frozen`` と同じ)。分率が取れなければ凍結しない (fail open)。
     """
     if threshold is None or stage.flags.get("cell") in (None, False):
         return ()
-    fractions = _live_phase_fractions(doc)
-    if fractions is None:
-        return ()
+    fractions = _live_phase_fractions(doc) or {}
     return tuple(
         phase.phase_name
         for phase in doc.phases
-        if phase.refine_cell and fractions.get(phase.phase_name, 1.0) < threshold
+        if phase.refine_cell
+        and not should_refine_cell(True, fractions.get(phase.phase_name), threshold)
     )
 
 
@@ -854,12 +878,11 @@ def refined_cells_from_records(
         for axis, param in phase.cell.items():
             if axis in values:
                 continue
-            if param.is_reference and param.expression:
-                # ``Get(a)`` → 独立変数 a の精密化後値を使う。
-                match = re.fullmatch(r"Get\((\w+)\)", param.expression.strip())
-                if match and match.group(1) in values:
-                    values[axis] = values[match.group(1)]
-                    continue
+            # ``Get(a)`` → 独立変数 a の精密化後値を使う。
+            source = _reference_source(param)
+            if source is not None and source in values:
+                values[axis] = values[source]
+                continue
             values[axis] = param.value
         resolved[name] = tuple(  # type: ignore[assignment]
             values.get(axis, _DEFAULT_ANGLES.get(axis, 0.0)) for axis in _CELL_ORDER
@@ -1020,8 +1043,8 @@ def _cell_esd_map(
             if record is not None:
                 per_axis[axis] = record[1]
             elif param.is_reference and param.expression:
-                match = re.fullmatch(r"Get\((\w+)\)", param.expression.strip())
-                source = cells.get(f"{name}/{match.group(1)}") if match else None
+                lead = _reference_source(param)
+                source = cells.get(f"{name}/{lead}") if lead else None
                 per_axis[axis] = source[1] if source else None
         if per_axis:
             out[name] = tuple(per_axis.get(a) for a in _CELL_ORDER)

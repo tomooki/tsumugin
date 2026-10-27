@@ -182,6 +182,25 @@ def test_cell_false_re_freezes():
     assert not any(p.refine for p in out.phases[0].cell.values())
 
 
+def test_skipped_phase_cell_is_left_untouched():
+    """``skip_cell_phases`` の相は格子段で**触らない** (#249 の分率連動の自動凍結)。
+
+    解放しないだけで落としもしない — 前の段で解放済みならそのまま (GSAS は ``Cell: True`` を
+    立てないだけ)。他の相は通常どおり解放する。
+    """
+    doc = _doc(phase=_phase())
+    doc = doc.with_updates(phases=(doc.phases[0], _phase(phase_name="Q")))
+    stage = RefinementStage(label="S", flags={"cell": True})
+
+    frozen = apply_stage(doc, stage, skip_cell_phases=frozenset({"Q"}))
+    assert all(p.refine for p in frozen.phases[0].cell.values())
+    assert not any(p.refine for p in frozen.phases[1].cell.values())
+
+    released = apply_stage(doc, stage)
+    kept = apply_stage(released, stage, skip_cell_phases=frozenset({"Q"}))
+    assert all(p.refine for p in kept.phases[1].cell.values()), "解放済みの格子を落とした"
+
+
 def test_coords_release_only_free_axes():
     """特殊位置を解放すると対称性が壊れる (しかも Rwp は下がりうる)。"""
     out = _apply({"coords": True})
