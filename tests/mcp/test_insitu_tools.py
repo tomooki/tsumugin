@@ -1204,7 +1204,11 @@ def test_series_csv_has_the_topas_project_column():
         backend="topas", project_path="runs/f0",
     )
     out = seq_result_to_dict(SequentialRietveldResult(frames=(frame,), phase_names=()))
-    header = _seq_csv_header([])
-    row = _seq_csv_row(out["frames"][0], [])
+    header = _seq_csv_header(["alpha"])
+    row = _seq_csv_row(out["frames"][0], ["alpha"])
+    assert len(row) == len(header)
     assert row[header.index("project_path")] == "runs/f0"
     assert row[header.index("backend")] == "topas"
+    # 新しい列は**末尾** — 既存の列 (相ごと列を含む) の位置をずらさない (位置で読む下流のため)
+    assert header[-2:] == ["project_path", "backend"]
+    assert header.index("alpha.a") == header.index("gpx_path") + 1

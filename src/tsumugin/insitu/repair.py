@@ -485,8 +485,8 @@ def repair_isolated(
         # 比較に使った側の試行の成果物 ("" = 未保存)。採否どちらの台帳行にも同じ行の数字と並べて
         #   載せる — **棄却された修復**は `repairs[]` に現れないので、ここが唯一の直接ハンドル
         #   (相追加トライアル `m9_phaseid_trial` と同じ流儀)。
-        trial_gpx = str(getattr(trial, "gpx_path", "") or "")
-        trial_project = _artifact_of(trial)["project_path"]
+        artifact = _artifact_of(trial)
+        trial_gpx, trial_project = artifact["gpx_path"], artifact["project_path"]
         if rwp_after < rwp_before - rwp_tol:
             repairs.append(
                 FrameRepair(

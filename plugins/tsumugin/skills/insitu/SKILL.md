@@ -557,7 +557,9 @@ scale/wt_frac/wt_frac_esd) + **`gpx_path`** (そのフレームの fit) — `sca
 - **Rwp が良いことを根拠に相集合を正しいと結論しない**。実データの失敗は Rwp 8% で起きた。
 - **系列・区間・修復の途中でエンジンを混ぜない** (`instrument.backend`)。エンジンを跨いだ Rwp/BIC は
   比べられない — `repair_frames` も `check_phase_set` 後の再実行も**系列を回したのと同じ `backend`** で
-  回す。混ざっていないかは `frames[].backend` で確かめる。
+  回す。混ざっていないかは `frames[].backend` で確かめる。`repair_frames` は系列と違うエンジン・
+  エンジンが混ざった系列を**精密化の前に error dict で止める** (`instrument` に `backend` を書き忘れると
+  GSAS 既定になり、TOPAS の系列ならここで止まる — 系列と同じ `backend` を足して呼び直す)。
 - **`phase_fractions` (Scale) を wt% として報告しない** (実測 1.39-1.62 倍誤る。**倍率はフレーム
   毎に違うので換算係数で直せない**)。出版値は
   `phase_weight_fractions` ± `phase_weight_fraction_esd`。

@@ -275,3 +275,33 @@ def test_identifier_from_table_duplicate_data_path_resolves_by_position():
         "mono",
         "cubic",
     ]
+
+
+
+def test_anchored_sequential_instrument_backend_reaches_topas(monkeypatch):
+    """``instrument.backend="topas"`` でアンカーも区間も TOPAS で回る (#249)。"""
+    calls = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        calls.append(kwargs)
+        from dataclasses import replace
+
+        return replace(_stub_result(phases), backend="topas")
+
+    def boom_gsas(*a, **k):
+        raise AssertionError("backend='topas' なのに GSAS で回った")
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    monkeypatch.setattr("tsumugin.autorietveld.engine.run_auto_rietveld", boom_gsas)
+    # フレームは既定の XRDML 形式 (実ファイルなし) — 変換は素通しにする。
+    monkeypatch.setattr("tsumugin.insitu.engine._xrdml_to_xye", lambda src, dst: None)
+    frames = [_frame(i) for i in range(3)]
+
+    out = anchored_sequential(
+        frames, [_phase("mono")],
+        anchor_table={"0": ["mono"]},
+        instrument={"path": "x.instprm", "backend": "topas"},
+    )
+    assert "error" not in out, out
+    assert calls
+    assert {f["backend"] for f in out["frames"]} == {"topas"}

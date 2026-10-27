@@ -551,7 +551,7 @@ def repair_frames(
         ``{"error", "error_type"}``
         (この場合 ``repairs`` 等のキーは返らない = 「不連続なし」と誤読されない)
     """
-    from ..insitu.engine import _default_gsas_runner
+    from ..insitu.engine import _default_gsas_runner, engine_mismatch
     from ..insitu.model import SequentialConfig
     from ..insitu.repair import (
         detect_discontinuities,
@@ -634,6 +634,11 @@ def repair_frames(
             run = _default_gsas_runner(SequentialConfig(two_theta_limits=limits))
     except (ValueError, TypeError, KeyError, IndexError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
+    # 【系列と同じエンジンで修復する (#249)】: 採否は rwp_before (系列のエンジン) と rwp_after
+    #   (runner のエンジン) の比較なので、エンジンが違うと判断が無効になる。GSAS を起こす前に止める。
+    mismatch = engine_mismatch(seq, run)
+    if mismatch:
+        return {"error": mismatch, "error_type": "ValueError"}
 
     # 【P2 非破壊・監査可能性】: repair_isolated は採用/棄却/近傍なしを ledger へ追記する
     #   (architecture.md §1「P2 非破壊・ledger 追記」)。実 GSAS 精密化が走る以上、その試行記録は

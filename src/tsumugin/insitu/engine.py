@@ -822,8 +822,8 @@ def _try_add_phase(
                 "prealign_basis": str(meta.get("prealign_basis", "")),
                 "refined_cell": meta.get("refined_cell"),
                 # 棄却されたトライアルの fit そのもの (規定「全解析で保存」)。"" = 未保存。
-                "gpx_path": str(trial.gpx_path or ""),
-                "project_path": _artifact_of(trial)["project_path"],
+                #   gpx_path (GSAS) / project_path (TOPAS) / backend (#249)。
+                **_artifact_of(trial),
             },
         )
         # 受理基準を満たす中で最小 Rwp の候補を保持する (Dara 順でなく Rietveld フィットで選ぶ)。
@@ -962,6 +962,9 @@ def make_gsas_runner(
     # 「報告された拘束 ≠ 実際に適用された拘束」の乖離が黙って起きる — エンジンがこの属性を
     # 照合して不一致に警告を出す (`_warn_runner_constraint_mismatch`)。
     runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
+    # 【使うエンジンの自己申告 (#249)】: 修復のように**既存の系列と Rwp を比べる**呼び手が、
+    #   系列 (`frames[].backend`) と同じエンジンかを精密化の前に照合する。
+    runner._backend = "gsasii"  # type: ignore[attr-defined]
     return runner
 
 
@@ -1082,7 +1085,34 @@ def make_runner(
 
     # 照合用の自己申告 (`make_gsas_runner` と同じ): 拘束は消費しない (無効な設定か None のみ)。
     runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
+    runner._backend = key  # type: ignore[attr-defined]
     return runner
+
+
+def engine_mismatch(series: "SequentialRietveldResult", runner: object) -> str:
+    """既存の系列と runner のエンジンが食い違う理由 (食い違わなければ ``""``) (#249)。
+
+    **エンジンを跨いだ Rwp は比べられない** — 修復は「元の Rwp より下がったら採用」なので、
+    TOPAS の系列を GSAS で修復すると、エンジンの Rwp の付け方の差で採否が決まる。系列の中で
+    エンジンが混ざっているときも同じ理由で比較の基準が無い。
+
+    エンジンを申告しない runner (注入スタブ) と、エンジンを記録していないフレーム (``""``) は
+    照合しない (判定できないものを止めない)。
+    """
+    used = sorted({f.backend for f in series.frames if f.backend})
+    if len(used) > 1:
+        return (
+            f"系列の中でエンジンが混ざっています ({', '.join(used)}): フレーム間の Rwp を比べる"
+            "基準が無いので修復できません。系列を 1 つのエンジンで回し直してください"
+        )
+    declared = getattr(runner, "_backend", None)
+    if used and declared and used[0] != declared:
+        return (
+            f"系列は backend={used[0]!r} で回されていますが、修復の runner は {declared!r} です。"
+            "エンジンを跨いだ Rwp は比べられません — instrument に "
+            f"\"backend\": {used[0]!r} を指定してください"
+        )
+    return ""
 
 
 def _default_gsas_runner(config: SequentialConfig) -> Runner:
