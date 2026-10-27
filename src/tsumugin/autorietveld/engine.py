@@ -2612,9 +2612,9 @@ def check_gsas_supported(histograms: Sequence[HistogramSpec], phases: Sequence[P
     used = [
         f"ヒストグラム {i}: {name}"
         for i, hist in enumerate(histograms)
-        for name, value in (("background_peaks", hist.background_peaks),
-                            ("fixed_zero_deg", hist.fixed_zero_deg))
-        if value not in (None, ())
+        for name, given in (("background_peaks", bool(hist.background_peaks)),
+                            ("fixed_zero_deg", hist.fixed_zero_deg is not None))
+        if given
     ]
     if used:
         raise UnsupportedHistogramSpecError(

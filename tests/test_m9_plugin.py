@@ -517,3 +517,6 @@ def test_insitu_skill_says_how_to_fix_series_shared_values_on_topas():
         assert key in section, f"代表フレームの結果のどこから値を取るか ({key}) が無い"
     assert "手で組まない" in section, "選択配向の係数を手で組まない指示が無い"
     assert "報告に書く" in section, "固定した値を報告する指示が無い"
+    diag = (_PLUGIN / "skills" / "operando-diagnose" / "SKILL.md").read_text(encoding="utf-8")
+    assert "| `background_peaks` / `fixed_zero_deg` |" in diag, "operando-diagnose に固定値の行が無い"
+    assert "系列と同じ固定値" in diag, "修復を系列と同じ固定値で回す指示が無い"

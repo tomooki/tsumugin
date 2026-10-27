@@ -286,6 +286,11 @@ class FixedPreferredOrientation:
                 raise ValueError(f"{s}.coefficients の項 {name!r} は次数 {self.order} を超えます")
             _finite(f"{s}.coefficients.{name}", value)
 
+    def __hash__(self) -> int:
+        # 係数は dict なので自動生成の hash は落ちる — 落ちると `PhaseSpec` 全体が hash できなくなる
+        # (#115 の `TargetComposition` と同じ: 値ハッシュを使う経路が固定のときだけ壊れる)。
+        return hash((self.order, tuple(sorted(self.coefficients.items()))))
+
     def to_dict(self) -> dict[str, object]:
         return {"order": self.order, "coefficients": dict(self.coefficients)}
 

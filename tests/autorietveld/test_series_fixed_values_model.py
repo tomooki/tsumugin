@@ -96,3 +96,19 @@ def test_gsas_refuses_series_fixed_values_before_gsas_is_touched(hist_kw, phase_
     with pytest.raises(getattr(errors, error), match=name) as info:
         run_auto_rietveld([_hist(**hist_kw)], [phase])
     assert "topas" in str(info.value)
+
+
+def test_a_phase_with_fixed_values_stays_hashable():
+    """PhaseSpec は frozen = 値ハッシュを持つ。係数の dict で壊さない (#115 と同型の事故)。"""
+    po = FixedPreferredOrientation(4, {"y20": 0.1, "y40": -0.02})
+    a = PhaseSpec(structure_path="p.cif", phase_name="P", fixed_preferred_orientation=po)
+    b = PhaseSpec(structure_path="p.cif", phase_name="P",
+                  fixed_preferred_orientation=FixedPreferredOrientation(4, {"y40": -0.02, "y20": 0.1}))
+    assert hash(a) == hash(b) and {a: 1}[b] == 1
+
+
+def test_gsas_accepts_an_empty_list_of_background_peaks():
+    """空のリストは「指定なし」 — Python から ``[]`` を渡しても GSAS が拒否しない。"""
+    from tsumugin.autorietveld.engine import check_gsas_supported
+
+    check_gsas_supported([_hist(background_peaks=[])], [PhaseSpec(structure_path="p", phase_name="P")])
