@@ -281,6 +281,8 @@ def test_topas_histogram_refusals_match_the_implementation(analyze_text: str):
         assert f"`{name}`" in section, f"histograms[].{name} の拒否が TOPAS 節に書かれていない"
     assert "`histograms[]`" in section
     assert "回し直す" in section.split("`histograms[]`", 1)[1], "古い TOPAS 結果の扱いが無い"
+    # bank を省いても 1 にしても、複数バンクのファイルは GSAS と同じデータにならない (連結/上書き)。
+    assert "複数バンクのファイル" in section, "複数バンクのファイルが止まることが書かれていない"
 
 
 def test_label_refusal_is_documented_for_both_engines(analyze_text: str):

@@ -65,7 +65,7 @@ from .inp import (
     _slug,
     scale_param_name,
 )
-from .instrument import check_histogram_spec_supported, histogram_to_topas
+from .instrument import check_histogram_specs_supported, histogram_to_topas
 from .parse import (
     TopasRecords,
     limit_hits_from_out,
@@ -355,8 +355,7 @@ def run_topas_rietveld(
     # 【ヒストグラムの指定も精密化の前に検める】: TOPAS が読まない指定 (`HISTOGRAM_SPEC_FIELDS` の
     #   ``refused`` — 吸収層・吸収の初期値・実測の装置分解能・装置パラメータの拘束・2 番目以降の
     #   バンク) は黙って捨てずに止める。捨てると誤りが Rwp にも note にも現れない (#249)。
-    for index, hist in enumerate(histograms):
-        check_histogram_spec_supported(hist, index=index)
+    check_histogram_specs_supported(histograms)
     unsupported_warnings: list[str] = []
     if stability is not None:
         unsupported_warnings.append(

@@ -170,9 +170,12 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   `error_type: "TopasInputError"` で止まる** (エラー文がヒストグラムの索引と欄を名指す。該当する欄は
   1 度に全部並ぶ): `absorption` (吸収の**初期値** — 0 以外。TOPAS の `absorption` 段は µR=0.5 から
   始める) / `instrument_profile` (標準試料で実測した装置分解能での固定, #38) / `profile_bounds`
-  (装置パラメータの物理拘束) / `bank` (2 以降 — TOPAS はデータの先頭のバンクしか読まない。省略・1 は
-  通る) / `absorber_layers` (operando セルの吸収層)。これらが要る解析は **GSAS で回す** (`bank` は
-  そのバンクだけのファイルにして渡してもよい)。⚠ **2026-10-27 より前の TOPAS 経路はこの 4 欄
+  (装置パラメータの物理拘束) / `bank` (2 以降 — TOPAS はバンクを選べない。省略・1 は通る) /
+  `absorber_layers` (operando セルの吸収層)。これらが要る解析は **GSAS で回す** (`bank` は
+  そのバンクだけのファイルにして渡してもよい)。**複数バンクのファイル** (BANK が 2 本以上の FXYE・
+  同じキーが繰り返す `.instprm`) も `TopasInputError` で止まる — TOPAS の読み手は FXYE の全バンクを
+  1 本に連結し、`.instprm` は最後のバンクの値で上書きするので、`bank` を省いても 1 にしても
+  GSAS と同じデータにならない。⚠ **2026-10-27 より前の TOPAS 経路はこの 4 欄
   (`absorber_layers` 以外) を黙って捨てて完走していた** — 装置分解能を固定したつもりの古い TOPAS
   結果は U,V,W が解放されていた・2 番目のバンクを頼んだ結果は先頭のバンクを解いていたので、
   **回し直す**。同じ意味で効くのは `two_theta_limits` / `excluded_regions` / `weight` /

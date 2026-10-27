@@ -16,6 +16,7 @@ import pytest
 from tsumugin.autorietveld.model import (
     Geometry,
     HistogramSpec,
+    InstrumentProfile,
     PhaseSpec,
     Radiation,
     RefinementStage,
@@ -2023,7 +2024,7 @@ def test_absorber_layers_are_refused_before_any_refinement(stub_driver):
 
 @pytest.mark.parametrize("changes", [
     {"absorption": 0.7},
-    {"instrument_profile": "profile"},
+    {"instrument_profile": InstrumentProfile(values={"U": 1.0, "W": 2.0})},
     {"profile_bounds": {"U": (0.0, None)}},
     {"bank": 2},
 ], ids=lambda c: next(iter(c)))
@@ -2034,11 +2035,8 @@ def test_histogram_fields_topas_ignored_are_refused_before_any_refinement(stub_d
     2 番目のバンクを頼んで先頭のバンクを解く、が Rwp にも note にも現れない。
     **2 本目のヒストグラムだけ**に指定しても止まること (先頭だけ検めない)。
     """
-    from tsumugin.autorietveld.model import InstrumentProfile
     from tsumugin.errors import TopasInputError
 
-    if changes.get("instrument_profile") == "profile":
-        changes = {"instrument_profile": InstrumentProfile(values={"U": 1.0, "W": 2.0})}
     calls = stub_driver([30.0])
     hists = [_histogram(), replace(_histogram(), **changes)]
     with pytest.raises(TopasInputError, match=next(iter(changes))):
