@@ -134,17 +134,20 @@ class CellLayer:
     name: str                       # "Cu", "anode", "separator", ... (INP の prm 名に使う; 一意)
     thickness_mm: float             # 単位をフィールド名に入れる (AbsorberLayer は cm — 混用事故を防ぐ)
     phases: tuple[str, ...] = ()    # この層にいる相 (PhaseSpec.name)。空 = 純吸収体 (窓・外装・電解液)
-    # --- µ の与え方: 次のどれか 1 つ (§4.4)。何も無い場合は「相があれば緻密体 (充填率 1)」
+    # --- µ の基底: 次のどれか 1 つ (§4.4)。何も無い場合は「相があれば緻密体 (充填率 1)」
+    #     例外は material + packing_fraction の組 (多孔質の樹脂・セパレータ) だけ
     areal_loading_mg_cm2: float | None = None  # 目付量 (集電体を除く塗工層の全質量 / 面積)。電極の推奨
-    packing_fraction: float | None = None      # 充填率 (0, 1]。目付量が無いとき
+    packing_fraction: float | None = None      # 充填率 (0, 1]。目付量が無いとき。1.0 の明示 = 緻密と宣言 (警告を黙らせる)
     material: str | None = None                # 相を持たない層のプリセット名 ("kapton", "be", ...)
     mu_cm: float | None = None                 # 実効線減衰係数 [1/cm] の直接指定 (逃げ道・参照との突き合わせ)
+    pore_fill: str | None = None               # 空隙を満たす物質のプリセット名 (operando では通常 "lp30")。
+                                               # mu_cm とは併用不可 (直接指定は充填物込みの値とみなす)
     additives: tuple[tuple[str, float], ...] = ()  # 非晶質の添加物 (化学式, 質量分率)。JSON では {"C": 0.05, "C2H2F2": 0.05}
                                                    # frozen で hashable にするため tuple (dict 既定値の共有も避ける)
 
 @dataclass(frozen=True)
 class CellLayerStack:
-    geometry: str                   # "transmission" | "reflection" (HistogramSpec.geometry と整合を検査)
+    # 光学系 (透過/反射) は持たない — `HistogramSpec.geometry` をそのまま使う (二重の真実源を作らない)
     layers: tuple[CellLayer, ...]   # ビーム入射側 (透過) / 表面側 (反射) から順に
     incidence_deg: float = 90.0     # ω。透過のみ。Bruker 参照構成は 90
     entry_displacement_mm: float = 0.0   # 先頭層の入射面の変位 s₀ の出発値
@@ -182,14 +185,15 @@ claim-oriented 原則 (「既定は反証可能なときだけ持てる」) か�
 | ある相が 2 つの層に属する | 同上 (相を複製せよ、と案内) | 1 相 1 位置。Bruker も `Aluminum_Pouch` と複製している |
 | 層の `phases` に存在しない相名 | 同上 | 綴り違いの無言 no-op (#235 の教訓) |
 | 層名の重複 / 厚み ≤ 0 / µ < 0 | 同上 | prm 名の衝突・非物理 |
-| µ の与え方を 2 つ以上指定 / 充填率が (0, 1] の外 / 添加物の質量分率の和 ≥ 1 | 同上 | どれが効いたか分からない・非物理 |
+| µ の基底 (`areal_loading_mg_cm2`・`packing_fraction`・`material`・`mu_cm`) を 2 つ以上指定 (`material` + `packing_fraction` の組だけは可) / 充填率が (0, 1] の外 / 添加物の質量分率の和 ≥ 1 | 同上 | どれが効いたか分からない・非物理 |
+| `pore_fill` を `mu_cm` と併用 / 未知のプリセット名 / 目付量から出した固体の体積分率が 1 を超える | 同上 | 充填物の二重計上・綴り違い・目付量か厚みの入力誤り |
 | 相を持たず `material` も `mu_cm` も無い層 | 同上 (指定すべき欄を案内) | 組成が決まらない。既定値を置かない |
 | 未知の `material` 名 | 同上 (プリセット一覧を案内) | 綴り違いの無言 no-op |
-| 多相の層で相ごとの µ/ρ が 10% 超食い違い、`additives` 以外に組成の手掛かりが無い | 同上 (`mu_cm` か相の複製を案内) | §4.4 の「相の平均」が成り立たない |
-| `geometry` が `HistogramSpec.geometry` と食い違う | 同上 | 反射の式を透過に当てる = 別モデルの黙った適用 |
+| 多相の層で相ごとの µ/ρ か結晶密度が 10% 超食い違う (`mu_cm` 指定時を除く) | 同上 (`mu_cm` か相の複製を案内) | §4.4 の「相の平均」が成り立たない |
 | `cell_layers` と `absorber_layers` の併用 | 同上 | 同じ窓を 2 度吸収させる |
 | `cell_layers` と `absorption` 段 (円筒 µR) の併用 | `UnsupportedStageFlagError` | 吸収モデルの二重化 |
 | TOF ヒストグラム | 同上 | 角度分散の式 |
+| 透過で、データの 2θ_max ≥ 180° − ω − 5° (ω = 90° なら 85°) かつ `post_layers`・`self_intensity`・`profile` のどれかを使う | `TopasInputError` (2θ 範囲を切るか ω を案内) | sin β = sin(180° − 2θ − ω) → 0 で 1/sin β が発散し、それより高角では負になる (NaN・符号反転した scale_pks) |
 | 反射で `profile` 項 | 同上 | v1 未実装 (§9) |
 
 GSAS 経路は `cell_layers` を `UnsupportedHistogramSpecError` で拒否する (`background_peaks` /
@@ -208,24 +212,32 @@ GSAS 経路は `cell_layers` を `UnsupportedHistogramSpecError` で拒否する
 から決まる**。波長はヒストグラムが持つ。利用者しか知らないのは「どれだけ詰まっているか」だけである。
 
 純関数 `resolve_layer_mu(layer, phases, wavelength_A) -> ResolvedMu(mu_cm, source)`
-(`autorietveld/cell_layers.py`) が、層ごとに次の優先なしの排他規則で解く (2 つ以上は §4.3 で拒否):
+(`autorietveld/cell_layers.py`) が、層ごとに次の優先なしの排他規則で解く (2 つ以上は §4.3 で拒否。
+例外は `material` + `packing_fraction` の組だけ):
 
 | 指定 | µ_eff [1/cm] | 用途 |
 |---|---|---|
 | `areal_loading_mg_cm2 = L` | (µ/ρ)_mix × (L / 1000) / (t_mm / 10) | 電極 (推奨)。秤量で必ず持っている数字 |
 | `packing_fraction = f` | f × µ_dense(相) | 電極で目付量が無いとき。添加物は無視 (明記) |
-| `material = name` | プリセット表の (組成, 密度) から (`packing_fraction` との併用のみ可 — セパレータの空隙など) | 窓・外装・セパレータ・電解液 |
+| `material = name` (+ 任意で `packing_fraction`) | プリセット表の (組成, 密度) から。充填率があれば掛ける | 窓・外装・セパレータ・電解液 |
 | `mu_cm` | そのまま | 逃げ道・Bruker 値との突き合わせ |
 | 何も無く相がある | µ_dense(相) (充填率 1) | 集電体の箔 (Al・Cu) — 緻密なので既定が正しい |
 
 - (µ/ρ)_mix = (1 − Σw_add) · (µ/ρ)_相 + Σ w_i (µ/ρ)_i。添加物の化学式は `periodictable.formula` で解く。
+- **空隙の充填物** (`pore_fill`): operando セルの電極・セパレータの空隙は電解液 (LiPF6 系は P・F を含む) で満ちている。
+  固体の体積分率を φ とすると µ_eff = µ_固体 + (1 − φ)·µ_fill。φ は充填率の経路では f、目付量の経路では
+  (L/1000) / (ρ_mix · t_cm) (ρ_mix は相の結晶密度と添加物の密度の質量加重調和平均)。φ > 1 は §4.3 で拒否。
+  電解液を別の層として書くのは、相のいない独立した層 (LRCS のセパレータ外の液溜まりなど) のときだけ。
 - **多相の層** (負極の黒鉛 / LixC12 / LiC6 など): 相の質量分率は未知で、しかも充放電で変わる。
-  相ごとの (µ/ρ) は同じホストのリチウム化状態なので近い — **相ごとの値の差が 10% 以内なら平均を使い、
-  超えたら拒否**する (§4.3)。黙った既定にしないための反証可能な条件。
+  相ごとの (µ/ρ) は同じホストのリチウム化状態なので近い — **(µ/ρ) と結晶密度 ρ の両方で相ごとの差が
+  10% 以内なら、それぞれの相の単純平均を使い (順序に依らない)、µ_dense = 平均(µ/ρ) × 平均(ρ) とする。
+  どちらかが超えたら拒否**する (§4.3)。黙った既定にしないための反証可能な条件。
 - **電極の充填率に既定値を置かない**: 「何も無く相がある」= 充填率 1 は箔には正しいが多孔質電極には誤り
   (NMC 緻密体 135 /cm に対し充填率 ~0.6 で実効 ~80)。そこで**相があって µ の与え方が未指定で、厚みが
   30 µm を超える層**は「多孔質電極なら目付量か充填率を」と `warnings` に出す。箔は 10–20 µm、電極は 40 µm 以上
   なので厚みで分けられる (µt で分けると Cu 箔 µt ≈ 0.44 が誤って引っかかる)。閾値は T2 で確かめる 🟡。
+  厚くて緻密な結晶層 (LRCS の Be 窓など、数百 µm で Be が回折する) は **`packing_fraction=1.0` を明示**して
+  緻密と宣言すれば警告は出ない。明示を求めるのは、宣言の無い厚い層を黙って緻密扱いしないため。
 - **operando 中の µ の変化** (Li 量で組成が変わる): 変位と同じく代表フレームで解いて系列で固定する (§6.3)。
 - プリセット表 `CELL_MATERIALS` (v1): `kapton` (C22H10N2O5, 1.42)、`be` (Be, 1.85)、`pe` (C2H4, 0.94)、
   `pp` (C3H6, 0.90)、`lp30` (LiPF6 1 M in EC/DMC 1:1 相当の組成, 1.29) 🟡。各値に出典を付ける。
@@ -259,12 +271,17 @@ prm cl_h0_sd_cathode = cl_h0_sd_anode - cl_h0_t_anode - cl_h0_t_separator;
 
 ```
 th2_offset = (cl_h0_sd_k / Rs) (Sin(2 Th) / Sin(90 Deg)) Rad;                       ' displacement
-scale_pks = Exp(-(cl_h0_mu_Cu/10) cl_h0_t_Cu / Sin(90 Deg));                          ' pre_layers (層ごと 1 行)
-scale_pks = Exp(-(cl_h0_mu_Al/10) cl_h0_t_Al / Sin((180 - 2 Th Rad - 90) Deg));       ' post_layers
+scale_pks = Exp(-(cl_h0_mu_Cu/10) cl_h0_t_Cu / Sin(90 Deg));                    ' cl:h0:pre_layers:Cu
+scale_pks = Exp(-(cl_h0_mu_Al/10) cl_h0_t_Al / Sin((180 - 2 Th Rad - 90) Deg)); ' cl:h0:post_layers:Al
 scale_pks = <自層の積分の閉形式>;                                                     ' self_intensity
 user_defined_convolution = Exp(...); min = <−(t/R)·sin2θ/sinω を Rad で>; max 0      ' profile
 ```
 
+- **行ごとに一意な目印を付ける**: `_phase_extras` (`topas/flags.py`) は目印を含む既存行を消してから 1 行足すので、
+  `scale_pks` や `cl_h0_` のような共通の部分文字列を目印にすると、前置層が 2 つある相 (NMC: Cu と負極) で
+  後の行が前の行を黙って消す。目印は行末のコメント `' cl:h{i}:{term}:{layer}` とし、
+  `_phase_extras` へはこの文字列全体を渡す。T3 で「前置層 2 つの相に 2 行とも残る」ことと、
+  同じ段を 2 度当てても行数が変わらないことをテストする。
 - 展開形は Rowles マクロの中身を共有 prm 参照に置き換えたもの。自層強度の閉形式は x = µt(1/sinω − 1/sinβ)
   が 0 に近い (低角・対称に近い) とき 0/0 になるので `If(Abs(x) < 1e-6, 極限, 一般形)` で書く 🟡。
 - ω は固定値なので数値で埋め込む (prm にしない)。精密化対象にするなら別 Issue。
@@ -289,6 +306,9 @@ user_defined_convolution = Exp(...); min = <−(t/R)·sin2θ/sinω を Rad で>;
   (§2.1: Bruker も両方解く)。段を分けるのは stagepolicy の revert の単位を分けるため —
   変位で悪化したらゼロ点の改善まで巻き戻さない。
 - `freeze_others` の keep 語彙に `cell_displacement` を足す (`FREEZE_KEEP_NAMES`)。
+- **s₀ を決める基準**: s₀ と全相共通の格子のずれはほぼ縮退する (§7.2)。スタック内に格子を固定した相
+  (`refine_cell=False`、通常は集電体を内部標準にする) が 1 つも無いまま `cell_displacement` 段を回すときは
+  `warnings` に「s₀ が格子と縮退する — 集電体の格子を固定せよ」と出す。拒否はしない (広い 2θ 範囲なら分離できる)。
 - 層厚の精密化 (Bruker も LRCS のセパレータ 0.5 → 0.67 mm を一度解いた形跡がある) は opt-in の
   別フラグ `cell_thickness: [層名...]` として v2 に回す。隣接層の相のピーク位置差だけが厚みを決めるので、
   両隣に相の無い層の厚みは決定不能 — 解放を許す条件の設計が要る。
@@ -353,13 +373,18 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 | データ | 受け入れ条件 |
 |---|---|
 | パウチ Mo 透過 index 70 (`terms` = Bruker 参照と同じ) | 補正あり Rwp が補正なしより大きく下がる (Bruker の 13.6 → 6.6 と同程度の比)。絶対値の一致は求めない (下記) |
-| 同上 | **集電体の格子が文献値に戻る**: Al と Cu の格子を自由にして、補正ありで Al a = 4.0495 ± 0.002 Å・Cu a = 3.6150 ± 0.002 Å を**1 つの s₀ で同時に**満たし、補正なしでは少なくとも一方が外れる |
+| 同上 | **集電体の格子が文献値に戻る**: Cu の格子を文献値 3.6150 Å に**固定** (内部標準) して s₀ を決め、**Al の格子だけ自由**にする。補正ありで Al a = 4.0495 ± 0.002 Å に戻り、補正なしでは外れる。役割を入れ替えた (Al 固定・Cu 自由) 回でも同じく通ること |
 | LRCS Mo 透過 / LRCS Cu 反射 | 同上 (反射は Al 集電体と Be 窓が証人) |
 | パウチ 324 フレーム系列 | アンカーで決めた s₀ を固定して完走。NMC c 軸・LixC12 格子の電圧追従が補正なし系列と比べて滑らか (フレーム間ジャンプの減少) |
 
 **証人を Al/Cu の格子にする理由**: Rwp の低下は「パラメータを足せば下がる」ので証拠として弱い。
 集電体の格子は既知で、しかも上流 (Cu) と下流 (Al) に分かれているため、**符号の誤り・累積の向きの誤り
 は片方を文献値から逆向きに遠ざける**。変異実証 (符号を反転・累積を逆順) でこの検査が落ちることを確かめる。
+
+**片方を固定する理由**: 透過では s₀ の効き (∝ sin2θ) と全相共通の格子のずれ (Δ2θ ∝ tanθ) の比が
+2cos²θ で、Mo の 2θ ≲ 40° では 12% しか変わらない。格子を全部自由にすると s₀ は格子に吸われてほぼ決まらず
+(ze も同時に解けばなおさら)、検査が偶然通ったり落ちたりする。既知の格子を 1 つ固定して s₀ を決め、
+もう 1 つを独立な証人にする。
 
 **絶対 Rwp を Bruker と合わせない理由**: Bruker の参照は FPA (`Finger_et_al`・`axial_conv`)・Mo Kα の
 衛星線 (`MoKa3.lam`)・ミラー赤道発散の 1/cosθ ローレンツ畳み込み (0.02 固定) を使い、tsumugin の TOPAS 経路
