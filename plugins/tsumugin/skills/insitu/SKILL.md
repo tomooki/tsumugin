@@ -263,7 +263,7 @@ operando では**セル・装置に由来する量は系列で共通**、試料�
 
 LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm": 0.25, "phases": ["Be"],
 "packing_fraction": 1.0}`) として書く (Be は回折する)。反射 (Cu 管, `geometry: bragg_brentano`) は表面側から
-順に書き、`terms` から `profile` を外す (v1 未実装)。目付量・厚みは**実験ノートの値**を入れる (推測で埋めない;
+順に書く (`terms` を省けば反射の既定は `profile` を除いた 4 項 — 反射の `profile` は v1 未実装)。目付量・厚みは**実験ノートの値**を入れる (推測で埋めない;
 無ければ `packing_fraction`)。
 
 **規則** (破ると精密化の前に error dict):

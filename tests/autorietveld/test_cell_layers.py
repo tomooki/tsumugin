@@ -67,7 +67,9 @@ def test_null_fields_read_as_defaults():
                      "additives": None}],
          "radius_mm": 280, "terms": None, "incidence_deg": None, "refine_displacement": None}
     stack = CellLayerStack.from_dict(d)
-    assert stack.terms == DEFAULT_TERMS and stack.incidence_deg == 90.0 and stack.refine_displacement
+    assert stack.terms is None and stack.incidence_deg == 90.0 and stack.refine_displacement
+    assert stack.terms_for(True) == DEFAULT_TERMS
+    assert stack.terms_for(False) == DEFAULT_TERMS - {"profile"}  # 反射の profile は v1 未実装
     assert HistogramSpec.from_dict({
         "data_path": "d", "instrument_path": "i", "radiation": "xray_lab",
         "geometry": "debye_scherrer", "cell_layers": None,

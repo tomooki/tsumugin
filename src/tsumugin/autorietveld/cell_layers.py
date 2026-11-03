@@ -40,6 +40,7 @@ __all__ = [
     "CellLayer",
     "CellLayerStack",
     "CellMaterial",
+    "DEFAULT_REFLECTION_TERMS",
     "DEFAULT_TERMS",
     "DISPLACEMENT_LIMIT_MM",
     "PhaseAbsorption",
@@ -64,6 +65,10 @@ CELL_LAYER_TERMS: tuple[str, ...] = (
 #: 後置層の減衰 exp(−µt/sinβ) は高角ほど効き、FR-318 (scale × 胞体積の拘束) の入力も同じ scale である。
 #: Bruker の Mo 透過参照と突き合わせるときは ``{"displacement", "profile"}`` を明示する。
 DEFAULT_TERMS: frozenset[str] = frozenset(CELL_LAYER_TERMS)
+
+#: 反射の既定 — ``profile`` (薄層の深さ方向の広がり) は v1 未実装なので除く (透過の既定とは光学系で分ける;
+#: 1 つの既定にすると反射では既定のままで必ず拒否される)。
+DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 
 #: 入射面の変位 s₀ の箱 [mm] (設計 §10-3, Rowles マクロの箱)。2 mm を超えるずれは「変位」ではなく
 #: セルの取り付けか層構成の誤り (`ZERO_POINT_LIMIT_DEG` と同じ論法)。
@@ -325,7 +330,8 @@ class CellLayerStack:
     :param entry_displacement_mm: 先頭層の入射面の変位 s₀ [mm] の出発値。透過は線源側が正、反射は試料の
         内側が正 (Rowles 式 39 / TOPAS ``Specimen_Displacement`` の規約)
     :param refine_displacement: False = s₀ をこの値で固定 (系列で固定する量)
-    :param terms: 補正の項 (:data:`CELL_LAYER_TERMS` の部分集合)
+    :param terms: 補正の項 (:data:`CELL_LAYER_TERMS` の部分集合)。None = 光学系ごとの既定
+        (透過 :data:`DEFAULT_TERMS` / 反射 :data:`DEFAULT_REFLECTION_TERMS`; :meth:`terms_for`)
     """
 
     layers: tuple[CellLayer, ...]
@@ -333,7 +339,7 @@ class CellLayerStack:
     incidence_deg: float = 90.0
     entry_displacement_mm: float = 0.0
     refine_displacement: bool = True
-    terms: frozenset[str] = DEFAULT_TERMS
+    terms: "frozenset[str] | None" = None
 
     def __post_init__(self) -> None:
         s = "CellLayerStack"
@@ -364,12 +370,21 @@ class CellLayerStack:
             )
         if not isinstance(self.refine_displacement, bool):
             raise ValueError(f"{s}.refine_displacement は真偽値である必要があります: {self.refine_displacement!r}")
-        unknown = sorted(set(self.terms) - set(CELL_LAYER_TERMS))
-        if unknown:
-            raise ValueError(f"{s}.terms に未知の項があります {unknown}。使えるのは {list(CELL_LAYER_TERMS)} です")
-        if not self.terms:
-            raise ValueError(f"{s}.terms が空です (補正を掛けないなら cell_layers 自体を外してください)")
-        object.__setattr__(self, "terms", frozenset(self.terms))
+        if self.terms is not None:
+            unknown = sorted(set(self.terms) - set(CELL_LAYER_TERMS))
+            if unknown:
+                raise ValueError(
+                    f"{s}.terms に未知の項があります {unknown}。使えるのは {list(CELL_LAYER_TERMS)} です"
+                )
+            if not self.terms:
+                raise ValueError(f"{s}.terms が空です (補正を掛けないなら cell_layers 自体を外してください)")
+            object.__setattr__(self, "terms", frozenset(self.terms))
+
+    def terms_for(self, transmission: bool) -> frozenset[str]:
+        """実際に掛ける項 (明示が無ければ光学系ごとの既定)。"""
+        if self.terms is not None:
+            return self.terms
+        return DEFAULT_TERMS if transmission else DEFAULT_REFLECTION_TERMS
 
     @property
     def phase_layers(self) -> dict[str, int]:
@@ -418,7 +433,7 @@ class CellLayerStack:
             "incidence_deg": self.incidence_deg,
             "entry_displacement_mm": self.entry_displacement_mm,
             "refine_displacement": self.refine_displacement,
-            "terms": sorted(self.terms),
+            "terms": sorted(self.terms) if self.terms is not None else None,
         }
 
     @classmethod
@@ -430,7 +445,7 @@ class CellLayerStack:
             incidence_deg=spec_value(d, "incidence_deg", s, 90.0, check_float),
             entry_displacement_mm=spec_value(d, "entry_displacement_mm", s, 0.0, check_float),
             refine_displacement=spec_value(d, "refine_displacement", s, True, check_bool),
-            terms=spec_value(d, "terms", s, DEFAULT_TERMS, _terms),
+            terms=spec_value(d, "terms", s, None, _terms),
         )
 
 
@@ -442,6 +457,11 @@ _R_E_CM = 2.8179403262e-13
 _N_A = 6.02214076e23
 _MEC2_KEV = 510.99895
 _HC_KEV_A = 12.398419843
+
+
+def _trapezoid(y: np.ndarray, x: np.ndarray) -> float:
+    """台形積分 (``np.trapezoid`` は numpy 2.0 から — 下限 numpy>=1.26 でも動くよう自前で持つ)。"""
+    return float(np.sum((y[1:] + y[:-1]) * np.diff(x)) / 2.0)
 
 
 def _element_symbol(raw: str) -> str:
@@ -472,12 +492,12 @@ def atomic_cross_section_cm2(symbol: str, wavelength_A: float) -> float:
     cos2t = np.linspace(-1.0, 1.0, 2001)
     q = 4.0 * np.pi * np.sin(np.arccos(cos2t) / 2.0) / wavelength_A
     f0 = np.asarray(element.xray.f0(q), dtype=float)
-    coherent = math.pi * _R_E_CM**2 * float(np.trapezoid((1.0 + cos2t**2) * f0**2, cos2t))
+    coherent = math.pi * _R_E_CM**2 * _trapezoid((1.0 + cos2t**2) * f0**2, cos2t)
     z = float(element.number)
     incoherent_fn = np.clip(z - f0**2 / z, 0.0, None)
     ratio = 1.0 / (1.0 + (energy / _MEC2_KEV) * (1.0 - cos2t))
     klein_nishina = 0.5 * ratio**2 * (ratio + 1.0 / ratio - (1.0 - cos2t**2))
-    incoherent = 2.0 * math.pi * _R_E_CM**2 * float(np.trapezoid(klein_nishina * incoherent_fn, cos2t))
+    incoherent = 2.0 * math.pi * _R_E_CM**2 * _trapezoid(klein_nishina * incoherent_fn, cos2t)
     return photo + coherent + incoherent
 
 
@@ -761,6 +781,6 @@ def layer_profile_kernel(
     mu = mu_cm / 10.0
     weight = np.exp(-mu * (depth / sin_omega + (thickness_mm - depth) / sin_beta))
     eps_deg = np.degrees(eps)
-    area = float(np.trapezoid(weight, eps_deg))
+    area = _trapezoid(weight, eps_deg)
     return eps_deg, weight / area
 

@@ -2801,13 +2801,19 @@ def run_auto_rietveld(
     refuse_polar_origin_with_ranked_coords(phases, stages)
     check_phase_scoped_flags(stages, phases)
     check_flag_false_values(stages)
-    refused = [st.label for st in stages if "cell_displacement" in st.flags]
+    refused = [
+        st.label for st in stages
+        if "cell_displacement" in st.flags
+        or (isinstance(st.flags.get("freeze_others"), (list, tuple))
+            and "cell_displacement" in st.flags["freeze_others"])
+    ]
     if refused:
         # 【GSAS は読まないフラグを黙って捨てる】: 電池セルの層の変位は TOPAS 経路だけ (cell_layers)。
         from ..errors import UnsupportedHistogramSpecError
 
         raise UnsupportedHistogramSpecError(
-            f"段 {refused} の cell_displacement (電池セルの入射面の変位) は GSAS-II 経路に対応物がありません "
+            f"段 {refused} の cell_displacement (電池セルの入射面の変位; 段フラグ・freeze_others の残す名前) は "
+            "GSAS-II 経路に対応物がありません (GSAS は未知の名前を黙って無視します) "
             "(cell_layers は TOPAS 経路だけ)。backend='topas' を使うか、段から外してください"
         )
     # 検証は GSAS の解決より**前**に済ませる — 不正なレシピは GSAS が無い環境でも同じ

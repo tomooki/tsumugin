@@ -860,11 +860,13 @@ def apply_stage(
         shared = _toggle_cell_displacement(shared, False)
     if "cell_displacement" in flags:
         if flags["cell_displacement"] and not any(
-            p.name and _CELL_DISPLACEMENT.fullmatch(p.name) for p in shared
+            p.name and _CELL_DISPLACEMENT.fullmatch(p.name) and p.name not in doc.fixed_cell_displacements
+            for p in shared
         ):
             raise UnsupportedStageFlagError(
                 f"cell_displacement 段 (段 '{stage.label}') が解放する入射面の変位がありません — "
-                "cell_layers を持つヒストグラムが無いと何も解放しない (無言 no-op) ため止めます"
+                "cell_layers を持つヒストグラムが無い、または全スタックが s₀ を固定 (refine_displacement=false) "
+                "していると何も解放しない (無言 no-op) ため止めます"
             )
         shared = _toggle_cell_displacement(
             shared, bool(flags["cell_displacement"]), fixed=doc.fixed_cell_displacements

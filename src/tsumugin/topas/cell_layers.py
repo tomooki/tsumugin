@@ -130,7 +130,7 @@ def check_cell_layer_specs(
                     f"{where}: 中性子では µ を構造から解けません (X 線の断面積で解くため)。層 {missing} に "
                     "mu_cm を直接与えてください"
                 )
-        if spec.geometry is Geometry.BRAGG_BRENTANO and "profile" in stack.terms:
+        if spec.geometry is Geometry.BRAGG_BRENTANO and "profile" in stack.terms_for(False):
             problems.append(
                 f"{where}: 反射の profile 項 (薄層の深さ方向の広がり) は v1 未実装です。terms から profile を"
                 "外してください (Bruker の反射参照も使っていません)"
@@ -265,7 +265,7 @@ def _phase_lines(
     radius = _fmt(stack.radius_mm)
     omega = stack.incidence_deg
     sin_omega = f"Sin({_fmt(omega)} Deg)"
-    terms = stack.terms
+    terms = stack.terms_for(transmission)
     out: list[tuple[str, str]] = []
 
     def mut(name: str) -> str:
@@ -353,7 +353,7 @@ def apply_cell_layers(
             continue
         transmission = spec.geometry is not Geometry.BRAGG_BRENTANO
         hist = histograms[index]
-        if transmission and stack.terms & {"post_layers", "self_intensity", "profile"}:
+        if transmission and stack.terms_for(True) & {"post_layers", "self_intensity", "profile"}:
             limit = 180.0 - stack.incidence_deg - SIN_BETA_MARGIN_DEG
             top = _data_two_theta_max(hist, workdir)
             if top >= limit:
@@ -419,7 +419,9 @@ def cell_displacements_from_records(
             esds.append(None)
             continue
         found = rows.get(f"h{index}")
-        values.append(None if found is None else float(found[0]))
+        # 受理した段が 1 つも無い (レコードが無い) なら s₀ は宣言した出発値のまま — 固定の s₀ を消さない。
+        stack = specs[index].cell_layers
+        values.append(float(stack.entry_displacement_mm) if found is None else float(found[0]))
         esds.append(None if found is None or found[1] is None or found[1] <= 0 else float(found[1]))
     return tuple(values), tuple(esds)
 

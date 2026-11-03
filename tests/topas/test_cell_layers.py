@@ -146,6 +146,9 @@ def test_records_map_to_per_histogram_values_and_unrefined_esd_is_none():
     values, esds = cell_displacements_from_records(keyed, 3, specs)
     assert values == (0.81, None, 0.5)
     assert esds == (0.004, None, None)  # 固定値の esd 0 を捏造しない
+    # 受理した段が無い (レコードが無い) なら宣言した出発値 (固定の s₀ を消さない)
+    fixed = replace(_spec(), cell_layers=_stack(entry_displacement_mm=0.7, refine_displacement=False))
+    assert cell_displacements_from_records({}, 1, [fixed]) == ((0.7,), (None,))
 
 
 def test_two_theta_near_the_sin_beta_singularity_is_refused(tmp_path):
@@ -176,11 +179,22 @@ def test_cell_displacement_stage_releases_the_entry_displacement(tmp_path):
 
 
 def test_fixed_displacement_is_never_released(tmp_path):
-    """``refine_displacement=False`` (系列で固定する量) は cell_displacement 段でも解放しない。"""
+    """``refine_displacement=False`` (系列で固定する量) は解放しない — 解放先が無い段は無言 no-op なので止める。"""
     spec = _spec(_stack(entry_displacement_mm=0.8, refine_displacement=False))
     doc, _ = _apply(tmp_path, spec)
-    released = apply_stage(doc, RefinementStage("S", {"cell_displacement": True}))
-    assert "prm !cl_h0_sd 0.8" in released.render()
+    assert "prm !cl_h0_sd 0.8" in doc.render()
+    with pytest.raises(UnsupportedStageFlagError, match="固定"):
+        apply_stage(doc, RefinementStage("S", {"cell_displacement": True}))
+    frozen = apply_stage(doc, RefinementStage("F", {"freeze_others": True, "scale": True}))
+    assert "prm !cl_h0_sd 0.8" in frozen.render()
+
+
+def test_default_terms_work_in_reflection(tmp_path):
+    """terms を省くと反射は profile を除いた既定 — 既定のままで拒否されない。"""
+    spec = _spec(_stack(), geometry=Geometry.BRAGG_BRENTANO)
+    check_cell_layer_specs([spec], ["Cu", "N", "Al"])
+    lines = [x for t in _apply(tmp_path, spec)[0].histograms[0].phase_terms.values() for x in t.extras]
+    assert lines and not any("user_defined_convolution" in x for x in lines)
 
 
 def test_cell_displacement_without_layers_is_refused():
@@ -237,7 +251,8 @@ def test_phase_assignment_is_checked_before_reading_data(phases, needle):
 @pytest.mark.parametrize("spec, needle", [
     (lambda: _spec(radiation=Radiation.NEUTRON_TOF), "TOF"),
     (lambda: _spec(radiation=Radiation.NEUTRON_CW), "mu_cm"),
-    (lambda: _spec(geometry=Geometry.BRAGG_BRENTANO), "profile"),
+    (lambda: _spec(_stack(terms=frozenset({"displacement", "profile"})), geometry=Geometry.BRAGG_BRENTANO),
+     "profile"),
     (lambda: replace(_spec(), absorber_layers=(__import__(
         "tsumugin.autorietveld.absorption", fromlist=["AbsorberLayer"]).AbsorberLayer(0.1, 1.0),)), "併用"),
 ])
@@ -251,11 +266,12 @@ def test_gsas_refuses_cell_layers_and_the_displacement_stage():
 
     with pytest.raises(UnsupportedHistogramSpecError, match="相ごとの試料変位"):
         check_gsas_supported([_spec()], [])
-    with pytest.raises(UnsupportedHistogramSpecError, match="cell_displacement"):
-        run_auto_rietveld(
-            [replace(_spec(), cell_layers=None)], [PhaseSpec("x.cif", "X")],
-            recipe=[RefinementStage("S", {"cell_displacement": True})],
-        )
+    for flags in ({"cell_displacement": True}, {"freeze_others": ["cell_displacement"], "scale": True}):
+        with pytest.raises(UnsupportedHistogramSpecError, match="cell_displacement"):
+            run_auto_rietveld(
+                [replace(_spec(), cell_layers=None)], [PhaseSpec("x.cif", "X")],
+                recipe=[RefinementStage("S", flags)],
+            )
 
 
 def test_cell_layer_name_helper_matches_the_flag_pattern():
