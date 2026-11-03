@@ -999,7 +999,11 @@ def _apply_stage(
     gpx, hists, phases, phase_infos, atom_flag_maps, radiations, stage, fixed_profile=None,
     auto_freeze_minor_cells: float | None = None,
 ) -> list[str]:
-    """段階の宣言的フラグを GSAS-II 精密化フラグへ翻訳して適用する (enable のみ)。
+    """段階の宣言的フラグを GSAS-II 精密化フラグへ翻訳して適用する (原則 enable のみ)。
+
+    例外は明示の凍結: ``cell: False`` (全相の Cell) と ``hydrostatic_strain: false`` (HStrain) は
+    解放を落とし、同じ段の他のフラグはそのまま適用する。それ以外のフラグの ``false`` は
+    `recipe.check_flag_false_values` が精密化の前に拒否する。
 
     revert は .gpx スナップショット復元で行うため、ここでは有効化だけを担う。
     原子フラグは GSAS-II が「置換」セマンティクスのため、per-atom の累積マップを毎回設定する。

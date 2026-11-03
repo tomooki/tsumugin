@@ -103,8 +103,9 @@ _UNIMPLEMENTED_DECLARATIONS = ("heavy_first", "shared", "by_element", "individua
 def _check_flag_value(label: str, name: str, value: object) -> None:
     """フラグの**値**が engine の解釈できる形かを検証する (:raises ValueError:)。
 
-    値を読むフラグだけを対象にする。値を見ないフラグ (``if "cell" in flags`` 型) は
-    どんな値でも意味が変わらないので触らない (過剰な検証は ③ の正当な入力を弾く)。
+    値を読むフラグだけを対象にする。``if "cell" in flags`` 型のフラグの ``false`` と
+    ``cell``/``hydrostatic_strain``/``scale`` の非 bool は、engine 入口と共有の
+    `recipe.check_flag_false_values` が `stage_from_dict` の末尾で止める (両エンジンで意味を揃える)。
     """
     if name in _ELEMENT_RANK_FLAGS:
         if isinstance(value, bool) or isinstance(value, int):

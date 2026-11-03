@@ -101,6 +101,41 @@ def test_topas_refuses_the_same_false_values(name):
         check_stage_flags(RefinementStage("s", {name: False}), n_histograms=2)
 
 
+@pytest.mark.parametrize("flags", [{"scale": 1}, {"profile_lorentzian": 0}])
+def test_values_gsas_reads_by_truth_but_topas_refuses_are_refused(flags):
+    with pytest.raises(InvalidPhaseSpecError, match=next(iter(flags))):
+        check_flag_false_values([RefinementStage("s", flags)])
+
+
+def test_every_membership_read_flag_is_classified():
+    """engine が ``"x" in flags`` で読む (値を見ない) フラグは、すべて false の扱いが決まっている。
+
+    新しい ``in flags`` フラグを足して本表を忘れると、``false`` が GSAS で解放・TOPAS で拒否の
+    食い違いが無言で戻る (AST で拾う — KNOWN_STAGE_FLAGS の drift テストと同じ考え方)。
+    """
+    import ast
+    import inspect
+
+    from tsumugin.autorietveld import engine
+
+    names: set[str] = set()
+    for fn in (engine._apply_stage, engine._update_atom_flags):
+        for node in ast.walk(ast.parse(inspect.getsource(fn).lstrip())):
+            if (
+                isinstance(node, ast.Compare)
+                and isinstance(node.left, ast.Constant)
+                and isinstance(node.left.value, str)
+                and any(isinstance(op, ast.In) for op in node.ops)
+                and any(isinstance(c, ast.Name) and c.id in ("flags", "stage_flags")
+                        for c in node.comparators)
+            ):
+                names.add(node.left.value)
+    assert names, "AST から何も拾えていない (検査が空振り)"
+    assert names <= FALSE_HAS_NO_MEANING_FLAGS | BOOL_ONLY_FLAGS, (
+        names - FALSE_HAS_NO_MEANING_FLAGS - BOOL_ONLY_FLAGS
+    )
+
+
 def test_layer2_spec_reports_the_false_value_when_the_input_is_sent():
     with pytest.raises(ValueError, match="coords"):
         stage_from_dict({"label": "s", "flags": {"coords": False}})

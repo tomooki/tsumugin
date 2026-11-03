@@ -298,9 +298,10 @@ FALSE_HAS_NO_MEANING_FLAGS = frozenset(
     }
 )
 
-#: ``false`` を**凍結**と読むフラグ (両エンジン)。値は bool に限る — ``0`` を GSAS は解放、
-#: TOPAS は拒否と読んでいた。
-BOOL_ONLY_FLAGS = frozenset({"cell", "hydrostatic_strain"})
+#: 値を bool に限るフラグ。``cell``/``hydrostatic_strain`` は ``false`` を**凍結**と読む (両エンジン)
+#: — ``0`` を GSAS は解放、TOPAS は拒否と読んでいた。``scale`` は GSAS が値を見ず TOPAS が bool
+#: だけを読む (``1`` が GSAS では通り TOPAS では止まっていた)。
+BOOL_ONLY_FLAGS = frozenset({"cell", "hydrostatic_strain", "scale"})
 
 
 def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:
@@ -323,6 +324,12 @@ def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:
             for name in sorted(BOOL_ONLY_FLAGS)
             if name in st.flags and not isinstance(st.flags[name], bool)
         ]
+        lorentz = st.flags.get("profile_lorentzian")
+        if lorentz is not None and not isinstance(lorentz, (bool, list, tuple)):
+            # GSAS は真偽で読み (``0`` = 解放しない)、TOPAS は bool かキー列だけを読む。
+            problems.append(
+                f"profile_lorentzian={lorentz!r} (bool かキー列だけを読めます)"
+            )
         if problems:
             raise InvalidPhaseSpecError(f"段 {st.label!r} のフラグ値: " + " / ".join(problems))
 
