@@ -407,6 +407,10 @@ class TopasHistogram:
     phase_terms: Mapping[str, PhaseHistogramTerms] = field(default_factory=dict)
     """相名 → HAP 項。"""
     extras: tuple[str, ...] = ()
+    result_lines: tuple[str, ...] = ()
+    """``results.txt`` へ書く追加の ``Out`` 行 (``hist_rwp`` の直後 = ``out`` の宣言より後に置く)。
+    ``extras`` は ``out`` の宣言より前に描かれるので、そこに書いた ``Out`` は先頭ヒストグラムでは
+    行き先が無い。"""
 
     def with_updates(self, **kw: object) -> "TopasHistogram":
         return replace(self, **kw)  # type: ignore[arg-type]
@@ -740,6 +744,9 @@ class TopasDocument:
     Vᵢ は MVW の名前付き ``cell_volume`` (``vol_<相>_h<索引>``) で参照するので格子が動いても追従する。
     **最後の相の scale を式にする** (``scale 名前 =式;`` — 解放されず、``Out`` は名前で値を出す)。
     空なら張らない。"""
+    fixed_cell_displacements: frozenset[str] = frozenset()
+    """``cell_displacement`` 段でも解放しない入射面の変位 s₀ の名前 (``refine_displacement=False`` =
+    系列で固定する量, `topas.cell_layers.apply_cell_layers`)。"""
     carried_values: Mapping[str, float] = field(default_factory=dict)
     """**直前に受理した段までの精密化値** (TOPAS のパラメータ名 → 値, #218)。
 
@@ -791,6 +798,7 @@ class TopasDocument:
         out.append(
             f'{_INDENT_HIST}Out(Get(r_wp), "hist_rwp\\th{index}\\t%.8f\\n")'
         )
+        out.extend(f"{_INDENT_HIST}{line}" for line in self.histograms[index].result_lines)
         return out
 
     def _site_line(
@@ -1195,7 +1203,11 @@ class TopasDocument:
         shared_lines, shared = _shared_prm_plan(self.phases, share=share)
         group_lines, group_map = _group_prm_plan(self.phases)
         shared = {**shared, **group_map}
-        own_lines = [f"prm {render_param(p)}" for p in self.shared_params]
+        # 名前付きの式 (従属 prm ``prm name = expr;``) は名前も書く (`render_param` は参照の式だけを返す)。
+        own_lines = [
+            f"prm {p.name} {render_param(p)}" if p.is_reference and p.name else f"prm {render_param(p)}"
+            for p in self.shared_params
+        ]
         lines = self._header()
         if shared_lines or group_lines or own_lines:
             lines.append("")

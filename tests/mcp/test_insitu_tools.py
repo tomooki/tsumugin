@@ -1254,3 +1254,47 @@ def test_sequential_rietveld_bad_series_fixed_values_are_error_dicts(monkeypatch
     out = sequential_rietveld(frames, initial, instrument={"path": "x.instprm", **instrument})
     assert out["error_type"] == error_type, out
     json.dumps(out, allow_nan=False)
+
+
+# --- 電池セルの層補正 (cell_layers): 系列で固定する量 -----------------------------------------------
+
+_FIXED_LAYERS = {
+    "radius_mm": 280, "entry_displacement_mm": 0.81, "refine_displacement": False,
+    "layers": [{"name": "Cu", "thickness_mm": 0.01, "phases": ["alpha"], "mu_cm": 442.6}],
+}
+
+
+def test_sequential_rietveld_fixed_cell_layers_reach_the_topas_frames(monkeypatch):
+    """``instrument.cell_layers`` (アンカーで決めた s₀・µ の固定値) は TOPAS の全フレームの入力に届く。"""
+    seq = _capture_seq(monkeypatch)
+    calls: list = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        calls.append(histograms[0])
+        return _result(9.0, {}, {})
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    frames, initial = _frames_and_phases()
+    sequential_rietveld(frames, initial, instrument={
+        "path": "sr.instprm", "backend": "topas", "cell_layers": _FIXED_LAYERS,
+    })
+    seq["runner"](seq["frames"][0], seq["phases"], None)
+    stack = calls[0].cell_layers
+    assert stack is not None and stack.entry_displacement_mm == 0.81 and not stack.refine_displacement
+    assert stack.layers[0].mu_cm == 442.6
+
+
+@pytest.mark.parametrize("instrument, error_type", [
+    ({"backend": "topas", "cell_layers": [1]}, "ValueError"),
+    ({"backend": "topas", "cell_layers": {**_FIXED_LAYERS, "refine_displacement": True}}, "TopasInputError"),
+    ({"backend": "topas", "cell_layers": {**_FIXED_LAYERS, "layers": [
+        {"name": "Cu", "thickness_mm": 0.01, "phases": ["alpha"]}]}}, "TopasInputError"),
+    ({"cell_layers": _FIXED_LAYERS}, "UnsupportedHistogramSpecError"),  # GSAS (既定) は未実装
+], ids=["not-dict", "refines-s0", "mu-not-direct", "gsas"])
+def test_sequential_rietveld_unfixed_cell_layers_are_error_dicts(monkeypatch, instrument, error_type):
+    """系列で s₀ や µ をフレームごとに解き直す指定は精密化の前に error dict (設計 §6.3)。"""
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+    out = sequential_rietveld(frames, initial, instrument={"path": "x.instprm", **instrument})
+    assert out["error_type"] == error_type, out
+    json.dumps(out, allow_nan=False)

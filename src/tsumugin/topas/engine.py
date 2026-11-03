@@ -54,8 +54,15 @@ from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, 
 from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
 from .carry import carry_refined_values
+from .cell_layers import (
+    apply_cell_layers,
+    cell_displacement_reference_warnings,
+    cell_displacements_from_records,
+    check_cell_layer_specs,
+    check_cell_layer_stages,
+)
 from .driver import run_tc
-from .flags import apply_stage, check_stage_flags, free_cell_axes
+from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
 from .inp import (
     DEFAULT_SCALE,
     Param,
@@ -178,6 +185,19 @@ def _build_document(
         max_iterations=max(int(max_cyc), 1) * 100,
         results_path="results.txt",
     )
+
+
+def _wavelengths(histograms: Sequence[HistogramSpec]) -> "list[float | None]":
+    """ヒストグラムごとの波長 [Å] (層の µ を構造から解くのに使う)。TOF・層を持たないものは None。"""
+    from .instrument import read_instrument
+
+    out: "list[float | None]" = []
+    for spec in histograms:
+        if spec.cell_layers is None or spec.radiation.is_tof:
+            out.append(None)
+            continue
+        out.append(read_instrument(spec.instrument_path).lam1)
+    return out
 
 
 def _per_histogram_rwp(results_text: str) -> "dict[int, float]":
@@ -390,6 +410,8 @@ def run_topas_rietveld(
     #   ``refused`` — 吸収層・吸収の初期値・実測の装置分解能・装置パラメータの拘束・2 番目以降の
     #   バンク) は黙って捨てずに止める。捨てると誤りが Rwp にも note にも現れない (#249)。
     check_histogram_specs_supported(histograms)
+    # 【電池セルの層】 (`HistogramSpec.cell_layers`): 相の割り当て・光学系・放射源もデータを読む前に。
+    check_cell_layer_specs(histograms, [spec.phase_name for spec in phases])
     unsupported_warnings: list[str] = []
     if stability is not None:
         unsupported_warnings.append(
@@ -411,6 +433,8 @@ def run_topas_rietveld(
     #   「その段だけ revert」に吸われ、残りの段が回って完走してしまう。
     for stage in stages:
         check_stage_flags(stage, len(histograms))
+    check_cell_layer_stages(histograms, stages)
+    unsupported_warnings.extend(cell_displacement_reference_warnings(histograms, phases, stages))
 
     with tempfile.TemporaryDirectory(prefix="tsumugin-topas-") as tmp:
         work = Path(tmp)
@@ -431,6 +455,9 @@ def run_topas_rietveld(
             #   error dict へ縮退する (論理バグを握り潰さない) ので、包まないと例外が ② の
             #   境界を越える。段のループの外 (精密化の前) なので段の revert には吸われない。
             raise TopasInputError(f"TOPAS の入力から INP を組めません: {exc}") from exc
+        # 【層の補正は相の構造が読めてから】: µ を相の胞内容・格子・波長から解く (設計 §4.4)。
+        doc, cell_report = apply_cell_layers(doc, histograms, _wavelengths(histograms), work)
+        unsupported_warnings.extend(cell_report.warnings)
 
         # 【逐次経路の出発値】 (#249): 参照格子は種を書く**前**の格子から組む (角の既定値に
         #   CIF の値を使うため)。明示 ``reference_cells`` があればそちらが勝つ (GSAS と同じ)。
@@ -598,6 +625,11 @@ def run_topas_rietveld(
                         "carried": len(doc.carried_values),
                         "carry_unplaced": list(unplaced),
                         "carry_warnings": list(carry_warnings),
+                        # 電池セルの入射面の変位 s₀ (段の後の値; 前の段の記録と並べると前後値になる)
+                        "cell_displacement_mm": {
+                            name: value for name, value in doc.carried_values.items()
+                            if _CELL_DISPLACEMENT.fullmatch(name)
+                        },
                     },
                 )
 
@@ -690,6 +722,10 @@ def run_topas_rietveld(
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         hist_profile, preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
+        has_layers = any(spec.cell_layers is not None for spec in histograms)
+        cell_displacement, cell_displacement_esd = cell_displacements_from_records(
+            records.keyed, len(histograms), histograms
+        )
 
         return AutoRietveldResult(
             stage_results=tuple(stage_results),
@@ -730,6 +766,10 @@ def run_topas_rietveld(
             # GSAS 経路と同じ条件 (退避して保存できたときだけ)。台帳は任意 (None なら
             #   `m12_project_fallback` も残らない) なので、理由は結果に載せる (設計 §5)。
             artifact_fallback_reason=plan.fallback_reason if out_project else "",
+            # 層を持つヒストグラムが無ければ空 (既定と同じ — 層の無い解析の結果を変えない)。
+            hist_cell_displacement_mm=cell_displacement if has_layers else (),
+            hist_cell_displacement_esd=cell_displacement_esd if has_layers else (),
+            hist_cell_layer_mu=cell_report.layer_mu if has_layers else (),
         )
 
 

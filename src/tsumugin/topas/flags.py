@@ -78,6 +78,7 @@ SUPPORTED_FLAGS: frozenset[str] = frozenset(
         "occupancy",
         "size_strain",
         "displacement",
+        "cell_displacement",
         "profile",
         "profile_lorentzian",
         "profile_asymmetry",
@@ -160,6 +161,7 @@ _DISPLACEMENT_KEYS = frozenset({"Shift", "DisplaceX", "DisplaceY"})
 #: ======================  ==================================================================
 #: ``cell``                格子
 #: ``displacement``        ゼロ点 ze (TOPAS の ``displacement`` 段が解放するもの)
+#: ``cell_displacement``   電池セルの入射面の変位 s₀ (``cl_h<i>_sd``; ``cell_layers`` のみ, GSAS に対応物なし)
 #: ``profile``             TCHZ の u,v,w,x,y・``Simple_Axial_Model``・TOF の幅
 #:                         (GSAS: U,V,W,X,Y,Zero,SH/L,alpha,beta,sig)
 #: ``size_strain``         ``CS_L``/``Strain_L``・**選択配向** (GSAS: Size, Mustrain, Pref.Ori.)
@@ -169,7 +171,8 @@ _DISPLACEMENT_KEYS = frozenset({"Shift", "DisplaceX", "DisplaceY"})
 #:
 #: **どの名前でも凍結しないもの** (GSAS と同じ): 背景・スケール・吸収・静水圧歪み ε。
 FREEZE_KEEP_NAMES: frozenset[str] = frozenset(
-    {"cell", "displacement", "profile", "size_strain", "atoms", "scale", "background"}
+    {"cell", "displacement", "cell_displacement", "profile", "size_strain", "atoms", "scale",
+     "background"}
 )
 
 #: GSAS の keep 語彙のうち、TOPAS が理由付きで拒否する名前。
@@ -456,7 +459,7 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
                     " (heavy_first/shared/by_element/individual は展開が未実装の宣言値で、GSAS も"
                     " ValueError で止めます)",
                 )
-        elif name in ("scale", "cell", "hydrostatic_strain"):
+        elif name in ("scale", "cell", "hydrostatic_strain", "cell_displacement"):
             if not isinstance(value, bool):
                 bad(name, "bool だけを読めます")
         elif name in ("absorption", "profile_asymmetry", "tof_profile"):
@@ -853,6 +856,21 @@ def apply_stage(
         )
 
     shared = tuple(doc.shared_params)
+    if keep and "cell_displacement" not in (keep if isinstance(keep, (list, tuple)) else ()):
+        shared = _toggle_cell_displacement(shared, False)
+    if "cell_displacement" in flags:
+        if flags["cell_displacement"] and not any(
+            p.name and _CELL_DISPLACEMENT.fullmatch(p.name) and p.name not in doc.fixed_cell_displacements
+            for p in shared
+        ):
+            raise UnsupportedStageFlagError(
+                f"cell_displacement 段 (段 '{stage.label}') が解放する入射面の変位がありません — "
+                "cell_layers を持つヒストグラムが無い、または全スタックが s₀ を固定 (refine_displacement=false) "
+                "していると何も解放しない (無言 no-op) ため止めます"
+            )
+        shared = _toggle_cell_displacement(
+            shared, bool(flags["cell_displacement"]), fixed=doc.fixed_cell_displacements
+        )
     if flags.get("absorption"):
         histograms, shared = _apply_absorption(histograms, phases, shared, stage.label)
 
@@ -862,7 +880,21 @@ def apply_stage(
     )
 
 
-# ---------------------------------------------------------------- 選択配向 / 吸収
+# ---------------------------------------------------------------- 電池セルの層 / 選択配向 / 吸収
+
+#: 入射面の変位 s₀ の prm 名 (`topas.cell_layers.cell_displacement_name` と同じ形)。
+_CELL_DISPLACEMENT = re.compile(r"cl_h\d+_sd")
+
+
+def _toggle_cell_displacement(
+    shared: "tuple[Param, ...]", enable: bool, *, fixed: "frozenset[str]" = frozenset()
+) -> "tuple[Param, ...]":
+    """s₀ の ``!`` を付け外しする。``fixed`` (``refine_displacement=False``, 系列で固定する量) は解放しない。"""
+    return tuple(
+        replace(p, refine=enable and p.name not in fixed)
+        if p.name and _CELL_DISPLACEMENT.fullmatch(p.name) else p
+        for p in shared
+    )
 
 
 def _phase_extras(

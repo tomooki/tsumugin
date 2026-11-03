@@ -200,6 +200,15 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             phase: {hkey: finite_or_none(v) for hkey, v in per_hist.items()}
             for phase, per_hist in (result.crystallite_size_nm or {}).items()
         },
+        # 【電池セルの層補正 (cell_layers, TOPAS 専用)】: 入射面の変位 s₀ [mm] (ヒストグラム順; 層の
+        #   無いヒストグラムは null) は系列の固定値 (``cell_layers.entry_displacement_mm`` +
+        #   ``refine_displacement: false``) へ、層ごとの µ [1/cm] は ``layers[].mu_cm`` へそのまま渡せる。
+        "hist_cell_displacement_mm": [finite_or_none(v) for v in result.hist_cell_displacement_mm],
+        "hist_cell_displacement_esd": [finite_or_none(v) for v in result.hist_cell_displacement_esd],
+        "hist_cell_layer_mu": [
+            [{"layer": name, "mu_cm": finite_or_none(mu), "source": source} for name, mu, source in layers]
+            for layers in result.hist_cell_layer_mu
+        ],
         "refined_cells": {
             # 発散/崩壊した精密化で GSAS が NaN/Inf セルを返しうるため finite_or_none で None 化
             # (allow_nan=False の json.dumps クラッシュを防ぐ; 他フィールドと同一規律)。
@@ -743,6 +752,13 @@ def auto_rietveld(
         ``InvalidPhaseSpecError``)。値を決める代表フレームの結果は返り値の ``hist_profile[i].Zero`` /
         ``preferred_orientation`` (相名 → ``"h<索引>"`` → ``{order, coefficients}``) /
         ``crystallite_size_nm`` (同じ配置, nm) — そのまま固定値へ渡せる形 (TOPAS だけが埋める)。
+        **電池セルの層補正 (TOPAS 専用)**: ``histograms[]`` の ``cell_layers`` (`CellLayerStack.to_dict`
+        形: ``layers`` [{name, thickness_mm, phases, areal_loading_mg_cm2 | packing_fraction | material |
+        mu_cm, pore_fill, additives}] をビーム入射側から順に・``radius_mm`` (必須)・``incidence_deg``・
+        ``entry_displacement_mm``・``refine_displacement``・``terms``)。**全相をどれか 1 つの層に置く**。
+        既定レシピに ``cell_displacement`` 段 (入射面の変位 s₀) が入る。既知格子の集電体 1 相を
+        ``refine_cell: false`` にして内部標準にすること (s₀ は全相共通の格子のずれと縮退する)。返り値の
+        ``hist_cell_displacement_mm`` / ``hist_cell_layer_mu`` を系列の固定値に使う。雛形は skills/insitu。
     :param seed_profile: **``backend="topas"`` 専用**。装置ファイルの Caglioti 係数を TCHZ の
         初期値へ換算して渡す (TOPAS は装置ファイルのプロファイルを読まないため)。
         **放射光では効果が大きい** (実測 T4 32.74 → 20.13%)。CW 中性子・ラボ X 線では

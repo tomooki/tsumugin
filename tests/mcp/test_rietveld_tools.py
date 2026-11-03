@@ -162,6 +162,59 @@ def test_series_fixed_values_reach_layer_two_output_in_the_input_shape():
     assert FixedPreferredOrientation.from_dict(reported) == FixedPreferredOrientation.from_dict(po)
 
 
+def test_cell_layer_results_reach_layer_two_output_in_the_series_input_shape():
+    """電池セルの s₀ と層の µ は ② の出力に出て、系列の固定スタック (`CellLayerStack.with_fixed`) へそのまま渡せる。"""
+    from tsumugin.autorietveld.cell_layers import CellLayer, CellLayerStack
+    from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
+    from tsumugin.mcp.rietveld_tools import _result_to_dict
+
+    result = AutoRietveldResult(
+        stage_results=(), final_rwp=7.9, final_gof=1.4, refined_cells={},
+        validity=ValidityReport(passed=True, checks=(), warnings=()),
+        hist_cell_displacement_mm=(0.81, None), hist_cell_displacement_esd=(0.004, None),
+        hist_cell_layer_mu=((("Cu", 442.6, "dense"), ("cathode", 80.1, "loading")), ()),
+    )
+    payload = _result_to_dict(
+        result, AnalysisInput(histograms=(), phases=(), background_coeffs=6, extra_stages=())
+    )
+    json.dumps(payload, allow_nan=False)
+    assert payload["hist_cell_displacement_mm"] == [0.81, None]
+    assert payload["hist_cell_displacement_esd"] == [0.004, None]
+    assert payload["hist_cell_layer_mu"][0][1] == {"layer": "cathode", "mu_cm": 80.1, "source": "loading"}
+    stack = CellLayerStack(
+        (CellLayer("Cu", 0.01, phases=("Cu",)),
+         CellLayer("cathode", 0.139, phases=("NMC",), areal_loading_mg_cm2=12.0, pore_fill="lp30")),
+        radius_mm=280.0,
+    )
+    fixed = stack.with_fixed(
+        payload["hist_cell_displacement_mm"][0],
+        {row["layer"]: row["mu_cm"] for row in payload["hist_cell_layer_mu"][0]},
+    )
+    assert fixed.layers[1].mu_cm == 80.1 and fixed.layers[1].pore_fill is None
+    assert CellLayerStack.from_dict(fixed.to_dict()) == fixed
+
+
+def test_auto_rietveld_histogram_cell_layers_reach_the_engine(monkeypatch):
+    """``histograms[].cell_layers`` は JSON から `HistogramSpec.cell_layers` に届く (② → ① の到達性)。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
+
+    seen: list = []
+
+    def fake(histograms, phases, **kwargs):
+        seen.append(histograms[0].cell_layers)
+        return AutoRietveldResult(stage_results=(), final_rwp=1.0, final_gof=1.0, refined_cells={},
+                                  validity=ValidityReport(passed=True, checks=(), warnings=()))
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake)
+    hist = {"data_path": "d.xye", "instrument_path": "i.instprm", "radiation": "xray_lab",
+            "geometry": "debye_scherrer", "data_format": "XYE",
+            "cell_layers": {"radius_mm": 280, "layers": [
+                {"name": "Cu", "thickness_mm": 0.01, "phases": ["Cu"]}]}}
+    out = auto_rietveld([hist], [{"structure_path": "cu.cif", "phase_name": "Cu"}], backend="topas")
+    assert "error" not in out, out
+    assert seen and seen[0].layers[0].name == "Cu" and seen[0].radius_mm == 280.0
+
+
 def test_seed_profile_with_search_is_refused_not_silently_dropped():
     """探索経路は候補ごとに runner を組むので種付けを運べない。
 

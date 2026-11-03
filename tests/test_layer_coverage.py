@@ -618,6 +618,21 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "#249: 代表フレームで決めた結晶子サイズ [nm] を系列の `fixed_crystallite_size_nm` へ渡す。"
         "TOPAS 経路だけが埋める (GSAS の size は `hap_size` [µm])",
     ),
+    "hist_cell_displacement_mm": (
+        "hist_cell_displacement_mm",
+        "電池セルの入射面の変位 s₀ [mm] (cell_layers, TOPAS 専用)。代表フレームで決めて系列の "
+        "`cell_layers.entry_displacement_mm` (refine_displacement=false) へそのまま渡す",
+    ),
+    "hist_cell_displacement_esd": (
+        "hist_cell_displacement_esd",
+        "s₀ の esd (解放して精密化したときだけ; 固定は null — 0.0 を捏造しない)。esd を伴わない "
+        "精密化値は出版できない",
+    ),
+    "hist_cell_layer_mu": (
+        "hist_cell_layer_mu",
+        "層ごとに解いた µ [1/cm] と出どころ (loading/packing/material/direct/dense)。系列の各層の "
+        "`mu_cm` へそのまま渡す + 監査 (µ は相の構造と波長にも依存する)",
+    ),
     # --- 構造の一致判定 (収束安定性): 座標は出版値なので esd とセットで露出する ---
     "atom_coords": (
         "atom_coords",
@@ -1615,6 +1630,10 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
     ),
     "instrument.fixed_zero_deg": (
         BASIS_FREE, "系列で固定するゼロ点 [°2θ] (#249)。相分率と比較しない",
+    ),
+    "instrument.cell_layers": (
+        BASIS_FREE,
+        "系列で固定する電池セルの層 (s₀ と層の µ の固定値, cell_layers)。相分率と比較しない",
     ),
     "instrument.path": (BASIS_FREE, "instprm ファイルパス (系列共通)。相分率と比較しない"),
     "instrument.paths": (BASIS_FREE, "instprm パス列 (frames と 1:1)。相分率と比較しない"),
