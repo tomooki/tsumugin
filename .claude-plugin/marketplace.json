@@ -1,0 +1,16 @@
+{
+  "name": "tsumugin",
+  "owner": {
+    "name": "tomooki"
+  },
+  "metadata": {
+    "description": "Tsumugin (多仮説・全自動 Rietveld 解析) の Claude Code プラグイン。"
+  },
+  "plugins": [
+    {
+      "name": "tsumugin",
+      "source": "./plugins/tsumugin",
+      "description": "多仮説・全自動 Rietveld 解析の ③ 判断層 (スキル + MCP サーバ起動設定)。"
+    }
+  ]
+}

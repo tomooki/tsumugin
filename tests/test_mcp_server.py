@@ -185,7 +185,10 @@ def test_serve_stdio_signature_is_local_default():
     # 【テスト内容】: シグネチャに host/port 等のネットワーク公開パラメータが無いことを検証
     # 【期待される動作】: stdio は本質的にローカル (ネットワーク露出の口が無い)
     sig = inspect.signature(serve_stdio)
-    assert list(sig.parameters) == ["session"]  # 【検証項目】: session のみ 🔵
+    # 【検証項目】: session + JSON-RPC の書き先 (kw-only・既定はプロセスの stdout) のみ 🔵
+    assert list(sig.parameters) == ["session", "protocol_stdout"]
+    out_param = sig.parameters["protocol_stdout"]
+    assert out_param.kind is inspect.Parameter.KEYWORD_ONLY and out_param.default is None
 
 
 # ===========================================================================

@@ -47,7 +47,7 @@ does not exist.**
 | Layer | What it is | Contract |
 |---|---|---|
 | ① Core | Deterministic Python (`tsumugin.*`), NumPy-only imports | Physics and bookkeeping |
-| ② MCP tools | 38 [Model Context Protocol](https://modelcontextprotocol.io) tools | JSON in, JSON out — **never raises**; degrades to `{"error", "error_type"}` |
+| ② MCP tools | 44 [Model Context Protocol](https://modelcontextprotocol.io) tools | JSON in, JSON out — **never raises**; degrades to `{"error", "error_type"}` |
 | ③ Skills | Claude Code plugin (`plugins/tsumugin/`) | Procedures telling an LLM *when* to use each tool |
 
 Every ① feature must be reachable from ② as JSON and described in ③ — or its non-exposure must be
@@ -235,6 +235,26 @@ than kept. `result.validity` can fail even when `final_rwp` looks good — that 
 Further worked examples are in [`docs/`](docs/) and in the skill procedures under
 [`plugins/tsumugin/skills/`](plugins/tsumugin/skills/).
 
+### Agent-driven analysis (Claude Code plugin)
+
+The plugin bundles the layer-③ skills and starts the layer-② MCP server
+(`python -m tsumugin.mcp`, stdio). Install tsumugin with the `mcp` extra first, then point the
+plugin at that environment's Python:
+
+```bash
+uv sync --extra mcp --extra gsas
+export TSUMUGIN_PYTHON="$PWD/.venv/Scripts/python.exe"   # Linux/macOS: $PWD/.venv/bin/python
+claude plugin marketplace add "$PWD"
+claude plugin install tsumugin@tsumugin
+```
+
+Without `TSUMUGIN_PYTHON` the plugin runs `python` from `PATH`. Hypothesis search and phase
+identification refine with GSAS-II by default (`TSUMUGIN_BACKEND=topas` to switch). If the engine
+is not installed the server refuses to start rather than falling back to simulated patterns; run
+`python -m tsumugin.mcp --backend simulated` explicitly to try the tools without an engine.
+After editing the plugin, bump `version` in `plugins/tsumugin/.claude-plugin/plugin.json` and run
+`claude plugin marketplace update tsumugin` so the installed copy picks it up.
+
 ---
 
 ## Architecture
@@ -261,7 +281,7 @@ Further worked examples are in [`docs/`](docs/) and in the skill procedures unde
 | `chem` | Chemical plausibility — **demotes only, never excludes** |
 | `refine_loop` | Deterministic agentic loop (observe → judge → apply → re-run) |
 | `interop` | RIETAN / Z-Code / GSAS-II format conversion |
-| `mcp` | 38 MCP tools (SDK-independent implementation + lazy adapter) |
+| `mcp` | 44 MCP tools (SDK-independent implementation + lazy adapter) |
 | `workbench` | GUI backend (FastAPI); frontend in `frontend/`, desktop shell in `desktop/` |
 
 4484 tests, of which 4350 run without any external engine.
