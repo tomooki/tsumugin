@@ -43,6 +43,7 @@ from ..insitu.model import (
 
 __all__ = [
     "INSITU_TOOLS",
+    "export_brml_frames",
     "identify_and_add_phase",
     "parametric_fit",
     "sequential_rietveld",
@@ -1218,10 +1219,82 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     }
 
 
-# 【M9 ツールレジストリ】: MCP_TOOLS へマージする 4 ツール (architecture.md §6 の 3 + FR-504 CSV)。
+@degrade_oserror
+def export_brml_frames(
+    brml_path: str,
+    out_dir: str,
+    *,
+    datalogger_csv: str | None = None,
+    stem: str | None = None,
+) -> dict:
+    """Bruker ``.brml`` (operando の繰り返し走査) をフレームごとの ``.xy`` に書き出し、
+    ``sequential_rietveld``/``anchored_sequential`` の ``frames`` にそのまま渡せる spec を返す (T6)。
+
+    ``.brml`` は XML の zip で、1 ファイルに数百フレームが入る (Bruker パウチ operando は 324)。
+    ``load_pattern`` (``data_format="BRML"``) が読めるのは 1 フレームのファイルだけなので、系列は
+    まずここで書き出す。``.brml`` は信頼しない入力として扱う (`reference.brml`: 展開せずメモリで読む・
+    DOCTYPE 拒否・大きさの上限)。
+
+    :param brml_path: ``.brml`` のパス
+    :param out_dir: ``.xy`` とフレーム表 ``<stem>_frames.csv`` の書き出し先
+    :param datalogger_csv: DIFFRAC の ``…--DataLogger.csv`` (任意)。無ければ ``.brml`` に埋め込まれた
+        DataLogger を使う。フレームの中央時刻で補間した値を ``frames[].logger`` に載せる
+    :param stem: 書き出すファイル名の頭 (既定は ``.brml`` のファイル名)
+    :returns: ``{"n_frames", "frame_specs": [FrameSpec dict], "frames": [{index, data_path, started,
+        duration_s, mean (走査に載った記録のフレーム平均; 例 modeActualVoltage), logger}], "manifest_csv",
+        "metadata" (波長・管球・ゴニオ半径 radius_mm), "warnings"}``。``frame_specs[].axis_value`` は
+        時刻のある最も早いフレームからの経過時間 [h] (時刻の分からないフレームは None)。
+        **フレームの電圧は ``mean.modeActualVoltage`` (走査に載った記録) を第一に使う** — 埋め込み時刻は
+        DataLogger に対して 6–7 s 遅れる (実測)。読めない/不正なファイルは ``{"error", "error_type"}``
+    """
+    from pathlib import Path
+
+    import numpy as np
+
+    from ..reference import brml as _brml
+
+    try:
+        f = _brml.read_brml(brml_path)
+        logger = _brml.read_datalogger_csv(datalogger_csv) if datalogger_csv else f.logger
+        stem_ = stem or Path(brml_path).stem
+        logged = _brml.logger_table(f.frames, logger)
+        paths = _brml.export_brml_frames(f, out_dir, stem=stem_, logged=logged)
+    except (ValueError, KeyError) as exc:
+        return {"error": str(exc), "error_type": type(exc).__name__}
+    t_first = min((fr.started for fr in f.frames if fr.started is not None), default=None)
+    frames, specs = [], []
+    for i, (fr, p) in enumerate(zip(f.frames, paths)):
+        hours = (
+            (fr.started - t_first).total_seconds() / 3600.0
+            if fr.started is not None and t_first is not None
+            else None
+        )
+        frames.append({
+            "index": i,
+            "data_path": str(p),
+            "started": fr.started.isoformat() if fr.started else None,
+            "duration_s": finite_or_none(fr.duration_s),
+            "mean": {n: finite_or_none(float(np.mean(v))) for n, v in fr.channels.items()},
+            "logger": {n: finite_or_none(float(v[i])) for n, v in logged.items()},
+        })
+        specs.append(FrameSpec(data_path=str(p), axis_value=hours, data_format="XY",
+                               label=p.name).to_dict())
+    return {
+        "n_frames": len(frames),
+        "frame_specs": specs,
+        "frames": frames,
+        "manifest_csv": str(Path(out_dir) / f"{stem_}_frames.csv"),
+        "metadata": {k: _jsonable(v) for k, v in f.metadata.items()},
+        "warnings": list(f.warnings),
+    }
+
+
+# 【M9 ツールレジストリ】: MCP_TOOLS へマージする 5 ツール (architecture.md §6 の 3 + FR-504 CSV +
+#   .brml の書き出し [T6])。
 INSITU_TOOLS: Mapping[str, object] = {
     "sequential_rietveld": sequential_rietveld,
     "identify_and_add_phase": identify_and_add_phase,
     "parametric_fit": parametric_fit,
     "write_sequential_csv": write_sequential_csv,
+    "export_brml_frames": export_brml_frames,
 }

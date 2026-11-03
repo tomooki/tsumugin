@@ -227,3 +227,10 @@ uv run python -u docs/benchmark/joint/run_joint_occupancy_bench.py
   説明しているので、比較対象として意味を持つのは Rwp ではなく σ と GOF。
 - **2 モードの bic は比較してはならない** — 観測データ自体が違う (n_obs が異なる)。
 - **FR-244 は probe 種別が 1 種のとき発火しない** (提案のみ・非破壊)。
+
+## 電池 operando セルの層補正 — Bruker 参照データ (2026-11-03)
+
+TOPAS 経路の層補正 (`HistogramSpec.cell_layers`, PR #284) の実データ受け入れ (設計
+`docs/design/topas-cell-layer-corrections` §7.2 / T7) と `.brml` リーダ (T6)。データの配置・結果・診断は
+[`battery-operando-cell-layers/README.md`](battery-operando-cell-layers/README.md)。Rwp は大きく下がり 324 フレーム系列も完走したが、
+集電体の格子の証人 (Cu 固定で Al が文献値へ戻る) は**通らなかった** (補正が行き過ぎる; 原因の診断を同 README §3 に記録)。

@@ -36,13 +36,15 @@ def _result(rwp, cells, fracs, valid=True):
     )
 
 
-def test_registry_has_four_tools():
-    # 【テスト目的】: FR-504 トラジェクトリ CSV (write_sequential_csv, Issue #116/#117 調査) 追加後は 4 ツール
+def test_registry_has_five_tools():
+    # 【テスト目的】: FR-504 トラジェクトリ CSV (write_sequential_csv, Issue #116/#117 調査) と
+    #   .brml の書き出し (export_brml_frames, 設計 #281 T6) を足して 5 ツール
     assert set(INSITU_TOOLS) == {
         "sequential_rietveld",
         "identify_and_add_phase",
         "parametric_fit",
         "write_sequential_csv",
+        "export_brml_frames",
     }
 
 
@@ -1298,3 +1300,145 @@ def test_sequential_rietveld_unfixed_cell_layers_are_error_dicts(monkeypatch, in
     out = sequential_rietveld(frames, initial, instrument={"path": "x.instprm", **instrument})
     assert out["error_type"] == error_type, out
     json.dumps(out, allow_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# export_brml_frames: Bruker .brml の operando 系列を ② から書き出す (設計 #281 T6)
+# ---------------------------------------------------------------------------
+
+
+def _brml_repeat(path, sweeps, npts=3):
+    """繰り返し走査 1 本 (Experiment2/RawData1) と埋め込み DataLogger を持つ最小の .brml。"""
+    import zipfile
+
+    xsi = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+    data = []
+    for k, counts in enumerate(sweeps):
+        for i, c in enumerate(counts):
+            data.append(f"<Datum>19.2,1,{c},{3.0 + 0.1 * k},{12.0 + 120.0 * k + i}</Datum>")
+    views = (
+        '<RawDataView xsi:type="FixedRawDataView" Start="0" Length="1" LogicName="MeasuredTime" />'
+        '<RawDataView xsi:type="FixedRawDataView" Start="1" Length="1" LogicName="AbsorptionFactor" />'
+        '<RawDataView xsi:type="RecordedRawDataView" Start="2" Length="1">'
+        '<Recording LogicName="ScanCounter" Category="Count" /></RawDataView>'
+        '<RawDataView xsi:type="RecordedRawDataView" Start="3" Length="1">'
+        '<Recording LogicName="modeActualVoltage" Category="ElectroChemical" /></RawDataView>'
+        '<RawDataView xsi:type="RecordedRawDataView" Start="4" Length="1">'
+        '<Recording LogicName="modeElapsedTime" Category="ElectroChemical" /></RawDataView>'
+    )
+    scan = f"""<?xml version="1.0"?><RawData {xsi}><MeasurementStatus>Measured</MeasurementStatus>
+<DataRoutes><DataRoute RouteFlag="Measured" ProcLevel="0"><ScanInformation ScanName="Detector scan">
+<ScanAxes><ScanAxisInfo AxisId="TwoTheta"><Start>7.0</Start><Stop>{7.0 + 0.5 * (npts - 1)}</Stop>
+<Increment>0.5</Increment></ScanAxisInfo></ScanAxes></ScanInformation>
+<SubScans><SubScanInfo TimeStampStarted="2023-06-01T15:22:52.5+02:00" /></SubScans>
+{"".join(data)}<DataViews>{views}</DataViews></DataRoute></DataRoutes></RawData>"""
+    logger = f"""<?xml version="1.0"?><RawData {xsi}><MeasurementStatus>Measured</MeasurementStatus>
+<DataRoutes><DataRoute RouteFlag="Measured"><ScanInformation ScanName="DataLoggerScan" />
+<SubScans><SubScanInfo TimeStampStarted="2023-06-01T15:22:26.5+02:00" /></SubScans>
+<Datum>0,0,3.0</Datum><Datum>1000,1,4.0</Datum>
+<DataViews><RawDataView xsi:type="FixedRawDataView" Start="0" Length="1" LogicName="TimeStamp" />
+<RawDataView xsi:type="FixedRawDataView" Start="1" Length="1" LogicName="SyncPoint" />
+<RawDataView xsi:type="RecordedRawDataView" Start="2" Length="1">
+<Recording LogicName="modeActualVoltage" Category="ElectroChemical" /></RawDataView>
+</DataViews></DataRoute></DataRoutes></RawData>"""
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Experiment1/RawData0.xml", logger)
+        z.writestr("Experiment2/RawData1.xml", scan)
+    return path
+
+
+def test_export_brml_frames_returns_frame_specs_for_sequential_rietveld(tmp_path):
+    import json
+
+    import numpy as np
+
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+
+    src = _brml_repeat(tmp_path / "op.brml", [[1, 2, 3], [4, 5, 6]])
+    out = export_brml_frames(str(src), str(tmp_path / "frames"))
+    json.dumps(out, allow_nan=False)  # ③ へ渡せる
+    assert out["n_frames"] == 2 and out["warnings"] == []
+    # frame_specs は sequential_rietveld の frames にそのまま渡せる (FrameSpec の往復)
+    specs = [FrameSpec.from_dict(d) for d in out["frame_specs"]]
+    assert [s.data_format for s in specs] == ["XY", "XY"]
+    assert specs[0].axis_value == 0.0
+    assert specs[1].axis_value == pytest.approx(120.0 / 3600.0)
+    np.testing.assert_allclose(np.loadtxt(specs[1].data_path)[:, 1], [4, 5, 6])
+    assert out["frames"][1]["mean"]["modeActualVoltage"] == pytest.approx(3.1)
+    # 埋め込み DataLogger (0→1000 s で 3→4 V) を中央時刻 (開始 +26 s +120 s +1.5 s; 3 ステップ × 1 s の半分)
+    assert out["frames"][1]["logger"]["modeActualVoltage"] == pytest.approx(3.0 + 147.5 / 1000.0)
+    assert (tmp_path / "frames" / "op_frames.csv").exists()
+
+
+def test_export_brml_frames_degrades_bad_input_to_error_dict(tmp_path):
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+
+    bad = tmp_path / "x.brml"
+    bad.write_bytes(b"RAW4.00 binary")
+    out = export_brml_frames(str(bad), str(tmp_path / "o"))
+    assert out["error_type"] == "ValueError"
+    missing = export_brml_frames(str(tmp_path / "nope.brml"), str(tmp_path / "o"))
+    assert "error" in missing
+
+
+def test_export_brml_frames_axis_origin_is_earliest_timed_frame(tmp_path, monkeypatch):
+    # 先頭フレームに時刻が無くても、時刻のあるフレームの経過時間は出す (原点 = 時刻のある最も早いフレーム)
+    from datetime import datetime, timezone
+    from types import MappingProxyType
+
+    import numpy as np
+
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+    from tsumugin.reference import brml as _brml
+
+    t0 = datetime(2023, 6, 1, 15, 0, tzinfo=timezone.utc)
+
+    def fr(started):
+        return _brml.BrmlFrame(np.array([7.0, 7.5]), np.array([1.0, 2.0]), started, 1.0,
+                               MappingProxyType({}), "x")
+
+    fake = _brml.BrmlFile(
+        (fr(None), fr(t0.replace(hour=16)), fr(t0.replace(hour=17))), None, MappingProxyType({})
+    )
+    monkeypatch.setattr(_brml, "read_brml", lambda p: fake)
+    out = export_brml_frames(str(tmp_path / "x.brml"), str(tmp_path / "o"))
+    assert [s["axis_value"] for s in out["frame_specs"]] == [None, 0.0, 1.0]
+
+
+def test_export_brml_frames_interpolates_the_logger_once(tmp_path, monkeypatch):
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+    from tsumugin.reference import brml as _brml
+
+    calls = []
+    real = _brml.frame_logger_values
+
+    def counting(frames, logger, channel):
+        calls.append(channel)
+        return real(frames, logger, channel)
+
+    monkeypatch.setattr(_brml, "frame_logger_values", counting)
+    src = _brml_repeat(tmp_path / "op.brml", [[1, 2, 3], [4, 5, 6]])
+    out = export_brml_frames(str(src), str(tmp_path / "frames"))
+    assert "error" not in out
+    assert calls == ["modeActualVoltage"]  # ① と ② で 2 回計算しない
+
+
+@pytest.mark.parametrize("kw", [{"method": 9}, {"flags": 1}], ids=["deflate64", "encrypted"])
+def test_export_brml_frames_degrades_unsupported_zip_member(tmp_path, kw):
+    import struct
+
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+
+    src = _brml_repeat(tmp_path / "op.brml", [[1, 2, 3]])
+    b = bytearray(src.read_bytes())
+    for sig, off in ((b"PK" + bytes([3, 4]), 6), (b"PK" + bytes([1, 2]), 8)):
+        i = b.find(sig)
+        while i >= 0:
+            if "flags" in kw:
+                struct.pack_into("<H", b, i + off, kw["flags"])
+            else:
+                struct.pack_into("<H", b, i + off + 2, kw["method"])
+            i = b.find(sig, i + 4)
+    src.write_bytes(bytes(b))
+    out = export_brml_frames(str(src), str(tmp_path / "o"))
+    assert out["error_type"] == "ValueError"

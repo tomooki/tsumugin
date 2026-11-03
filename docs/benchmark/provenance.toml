@@ -154,3 +154,11 @@ tracked_exceptions = [
     "m9/cucr2o4/CuO.cif",                  # GSAS-II tutorial (parametric sequential)
     "m9/cucr2o4/OH_00.prm",                # GSAS-II tutorial (parametric sequential)
 ]
+
+[entries."battery-operando-cell-layers"]
+provenance = "public"
+source = "Bruker 配布 Battery_Operando.zip (パウチ CustomCells / LRCS セル; 同梱 README に 'data can be freely used')。データ本体は docs/benchmark/testdata/ (gitignore)"
+note = """
+追跡するのは再現スクリプト・README の結果表・系列の図だけ。生データ・展開した Bruker の TOPAS プロジェクト・
+layermacros.inc (ライセンス表記なし)・チュートリアル PDF (Bruker Confidential) は取り込まない。
+"""

@@ -352,6 +352,13 @@ def _load_rietan_int(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     return load_rietan_int(path)
 
 
+def _load_brml(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
+    """Bruker .brml (1 フレームのもの) を読む (``reference.brml`` へ委譲)。"""
+    from tsumugin.reference.brml import load_brml
+
+    return load_brml(path)
+
+
 def _load_igor_tof_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     """Z-Code Igor TOF を ``(tof[μs], intensity)`` として読む (esd は捨てる; interop へ委譲)。"""
     from tsumugin.interop.zrietveld import load_igor_tof
@@ -370,6 +377,7 @@ _LOADERS = {
     "XY": load_xy,
     "INT": _load_rietan_int,
     "IGOR": _load_igor_tof_xy,
+    "BRML": _load_brml,
 }
 
 
@@ -385,6 +393,7 @@ _SUFFIX_FORMAT = {
     ".raw": "GSAS",
     ".int": "INT",
     ".histogramigor": "IGOR",
+    ".brml": "BRML",
 }
 
 
@@ -452,7 +461,8 @@ def read_pattern_metadata(
     装置パラメータファイル (``.instprm``) を持っていない利用者が、**手元のデータだけから**
     instprm を組めるようにするための入口 (``instprm.build_instprm_text`` の引数を埋める)。
 
-    現時点で意味のある情報を持つのは **XRDML のみ**。FXYE/GSAS/XYE/INT/IGOR は波長を
+    現時点で意味のある情報を持つのは **XRDML と BRML** (BRML はゴニオ半径 ``radius_mm`` も)。
+    FXYE/GSAS/XYE/INT/IGOR は波長を
     構造的に持たない (それを外に置くのが装置パラメータファイルの役目) ため
     ``source_format`` だけを返す。**判らないものを既定値で埋めない** — Cu Kα と決め打つと
     放射光データを黙って壊す。
@@ -475,6 +485,10 @@ def read_pattern_metadata(
     meta: dict[str, object] = {"source_format": fmt}
     if fmt == "XRDML":
         meta.update(parse_xrdml_metadata(p.read_text(encoding="utf-8", errors="replace")))
+    elif fmt == "BRML":
+        from tsumugin.reference.brml import read_brml_metadata
+
+        meta.update(read_brml_metadata(p))
     return meta
 
 
