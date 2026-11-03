@@ -105,6 +105,10 @@ peak-rich 相を沈めうる。同定は「候補の入口」であって「答�
 
 ## 前提
 
+- session を取るツール (`submit_analysis` / `identify_*`) は**呼び出しごとに波長を受けない**。
+  MCP サーバ起動時の `TSUMUGIN_WAVELENGTH` (既定 Cu Kα1 = 1.5406 Å) で精密化する。放射光・中性子
+  CW のデータでは、解析前にユーザーへ波長が設定済みか確認する (違うと別の波長のピーク位置で比べた
+  ランキングが黙って出る)。
 - 相同定は相ライブラリ供給元 (Materials Project 等) を使う。未設定なら error dict が返るので、
   CIF を直接与える運用 (`analyze`/`hypothesis-search` に PhaseSpec を渡す) に切り替える。
 - 外部形式の生データ (RIETAN/Z-Code) は `convert_pattern` で `.xye` にしてから渡す。

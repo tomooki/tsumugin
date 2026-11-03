@@ -47,7 +47,7 @@ does not exist.**
 | Layer | What it is | Contract |
 |---|---|---|
 | ① Core | Deterministic Python (`tsumugin.*`), NumPy-only imports | Physics and bookkeeping |
-| ② MCP tools | 38 [Model Context Protocol](https://modelcontextprotocol.io) tools | JSON in, JSON out — **never raises**; degrades to `{"error", "error_type"}` |
+| ② MCP tools | 44 [Model Context Protocol](https://modelcontextprotocol.io) tools | JSON in, JSON out — **never raises**; degrades to `{"error", "error_type"}` |
 | ③ Skills | Claude Code plugin (`plugins/tsumugin/`) | Procedures telling an LLM *when* to use each tool |
 
 Every ① feature must be reachable from ② as JSON and described in ③ — or its non-exposure must be
@@ -235,6 +235,36 @@ than kept. `result.validity` can fail even when `final_rwp` looks good — that 
 Further worked examples are in [`docs/`](docs/) and in the skill procedures under
 [`plugins/tsumugin/skills/`](plugins/tsumugin/skills/).
 
+### Agent-driven analysis (Claude Code plugin)
+
+The plugin bundles the layer-③ skills and starts the layer-② MCP server
+(`python -m tsumugin.mcp`, stdio). Install tsumugin with the `mcp` extra first, then point the
+plugin at that environment's Python:
+
+```bash
+uv sync --extra mcp --extra gsas
+claude plugin marketplace add "$PWD"
+claude plugin install tsumugin@tsumugin
+```
+
+Set `TSUMUGIN_PYTHON` to that environment's interpreter **persistently** — an `export` in one shell
+does not reach the Claude desktop app or other terminals, and without it the plugin runs `python`
+from `PATH`, which usually cannot import tsumugin. On Windows, run
+`setx TSUMUGIN_PYTHON "<repo>\.venv\Scripts\python.exe"` and restart Claude; on Linux/macOS, add
+the export to your shell profile.
+
+Server settings (environment variables, read once at start-up):
+
+| Variable | Default | Affects |
+|---|---|---|
+| `TSUMUGIN_BACKEND` | `gsasii` | Only the session tools (`submit_analysis`, `identify_*`). File-based tools such as `auto_rietveld` / `sequential_rietveld` take `backend=` per call — keep both on the same engine. |
+| `TSUMUGIN_WAVELENGTH` | 1.5406 (Cu Kα1) | Wavelength (Å) the session tools refine at. They take no per-call wavelength, so set it for synchrotron or CW-neutron data. |
+
+If the engine is not installed the server refuses to start rather than falling back to simulated
+patterns; run `python -m tsumugin.mcp --backend simulated` explicitly to try the tools without an
+engine. After editing the plugin, bump `version` in `plugins/tsumugin/.claude-plugin/plugin.json`
+and run `claude plugin marketplace update tsumugin` so the installed copy picks it up.
+
 ---
 
 ## Architecture
@@ -261,7 +291,7 @@ Further worked examples are in [`docs/`](docs/) and in the skill procedures unde
 | `chem` | Chemical plausibility — **demotes only, never excludes** |
 | `refine_loop` | Deterministic agentic loop (observe → judge → apply → re-run) |
 | `interop` | RIETAN / Z-Code / GSAS-II format conversion |
-| `mcp` | 38 MCP tools (SDK-independent implementation + lazy adapter) |
+| `mcp` | 44 MCP tools (SDK-independent implementation + lazy adapter) |
 | `workbench` | GUI backend (FastAPI); frontend in `frontend/`, desktop shell in `desktop/` |
 
 4484 tests, of which 4350 run without any external engine.
