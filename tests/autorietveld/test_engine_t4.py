@@ -14,6 +14,7 @@ GSAS-II 必須。多相・TOF・FXYE + データリミット + 適応段階解�
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,27 @@ def _data_present() -> bool:
 
 
 @pytest.mark.skipif(not _data_present(), reason="M7 T4 データ未取得")
-def test_t4_multiphase_tof_converges():
+def _reevaluated_chisq(gpx_path: Path, work: Path) -> tuple[float, float]:
+    """保存 gpx を**新しい** G2Project で読み、(記録 χ², 保存状態の χ²) を返す。
+
+    1 サイクルだけ回し、その開始点の χ² (``GOF0`` から復元) を保存状態の χ² とする
+    (`GSASIIstrMain.RefineCore` が初期 χ² を ``GOF0 = √(χ²₀/(Nobs−Nvar))`` で記録する)。
+    """
+    from GSASII import GSASIIscriptable as G2sc  # noqa: N813
+
+    copy = work / "reeval.gpx"
+    shutil.copyfile(gpx_path, copy)
+    gpx = G2sc.G2Project(gpxfile=str(copy))
+    recorded = float(gpx.data["Covariance"]["data"]["Rvals"]["chisq"])
+    gpx.data["Controls"]["data"]["max cyc"] = 1
+    gpx.refine()
+    cov = gpx.data["Covariance"]["data"]
+    rvals = cov["Rvals"]
+    saved = float(rvals["GOF0"]) ** 2 * (int(rvals["Nobs"]) - len(cov["varyList"]))
+    return recorded, saved
+
+
+def test_t4_multiphase_tof_converges(tmp_path):
     hx = HistogramSpec(
         data_path=str(_DATA / "11BM_NAC.fxye"),
         instrument_path=str(_DATA / "11bm_gsas.prm"),
@@ -61,7 +82,8 @@ def test_t4_multiphase_tof_converges():
         PhaseSpec(structure_path=str(_DATA / "NAC.cif"), phase_name="NAC"),
         PhaseSpec(structure_path=str(_DATA / "CaF2.cif"), phase_name="CaF2"),
     ]
-    result = run_auto_rietveld([hx, ht1, ht2], phases, max_cyc=10)
+    final_gpx = tmp_path / "t4_final.gpx"
+    result = run_auto_rietveld([hx, ht1, ht2], phases, max_cyc=10, keep_gpx=str(final_gpx))
 
     # データリミットで平坦化が解消し単調収束すること (48% 平坦 → ~13%)
     assert result.final_rwp <= 15.0, f"Rwp={result.final_rwp}"
@@ -69,3 +91,10 @@ def test_t4_multiphase_tof_converges():
     # 両相の格子が物理的 (NAC 立方 a~10.25, CaF2 蛍石 a~5.46)
     assert 10.20 < result.refined_cells["NAC"][0] < 10.30
     assert 5.42 < result.refined_cells["CaF2"][0] < 5.50
+
+    # 【記録 Rwp の状態が gpx に存在すること】: GSAS は Size を [0.001, 10] µm へ Rvals の**後**に
+    #   黙って丸める。S5 で NAC の PG3-1066 Size が −1.07e11 → 0.001 に丸められ、記録 12.76% の
+    #   状態が保存 gpx では 27.4% (χ² 5.79e6 対 1.26e6) だった。engine は丸められた Size を置き
+    #   直して凍結し回し直す (`_pin_clamped_sizes`) — この一致がその証拠である。
+    recorded, saved = _reevaluated_chisq(final_gpx, tmp_path)
+    assert saved == pytest.approx(recorded, rel=1e-4), (recorded, saved)

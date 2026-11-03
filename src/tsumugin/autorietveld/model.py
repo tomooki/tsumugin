@@ -1180,7 +1180,8 @@ class StageResult:
         目的関数の値であって、データへの合わなさではない。拘束がどれだけ引いているかを
         ``rwp_penalized`` と ``rwp`` の差として読むための診断値として残す。
     :param revert_reason: revert した理由 (`stagepolicy.revert_reason`: ``worse`` /
-        ``unconverged`` / ``non_finite`` / ``error`` / ``gate:cell`` / ``gate:profile``)。
+        ``unconverged`` / ``non_finite`` / ``error`` / ``gate:cell`` / ``gate:profile`` /
+        ``gate:size_clamp``)。
         ``None`` は「受理」か「理由を記録しない経路」— 必ず ``reverted`` と組で読む。
         **観測のみ** (判定には使わない)。
     :param is_noop: 受理されたが何も動いていない段か (REQ-SAR-102 の検出。ledger
