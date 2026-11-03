@@ -39,6 +39,7 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 
 from ..autorietveld import RefinementStage
+from ..autorietveld.recipe import check_flag_false_values
 
 __all__ = ["stage_from_dict", "stage_to_dict", "stages_from_dicts"]
 
@@ -224,7 +225,11 @@ def stage_from_dict(d: Mapping[str, object]) -> RefinementStage:
     note = d.get("note", "")
     if not isinstance(note, str):
         raise ValueError(f"stage.note は str である必要があります ({label!r}): {type(note).__name__}")
-    return RefinementStage(label=label, flags=dict(flags), note=note)
+    stage = RefinementStage(label=label, flags=dict(flags), note=note)
+    # 【false の意味をエンジン間で揃える】: engine 入口と同じ検査を ② でも掛け、入力を送った
+    #   時点で返す (InvalidPhaseSpecError は ValueError の子 = 既存の error dict 縮退に載る)。
+    check_flag_false_values([stage])
+    return stage
 
 
 def stages_from_dicts(

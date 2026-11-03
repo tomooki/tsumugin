@@ -278,6 +278,55 @@ def check_phase_scoped_flags(
                 )
 
 
+#: `engine._apply_stage` が ``"x" in flags`` で読む = **値を見ずに解放する**フラグ。``false`` を
+#: 書くと GSAS は解放し、TOPAS (`topas.flags.check_stage_flags`) は「意味が食い違う」で止める
+#: — 同じ段がエンジンで別の手順になる。``false`` に意味を与えず、段から外すよう求める。
+FALSE_HAS_NO_MEANING_FLAGS = frozenset(
+    {
+        "absorption",
+        "background",
+        "coords",
+        "displacement",
+        "occupancy",
+        "phase_fraction_sum",
+        "preferred_orientation",
+        "profile",
+        "profile_asymmetry",
+        "size_strain",
+        "tof_profile",
+        "uiso",
+    }
+)
+
+#: ``false`` を**凍結**と読むフラグ (両エンジン)。値は bool に限る — ``0`` を GSAS は解放、
+#: TOPAS は拒否と読んでいた。
+BOOL_ONLY_FLAGS = frozenset({"cell", "hydrostatic_strain"})
+
+
+def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:
+    """``false`` の意味が GSAS と TOPAS で食い違う段フラグを精密化の前に止める。
+
+    以前の GSAS は ``{"coords": false}`` で全原子の座標を解放し (TOPAS は拒否)、
+    ``{"cell": 0}`` で格子を解放していた (TOPAS は拒否)。値で別の手順に化けるので、
+    入力の誤りとして段の名前付きで落とす。
+
+    :raises InvalidPhaseSpecError: 上記の値を含む段があるとき
+    """
+    for st in stages:
+        problems = [
+            f"{name}=false (段から {name} を外してください。GSAS は以前 false でも解放していました)"
+            for name in sorted(FALSE_HAS_NO_MEANING_FLAGS)
+            if st.flags.get(name, None) is False
+        ]
+        problems += [
+            f"{name}={st.flags[name]!r} (bool だけを読めます: true=解放 / false=凍結)"
+            for name in sorted(BOOL_ONLY_FLAGS)
+            if name in st.flags and not isinstance(st.flags[name], bool)
+        ]
+        if problems:
+            raise InvalidPhaseSpecError(f"段 {st.label!r} のフラグ値: " + " / ".join(problems))
+
+
 def _finalize(
     stages: Sequence[RefinementStage], histograms: Sequence[HistogramSpec]
 ) -> tuple[RefinementStage, ...]:

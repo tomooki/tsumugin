@@ -78,7 +78,12 @@ from .model import (
     resolve_uiso_targets,
 )
 from .blas import blas_thread_report, with_blas_threads
-from .recipe import build_recipe, check_phase_scoped_flags, validate_correlation_groups
+from .recipe import (
+    build_recipe,
+    check_flag_false_values,
+    check_phase_scoped_flags,
+    validate_correlation_groups,
+)
 from .restraint_dlg import RefineProgressStub
 from .constraint_groups import (
     AtomSite,
@@ -1034,15 +1039,16 @@ def _apply_stage(
                 spec["type"] = bg_type
             hist.set_refinements({"Background": spec})
     # scale: GSAS-II はヒストグラムスケールを既定で精密化するため単相では no-op。
-    if "cell" in flags:
+    if flags.get("cell") is False:
         # 【凍結 (cell: False)】: 段のフラグは既定で**累積 (enable のみ)** なので、一度解放した
         #   格子は以降の段でも自由なまま = 「段を分けた」だけでは相関は切れない。試料変位のように
         #   格子と強く相関するパラメータを**交互に**精密化する (cell → shift(cell 凍結) → cell)
         #   には明示的な凍結が要る。値 False の cell 段は全相の Cell 解放を落とす。
-        if flags["cell"] is False:
-            for ph in phases:
-                ph.set_refinements({"Cell": False})
-            return auto_frozen
+        #   **同じ段の他のフラグは適用する** — 以前はここで ``return`` しており、
+        #   ``{"cell": False, "displacement": …}`` の変位が黙って解放されなかった (TOPAS は適用する)。
+        for ph in phases:
+            ph.set_refinements({"Cell": False})
+    elif "cell" in flags:
         # refine_cell=False の相 (副相/不純物の格子固定, Issue #47) は Cell 解放をスキップする。
         # auto_freeze_minor_cells 有効時は加えて、この段階適用時点の live な相分率
         # (_phase_fraction_map, Issue #80) が閾値未満の相も自動でスキップする (手動 > 自動)。
@@ -1189,8 +1195,10 @@ def _apply_stage(
     if "hydrostatic_strain" in flags:
         # ヒストグラム間の温度差を per-histogram の静水圧歪み Dij で吸収する (REQ-103)。
         # 格子は共有したまま各ヒストグラムに独立の実効格子ずれを許す。
+        # ``false`` は ``cell: False`` と同じく凍結 (TOPAS `_apply_cell_strain(enable=False)` と同じ)。
+        # 以前は ``in flags`` だけを見ていたので ``false`` でも解放していた。
         for ph in phases:
-            ph.set_HAP_refinements({"HStrain": True})
+            ph.set_HAP_refinements({"HStrain": bool(flags["hydrostatic_strain"])})
     if "phase_fraction_sum" in flags:
         # 多相の相分率 (HAP Scale) を全ヒストグラムで解放する。和=1 制約は _setup_constraints で登録済み。
         for ph in phases:
@@ -2780,6 +2788,7 @@ def run_auto_rietveld(
         stages = build_recipe(histograms, phases)
     refuse_polar_origin_with_ranked_coords(phases, stages)
     check_phase_scoped_flags(stages, phases)
+    check_flag_false_values(stages)
     # 検証は GSAS の解決より**前**に済ませる — 不正なレシピは GSAS が無い環境でも同じ
     # ``CorrelationGroupViolation`` で落ちるべきであり (入力の誤りは backend の有無と無関係)、
     # そうしないと本検証のテストが GSAS 導入環境でしか回らなくなる。
