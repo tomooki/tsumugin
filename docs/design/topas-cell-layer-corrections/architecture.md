@@ -425,7 +425,7 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 
 | データ | 受け入れ条件 |
 |---|---|
-| パウチ Mo 透過 index 70 (`terms` = Bruker 参照と同じ) | 補正あり Rwp が補正なしより大きく下がる (Bruker の 13.6 → 6.6 と同程度の比)。絶対値の一致は求めない (下記) |
+| パウチ Mo 透過 フレーム 0 (`terms` = Bruker 参照と同じ; Bruker の単フレームのプロジェクトはフレーム 0 — T7 で埋め込み計数から確認。当初の「index 70」は誤り) | 補正あり Rwp が補正なしより大きく下がる (Bruker の 13.6 → 6.6 と同程度の比)。絶対値の一致は求めない (下記) |
 | 同上 | **集電体の格子が文献値に戻る**: Cu の格子を文献値 3.6150 Å に**固定** (内部標準) して s₀ を決め、**Al の格子だけ自由**にする。補正ありで Al a = 4.0495 ± 0.002 Å に戻り、補正なしでは外れる。役割を入れ替えた (Al 固定・Cu 自由) 回でも同じく通ること |
 | LRCS Mo 透過 / LRCS Cu 反射 | 同上 (反射は Al 集電体と Be 窓が証人) |
 | パウチ 324 フレーム系列 | アンカーで決めた s₀ を固定して完走。NMC c 軸・LixC12 格子の電圧追従が補正なし系列と比べて滑らか (フレーム間ジャンプの減少) |
@@ -442,6 +442,18 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 **絶対 Rwp を Bruker と合わせない理由**: Bruker の参照は FPA (`Finger_et_al`・`axial_conv`)・Mo Kα の
 衛星線 (`MoKa3.lam`)・ミラー赤道発散の 1/cosθ ローレンツ畳み込み (0.02 固定) を使い、tsumugin の TOPAS 経路
 (TCHZ) と装置モデルが違う。比べられるのは同じ装置モデル内での補正の有無の差である。
+
+### 7.4 T7 の結果 (2026-11-03) 🔵
+
+数値と診断はベンチ [`docs/benchmark/battery-operando-cell-layers/README.md`](../../benchmark/battery-operando-cell-layers/README.md)。
+要点だけ:
+
+- Rwp は大きく下がり (代表フレームの比 0.71)、アンカーで固定した s₀・µ で 324 フレームが完走した。s₀ は出発 0 から
+  Bruker の解とほぼ同じ値に来る。
+- **集電体の格子の証人は通らない**: 符号は正しいが補正が行き過ぎ、Cu 固定で Al は文献値の反対側へ外れる。データが好む
+  Cu–Al の実効間隔は公称 (README の層厚の和) の半分程度。パウチの外装 Al が上流側にもある (分離できない) ことが疑わしく、
+  外装の構成が分からない限りこの証人はパウチでは不良設定。Bruker 自身のプロジェクトも両箔を文献値に置けていない。
+- **判断は利用者に委ねる**: 証人を変える (例: 外装の無いセル・層厚を測ったセル)、条件を緩める、層厚の精密化 (§6.1 の v2) を先に入れる、など。
 
 ### 7.3 データの入口 (前提タスク)
 
@@ -461,8 +473,8 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 | T3 ✅ | INP 展開 (宣言・相ごとの extras) + golden + tc.exe 一致 (§7.1-2,3) | `topas/cell_layers.py`, `topas/engine.py` 配線 | T0, T2 |
 | T4 ✅ | `cell_displacement` 段・recipe・keep 語彙・carry・結果欄・ledger・併用拒否 | `topas/flags.py`, `recipe.py`, `model.py` | T3 |
 | T5 ✅ | ② 露出 (`rietveld_tools`/`insitu_tools` の JSON に `cell_layers`)・系列の固定値・③ 手順書 | `mcp/*`, `insitu/engine.py`, skills | T4 |
-| T6 | `.brml` リーダ + DataLogger 同期 | `reference/io.py` | — (並行可) |
-| T7 | 実データ受け入れ (§7.2) + ベンチ記録 | `docs/benchmark/` | T5, T6 |
+| T6 ✅ | `.brml` リーダ + DataLogger 同期 | `reference/brml.py` (+ `reference/io.py` の BRML) | — (並行可) |
+| T7 ⚠ | 実データ受け入れ (§7.2) + ベンチ記録 — Rwp・系列の完走は通過、**集電体の格子の証人は不通過** (§7.4) | `docs/benchmark/battery-operando-cell-layers/` | T5, T6 |
 
 T6 は他と独立に進められる。② に足したら同じ PR で ③ からの到達性を確かめる (`mcp-tool-reachability` の教訓:
 入力を他ツールの出力から作れないツールは ③ から届かない — `cell_layers` は利用者が書く JSON なので、
