@@ -644,6 +644,13 @@ def run_topas_rietveld(
                     atom_occupancy.setdefault(phase_name, {})[label] = value
                     atom_occupancy_esd.setdefault(phase_name, {})[label] = None
         atom_beq, atom_beq_esd = _atom_scalar_maps(records, "beq")
+        # 【解放していない beq も載せる】: 占有率と同じ (GSAS は全原子の Uiso を返し esd は None)。
+        fixed_beq, _ = _atom_scalar_maps(records, "beq_unrefined")
+        for phase_name, values in fixed_beq.items():
+            for label, value in values.items():
+                if label not in atom_beq.get(phase_name, {}):
+                    atom_beq.setdefault(phase_name, {})[label] = value
+                    atom_beq_esd.setdefault(phase_name, {})[label] = None
         # TOPAS は B、結果契約は Uiso。**Uiso = B / 8π²** で戻す (取り違えると 79 倍ずれる)。
         atom_uiso = {
             ph: {lbl: v / BEQ_PER_UISO for lbl, v in vals.items()}
