@@ -15,12 +15,18 @@
 分割前の区間の ``TimeStampStarted`` に、ポテンショスタットのステップ経過時間 (``modeElapsedTime``)
 の差を足してフレームの開始時刻とする。実データ (パウチ 324 フレーム) での実測:
 
-- 走査に載った電圧の平均と DataLogger の補間値の差は中央値 0.3 mV 以下 (最大 7.6 mV は充電開始直後)。
+- 走査に載った電圧の平均と埋め込み DataLogger の補間値の差は中央値 0.4 mV (最大 7.6 mV は充電開始直後)。
 - ただしこの時刻は DataLogger 自身の ``modeElapsedTime`` に対して **6–7 s 遅れる** (区間ごとにほぼ一定)。
   ``TimeStampStarted`` が最初のステップの記録より後に打たれるためと見られる。C/5 では電圧にして
   1 mV 未満だが、速い掃引では効く。**フレームの電圧は走査に載った記録 (``channels``) を第一に使う**。
 - PSD の連続走査では 2θ の 1 点が 19.2 s (``TimePerStepEffective``) かけて積算されるので、
   フレームの「時刻」はそもそも ±10 s 程度の幅を持つ。
+- フレームの長さ (``duration_s``) は最初のステップから最後のステップの終わりまで =
+  経過時間の差 + 1 ステップ (経過時間の刻みの中央値; 実データ 0.105 s)。``TimePerStepEffective``
+  (19.2 s) は足さない — 区間の ``DurationSec`` (98.4 s) が経過時間の差 (97.8 s) + 刻みと合い、19.2 s を
+  足した長さとは合わない。
+- 経過時間は区間 (RawData) の中で単調に増える前提で使う。途中で減ったら (リセット) その走査以降は
+  時刻を付けない (警告)。
 
 分割コピーしか無いファイルは時刻を ``None`` にする (捏造しない)。
 
@@ -121,8 +127,12 @@ def _read_member(z: zipfile.ZipFile, name: str) -> bytes:
         raise ValueError(
             f".brml のメンバ {name} が大きすぎます ({info.file_size} > {MAX_MEMBER_BYTES} byte)"
         )
-    with z.open(info) as fh:
-        data = fh.read(MAX_MEMBER_BYTES + 1)
+    try:
+        with z.open(info) as fh:
+            data = fh.read(MAX_MEMBER_BYTES + 1)
+    except (NotImplementedError, RuntimeError, zipfile.BadZipFile) as exc:
+        # deflate64 等の未対応の圧縮 (NotImplementedError)・暗号化 (RuntimeError)・CRC 不一致
+        raise ValueError(f".brml のメンバ {name} を読めません: {exc}") from exc
     if len(data) > MAX_MEMBER_BYTES:  # 宣言の大きさを偽ったメンバ
         raise ValueError(f".brml のメンバ {name} が大きすぎます (> {MAX_MEMBER_BYTES} byte)")
     return data
@@ -277,6 +287,11 @@ def _frames_of(root, name: str, warnings: list[str], *, keep_time: bool) -> list
         n = _n_points(*axis, name)
         if n != clen:
             raise ValueError(f"{name}: 2θ 軸の点数 {n} と強度の個数 {clen} が食い違います")
+        if len(a) > 1 and t0 is not None:
+            # 露光の間の空き時間が分からない — 2 本目以降の開始時刻を MeasuredTime の累積で作らない
+            warnings.append(
+                f"{name}: still scan に {len(a)} 本の露光があります — 2 本目以降に時刻を付けません"
+            )
         frames = []
         for i, row in enumerate(a):
             tt = axis[0] + axis[2] * np.arange(n)
@@ -304,6 +319,15 @@ def _frames_of(root, name: str, warnings: list[str], *, keep_time: bool) -> list
         )
     expected_tt = axis[0] + axis[2] * np.arange(npts)
     elapsed_col = dict(cols.channels).get(_ELAPSED)
+    first_bad = nsweep  # 経過時間が初めて減った走査 (以降は時刻を付けない)
+    if elapsed_col is not None:
+        dec = np.flatnonzero(np.diff(a[: nsweep * npts, elapsed_col]) < 0)
+        if dec.size:
+            first_bad = int(dec[0] + 1) // npts
+            warnings.append(
+                f"{name}: 走査 {first_bad} で {_ELAPSED} が減っています (区間の途中でリセット?) — "
+                f"走査 {first_bad} 以降に時刻を付けません"
+            )
     frames = []
     for k in range(nsweep):
         block = a[k * npts : (k + 1) * npts]
@@ -316,15 +340,12 @@ def _frames_of(root, name: str, warnings: list[str], *, keep_time: bool) -> list
         started = duration = None
         if elapsed_col is not None:
             el = block[:, elapsed_col]
-            duration = float(el[-1] - el[0])
-            if t0 is not None:
-                shift = float(el[0] - a[0, elapsed_col])
-                if shift >= 0:
-                    started = t0 + timedelta(seconds=shift)
-                else:
-                    warnings.append(
-                        f"{name}: 走査 {k} で経過時間が巻き戻っています — 時刻を付けません"
-                    )
+            steps = np.diff(el)
+            if not (steps < 0).any():
+                step = float(np.median(steps)) if steps.size else 0.0
+                duration = float(el[-1] - el[0]) + step  # 最後のステップの終わりまで
+            if t0 is not None and k < first_bad:
+                started = t0 + timedelta(seconds=float(el[0] - a[0, elapsed_col]))
         elif k == 0:
             started = t0
         chans = MappingProxyType({n: block[:, c].copy() for n, c in cols.channels})
@@ -366,6 +387,36 @@ def _logger_of(root) -> DataLogger | None:
     return DataLogger(started, MappingProxyType(cols))
 
 
+def _join_loggers(loggers: list[DataLogger], warnings: list[str]) -> DataLogger | None:
+    """埋め込み DataLogger が複数あれば絶対時刻で 1 本に連結する (Experiment ごとに 1 本書かれる)。"""
+    if len(loggers) <= 1:
+        return loggers[0] if loggers else None
+    if any(lg.started is None for lg in loggers):
+        warnings.append(
+            f"DataLogger が {len(loggers)} 本ありますが開始時刻の無いものがあるので先頭の 1 本だけ使います"
+        )
+        return loggers[0]
+    loggers = sorted(loggers, key=lambda lg: lg.started)
+    base = loggers[0].started
+    keys = set.intersection(*(set(lg.columns) for lg in loggers))
+    dropped = set.union(*(set(lg.columns) for lg in loggers)) - keys
+    parts: dict[str, list[np.ndarray]] = {k: [] for k in keys}
+    for j, lg in enumerate(loggers):
+        t = np.asarray(lg.columns["TimeStamp"], dtype=float) + (lg.started - base).total_seconds()
+        if j:  # 前の 1 本の終わりとの間に nan の行を挟む — 記録の無い間を跨いで補間させない
+            gap = (parts["TimeStamp"][-1][-1] + t[0]) / 2.0
+            for k in keys:
+                parts[k].append(np.array([gap if k == "TimeStamp" else np.nan]))
+        for k in keys:
+            parts[k].append(t if k == "TimeStamp" else np.asarray(lg.columns[k], dtype=float))
+    cols = {k: np.concatenate(v) for k, v in parts.items()}
+    msg = f"DataLogger {len(loggers)} 本を絶対時刻で連結しました"
+    if dropped:
+        msg += f" (全部には無い記録を外しました: {sorted(dropped)})"
+    warnings.append(msg)
+    return DataLogger(base, MappingProxyType(cols))
+
+
 def _metadata(root) -> dict[str, object]:
     meta: dict[str, object] = {}
     for tag, key in (
@@ -392,6 +443,23 @@ def _metadata(root) -> dict[str, object]:
     return meta
 
 
+def _iter_rawdata(path: str | Path):
+    """``Experiment*/RawData*.xml`` を番号順に ``(名前, XML の根)`` で 1 本ずつ読む (上限・DOCTYPE 拒否つき)。"""
+    with _open_zip(path) as z:
+        entries = sorted(
+            (int(m.group(1)), int(m.group(2)), n)
+            for n in z.namelist()
+            if (m := _RAWDATA_RE.match(n))
+        )
+        total = 0
+        for _, _, n in entries:
+            data = _read_member(z, n)
+            total += len(data)  # 宣言でなく実際に読んだ量で数える (宣言は偽れる)
+            if total > MAX_TOTAL_BYTES:
+                raise ValueError(f".brml の RawData の合計が大きすぎます (> {MAX_TOTAL_BYTES} byte)")
+            yield n, _parse_xml(data, n)
+
+
 def read_brml(path: str | Path) -> BrmlFile:
     """``.brml`` を読み、フレーム列・埋め込みの DataLogger・装置メタ情報を返す。
 
@@ -403,19 +471,7 @@ def read_brml(path: str | Path) -> BrmlFile:
         AbsorptionFactor が 1 でない・回折の走査が 1 本も無い
     """
     warnings: list[str] = []
-    with _open_zip(path) as z:
-        entries = sorted(
-            (int(m.group(1)), int(m.group(2)), n)
-            for n in z.namelist()
-            if (m := _RAWDATA_RE.match(n))
-        )
-        roots, total = [], 0
-        for _, _, n in entries:
-            data = _read_member(z, n)
-            total += len(data)  # 宣言でなく実際に読んだ量で数える (宣言は偽れる)
-            if total > MAX_TOTAL_BYTES:
-                raise ValueError(f".brml の RawData の合計が大きすぎます (> {MAX_TOTAL_BYTES} byte)")
-            roots.append((n, _parse_xml(data, n)))
+    roots = list(_iter_rawdata(path))
 
     def is_derived(root) -> bool:
         route = root.find("DataRoutes/DataRoute")
@@ -423,14 +479,15 @@ def read_brml(path: str | Path) -> BrmlFile:
             route.get("RouteFlag", "Measured") != "Measured" or route.get("ProcLevel", "0") != "0"
         )
 
-    logger = None
+    loggers: list[DataLogger] = []
     originals, splits = [], []
     for name, root in roots:
         lg = _logger_of(root)
         if lg is not None:
-            logger = logger or lg
+            loggers.append(lg)
             continue
         (splits if is_derived(root) else originals).append((name, root))
+    logger = _join_loggers(loggers, warnings)
 
     frames: list[BrmlFrame] = []
     for name, root in originals:
@@ -468,8 +525,17 @@ def load_brml(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def read_brml_metadata(path: str | Path) -> dict[str, object]:
-    """``.brml`` の装置メタ情報 (波長・Kα2 比・管球・ゴニオ半径) だけを読む。"""
-    return dict(read_brml(path).metadata)
+    """``.brml`` の装置メタ情報 (波長・Kα2 比・管球・ゴニオ半径) だけを読む。
+
+    波長を持つ RawData が見つかったところで読むのをやめる (フレームは組み立てない; 走査の無い
+    ファイルでも読める)。見つからなければ最後に読んだものの情報 (空かもしれない)。
+    """
+    meta: dict[str, object] = {}
+    for _, root in _iter_rawdata(path):
+        meta = _metadata(root)
+        if "wavelength" in meta:
+            break
+    return meta
 
 
 # ----------------------------------------------------------------- DataLogger
@@ -548,6 +614,19 @@ def frame_logger_values(
     return out
 
 
+def logger_table(
+    frames: Sequence[BrmlFrame], logger: DataLogger | None
+) -> dict[str, np.ndarray]:
+    """ロガーの全記録 (``TimeStamp``・``SyncPoint`` を除く) を各フレームの中央時刻で補間する。"""
+    if logger is None:
+        return {}
+    return {
+        n: frame_logger_values(frames, logger, n)
+        for n in logger.columns
+        if n not in ("TimeStamp", "SyncPoint")
+    }
+
+
 # --------------------------------------------------------------------- export
 
 
@@ -557,6 +636,7 @@ def export_brml_frames(
     *,
     stem: str | None = None,
     logger: DataLogger | None = None,
+    logged: Mapping[str, np.ndarray] | None = None,
 ) -> list[Path]:
     """フレームを 1 本ずつ 2 列の ``.xy`` (``FrameSpec(data_format="XY")`` で読める) に書き出す。
 
@@ -565,21 +645,16 @@ def export_brml_frames(
     ``.brml`` に埋め込まれているとき)。σ は書かない (ファイルが持たない — 捏造しない)。
 
     :param path: ``.brml`` のパス、または読み終えた `BrmlFile` (② が 1 回だけ読むため)
+    :param logged: `logger_table` の結果 (② が計算済みのものを渡す; 無ければここで補間する)
     :returns: 書いた ``.xy`` のパス (フレーム順)
     """
     f = path if isinstance(path, BrmlFile) else read_brml(path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stem = stem or (Path(path).stem if not isinstance(path, BrmlFile) else "brml")
-    lg = logger or f.logger
+    if logged is None:
+        logged = logger_table(f.frames, logger or f.logger)
     chan_names = sorted({n for fr in f.frames for n in fr.channels})
-    logged = {}
-    if lg is not None:
-        logged = {
-            n: frame_logger_values(f.frames, lg, n)
-            for n in lg.columns
-            if n not in ("TimeStamp", "SyncPoint")
-        }
     paths: list[Path] = []
     rows: list[list[str]] = []
     for i, fr in enumerate(f.frames):

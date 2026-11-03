@@ -41,7 +41,7 @@
   - Bruker の分割済みの複製 (`Experiment0`, `RouteFlag="Final"`) は時刻が書き出し時刻なので使わず、
     測定そのままの区間 (`Experiment2`) を走査ごとに切る (計数はビット同一を確認)。
   - 時刻は区間の `TimeStampStarted` + ポテンショスタットの経過時間。DataLogger 自身の経過時間に対して
-    **6–7 s 遅れる** (ほぼ一定)。電圧にして中央値 0.3 mV 以下なので、フレームの電圧は走査に載った記録の平均を使う。
+    **6–7 s 遅れる** (ほぼ一定)。電圧にして中央値 0.4 mV なので、フレームの電圧は走査に載った記録の平均を使う。
 - **Bruker の単フレームのプロジェクト (Rwp 6.58% / 補正なし 13.63%) はフレーム 0** (3.12 V) を使っている
   (`.pro` に埋め込まれた計数が `pouch_f0000.xy` と完全一致)。設計 §7.2 の「index 70」はこれに読み替えた。
 - ゴニオ半径 280 mm (`.brml` の `PrimaryTrack`/`SecondaryTrack` の `Radius`; `read_pattern_metadata` が `radius_mm` で返す)。

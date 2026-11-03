@@ -1243,7 +1243,7 @@ def export_brml_frames(
     :returns: ``{"n_frames", "frame_specs": [FrameSpec dict], "frames": [{index, data_path, started,
         duration_s, mean (走査に載った記録のフレーム平均; 例 modeActualVoltage), logger}], "manifest_csv",
         "metadata" (波長・管球・ゴニオ半径 radius_mm), "warnings"}``。``frame_specs[].axis_value`` は
-        先頭フレームからの経過時間 [h] (時刻の分からないフレームがあれば None)。
+        時刻のある最も早いフレームからの経過時間 [h] (時刻の分からないフレームは None)。
         **フレームの電圧は ``mean.modeActualVoltage`` (走査に載った記録) を第一に使う** — 埋め込み時刻は
         DataLogger に対して 6–7 s 遅れる (実測)。読めない/不正なファイルは ``{"error", "error_type"}``
     """
@@ -1257,17 +1257,11 @@ def export_brml_frames(
         f = _brml.read_brml(brml_path)
         logger = _brml.read_datalogger_csv(datalogger_csv) if datalogger_csv else f.logger
         stem_ = stem or Path(brml_path).stem
-        paths = _brml.export_brml_frames(f, out_dir, stem=stem_, logger=logger)
+        logged = _brml.logger_table(f.frames, logger)
+        paths = _brml.export_brml_frames(f, out_dir, stem=stem_, logged=logged)
     except (ValueError, KeyError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
-    logged = {}
-    if logger is not None:
-        logged = {
-            n: _brml.frame_logger_values(f.frames, logger, n)
-            for n in logger.columns
-            if n not in ("TimeStamp", "SyncPoint")
-        }
-    t_first = f.frames[0].started
+    t_first = min((fr.started for fr in f.frames if fr.started is not None), default=None)
     frames, specs = [], []
     for i, (fr, p) in enumerate(zip(f.frames, paths)):
         hours = (

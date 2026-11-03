@@ -45,7 +45,9 @@ _TUBE = """
   </Instrument></FixedInformation>"""
 
 
-def _still_xml(counts, start=7.0, inc=0.02, absorption=1.0, ts="2022-12-14T11:48:02.4164341+01:00"):
+def _still_xml(
+    counts, start=7.0, inc=0.02, absorption=1.0, ts="2022-12-14T11:48:02.4164341+01:00", rows=1
+):
     n = len(counts)
     stop = start + (n - 1) * inc
     datum = ",".join(["60", repr(absorption)] + [repr(float(c)) for c in counts])
@@ -65,7 +67,7 @@ def _still_xml(counts, start=7.0, inc=0.02, absorption=1.0, ts="2022-12-14T11:48
       </ScaleAxes>
     </ScanInformation>
     <SubScans><SubScanInfo TimeStampStarted="{ts}" DurationSec="60" /></SubScans>
-    <Datum>{datum}</Datum>
+    {f"<Datum>{datum}</Datum>" * rows}
     <DataViews>
       <RawDataView xsi:type="FixedRawDataView" Start="0" Length="1" LogicName="MeasuredTime" />
       <RawDataView xsi:type="FixedRawDataView" Start="1" Length="1" LogicName="AbsorptionFactor" />
@@ -89,6 +91,7 @@ def _repeat_xml(
     explicit_axis=True,
     split=False,
     status="Measured",
+    elapsed=None,
 ):
     """``sweeps`` (走査ごとの強度列) を 1 本の RawData に連結した繰り返し走査を作る。
 
@@ -106,7 +109,7 @@ def _repeat_xml(
                 repr(float(c)),
                 "18.0",
                 repr(3.0 + 0.1 * k + 0.001 * i),
-                repr(elapsed0 + period * k + i),
+                repr(elapsed(k, i) if elapsed else elapsed0 + period * k + i),
             ]
             data.append(f"<Datum>{','.join(row)}</Datum>")
     col = 2
@@ -259,7 +262,8 @@ def test_repeat_scan_is_split_into_frames_with_times(tmp_path):
         np.testing.assert_array_equal(fr.intensity, _sweeps(3)[k])
         # 走査の開始時刻 + ポテンショスタットの経過時間の差 (120 s 周期)
         assert fr.started == t0 + timedelta(seconds=120.0 * k)
-        assert fr.duration_s == pytest.approx(3.0)
+        # 最初のステップから最後のステップの終わりまで (ステップ 1 s × 4 点)
+        assert fr.duration_s == pytest.approx(4.0)
         np.testing.assert_allclose(
             fr.channels["modeActualVoltage"], 3.0 + 0.1 * k + 0.001 * np.arange(4)
         )
@@ -365,10 +369,10 @@ def test_embedded_logger_and_frame_sync(tmp_path):
     assert f.logger is not None
     np.testing.assert_allclose(f.logger.columns["TimeStamp"], [0.0, 1000.0])
     v = brml.frame_logger_values(f.frames, f.logger, "modeActualVoltage")
-    # 中央時刻 = 走査開始 + 1.5 s。ロガー開始 15:22:26.6804586 から 25.8294 + 120k + 1.5 s。
+    # 中央時刻 = 走査開始 + 2 s (4 ステップ × 1 s の半分)。ロガー開始 15:22:26.6804586 から 25.8294 + 120k + 2 s。
     # ロガーは 0→1000 s で 3→4 V の直線
     for k in range(2):
-        t_rel = 25.8293924 + 120.0 * k + 1.5
+        t_rel = 25.8293924 + 120.0 * k + 2.0
         assert v[k] == pytest.approx(3.0 + t_rel / 1000.0, abs=1e-6)
 
 
@@ -413,8 +417,8 @@ def test_csv_logger_syncs_on_wall_clock(tmp_path):
         _write_brml(tmp_path / "op.brml", {"Experiment2/RawData1.xml": _repeat_xml(_sweeps(1))})
     )
     v = brml.frame_logger_values(f.frames, lg, "modeActualVoltage")
-    # CSV の開始は秒単位 (15:22:26) — 壁時計どうしで 26.5098515 + 1.5 s
-    assert v[0] == pytest.approx(3.0 + (26.5098515 + 1.5) / 1000.0, abs=1e-6)
+    # CSV の開始は秒単位 (15:22:26) — 壁時計どうしで 26.5098515 + 2 s
+    assert v[0] == pytest.approx(3.0 + (26.5098515 + 2.0) / 1000.0, abs=1e-6)
 
 
 def test_unknown_logger_channel_is_rejected(tmp_path):
@@ -492,6 +496,126 @@ def test_not_a_zip_is_a_value_error(tmp_path):
     p = tmp_path / "x.brml"
     p.write_bytes(b"RAW4.00 not a zip")
     with pytest.raises(ValueError, match="zip"):
+        brml.read_brml(p)
+
+
+# ------------------------------------------------- /code-review 第 2 巡の指摘
+
+
+def test_elapsed_reset_mid_series_drops_times_from_there_on(tmp_path):
+    # 区間の途中で modeElapsedTime がリセットされる (CC→CV 等)。リセット後の走査は経過が先頭値を
+    # 超えた時点から「正しそうな」時刻になってしまう — 減った走査以降は時刻を付けない
+    def el(k, i):
+        return 12.0 + 120.0 * k + i if k < 2 else 5.0 + 120.0 * (k - 2) + i
+
+    p = _write_brml(
+        tmp_path / "op.brml", {"Experiment2/RawData1.xml": _repeat_xml(_sweeps(4), elapsed=el)}
+    )
+    f = brml.read_brml(p)
+    assert [fr.started is not None for fr in f.frames] == [True, True, False, False]
+    assert sum("リセット" in w for w in f.warnings) == 1
+
+
+def test_elapsed_decrease_inside_a_sweep_drops_that_sweep(tmp_path):
+    def el(k, i):
+        return 12.0 + 120.0 * k + i if (k, i) < (1, 2) else 1.0 + 120.0 * k + i
+
+    p = _write_brml(
+        tmp_path / "op.brml", {"Experiment2/RawData1.xml": _repeat_xml(_sweeps(3), elapsed=el)}
+    )
+    f = brml.read_brml(p)
+    assert [fr.started is not None for fr in f.frames] == [True, False, False]
+    assert f.frames[1].duration_s is None  # 走査の中で減った — 長さも分からない
+
+
+def test_multiple_embedded_loggers_are_joined_on_absolute_time(tmp_path):
+    later = _LOGGER_XML.replace("15:22:26.6804586", "18:00:00").replace(
+        "<Datum>0,0,0,3.0,0</Datum>", "<Datum>0,0,0,4.1,0</Datum>"
+    ).replace("<Datum>1000,1,0,4.0,0</Datum>", "<Datum>1000,1,0,4.2,0</Datum>")
+    members = {
+        "Experiment1/RawData0.xml": _LOGGER_XML,
+        "Experiment3/RawData0.xml": later,
+        "Experiment2/RawData1.xml": _repeat_xml(_sweeps(1)),
+        "Experiment4/RawData1.xml": _repeat_xml(_sweeps(1), ts="2023-06-01T18:01:00+02:00"),
+    }
+    f = brml.read_brml(_write_brml(tmp_path / "op.brml", members))
+    v = brml.frame_logger_values(f.frames, f.logger, "modeActualVoltage")
+    assert v[0] == pytest.approx(3.0 + (25.8293924 + 2.0) / 1000.0, abs=1e-6)
+    # 2 本目のロガーの範囲 (18:00 + 62 s) — 黙って捨てると nan になる
+    assert v[1] == pytest.approx(4.1 + 62.0 / 10000.0, abs=1e-6)
+    assert any("DataLogger" in w and "2 本" in w for w in f.warnings)
+
+
+def test_gap_between_joined_loggers_is_not_interpolated(tmp_path):
+    later = _LOGGER_XML.replace("15:22:26.6804586", "18:00:00")
+    members = {
+        "Experiment1/RawData0.xml": _LOGGER_XML,
+        "Experiment3/RawData0.xml": later,
+        "Experiment2/RawData1.xml": _repeat_xml(_sweeps(1), ts="2023-06-01T17:00:00+02:00"),
+    }
+    f = brml.read_brml(_write_brml(tmp_path / "op.brml", members))
+    v = brml.frame_logger_values(f.frames, f.logger, "modeActualVoltage")
+    assert np.isnan(v[0])  # 2 本のロガーの間 (記録が無い) — 跨いで補間しない
+
+
+def test_still_scan_with_several_rows_does_not_fake_times(tmp_path):
+    p = _write_brml(
+        tmp_path / "s.brml", {"Experiment0/RawData0.xml": _still_xml([1, 2, 3], rows=3)}
+    )
+    f = brml.read_brml(p)
+    assert len(f.frames) == 3
+    assert f.frames[0].started is not None
+    assert f.frames[1].started is None and f.frames[2].started is None
+    assert any("still scan" in w for w in f.warnings)
+
+
+def test_metadata_reads_only_until_the_wavelength_and_needs_no_scan(tmp_path, monkeypatch):
+    # 走査の無いファイルでも装置情報は読める・フレームを組み立てない (~50 MB を解析しない)
+    no_scan = _still_xml([1, 2]).replace('Category="Count"', 'Category="Other"')
+    p = _write_brml(tmp_path / "m.brml", {"Experiment0/RawData0.xml": no_scan})
+
+    def boom(*a, **k):
+        raise AssertionError("メタ情報のためにフレームを組み立てた")
+
+    monkeypatch.setattr(brml, "_frames_of", boom)
+    meta = read_pattern_metadata(p)
+    assert meta["wavelength"] == pytest.approx(0.7093)
+    assert meta["radius_mm"] == pytest.approx(280.0)
+
+
+def test_metadata_still_refuses_doctype(tmp_path):
+    evil = _still_xml([1, 2]).replace(
+        '<?xml version="1.0"?>', '<?xml version="1.0"?><!DOCTYPE RawData [<!ENTITY x "y">]>'
+    )
+    p = _write_brml(tmp_path / "e.brml", {"Experiment0/RawData0.xml": evil})
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        brml.read_brml_metadata(p)
+
+
+def _patch_zip_headers(path: pathlib.Path, *, method: int | None = None, flags: int | None = None):
+    """zip の全メンバのヘッダの圧縮方式・フラグを書き換える (deflate64・暗号化の模擬)。"""
+    import struct
+
+    b = bytearray(path.read_bytes())
+    for sig, off in ((b"PK" + bytes([3, 4]), 6), (b"PK" + bytes([1, 2]), 8)):
+        i = b.find(sig)
+        while i >= 0:
+            if flags is not None:
+                struct.pack_into("<H", b, i + off, flags)
+            if method is not None:
+                struct.pack_into("<H", b, i + off + 2, method)
+            i = b.find(sig, i + 4)
+    path.write_bytes(bytes(b))
+    return path
+
+
+@pytest.mark.parametrize("kw", [{"method": 9}, {"flags": 1}], ids=["deflate64", "encrypted"])
+def test_unreadable_zip_member_is_a_value_error(tmp_path, kw):
+    p = tmp_path / "z.brml"
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("Experiment0/RawData0.xml", _still_xml([1, 2]))
+    _patch_zip_headers(p, **kw)
+    with pytest.raises(ValueError, match="RawData0"):
         brml.read_brml(p)
 
 

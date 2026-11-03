@@ -1365,8 +1365,8 @@ def test_export_brml_frames_returns_frame_specs_for_sequential_rietveld(tmp_path
     assert specs[1].axis_value == pytest.approx(120.0 / 3600.0)
     np.testing.assert_allclose(np.loadtxt(specs[1].data_path)[:, 1], [4, 5, 6])
     assert out["frames"][1]["mean"]["modeActualVoltage"] == pytest.approx(3.1)
-    # 埋め込み DataLogger (0→1000 s で 3→4 V) を中央時刻 (開始 +26 s +120 s +1 s) で補間
-    assert out["frames"][1]["logger"]["modeActualVoltage"] == pytest.approx(3.0 + 147.0 / 1000.0)
+    # 埋め込み DataLogger (0→1000 s で 3→4 V) を中央時刻 (開始 +26 s +120 s +1.5 s; 3 ステップ × 1 s の半分)
+    assert out["frames"][1]["logger"]["modeActualVoltage"] == pytest.approx(3.0 + 147.5 / 1000.0)
     assert (tmp_path / "frames" / "op_frames.csv").exists()
 
 
@@ -1379,3 +1379,66 @@ def test_export_brml_frames_degrades_bad_input_to_error_dict(tmp_path):
     assert out["error_type"] == "ValueError"
     missing = export_brml_frames(str(tmp_path / "nope.brml"), str(tmp_path / "o"))
     assert "error" in missing
+
+
+def test_export_brml_frames_axis_origin_is_earliest_timed_frame(tmp_path, monkeypatch):
+    # 先頭フレームに時刻が無くても、時刻のあるフレームの経過時間は出す (原点 = 時刻のある最も早いフレーム)
+    from datetime import datetime, timezone
+    from types import MappingProxyType
+
+    import numpy as np
+
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+    from tsumugin.reference import brml as _brml
+
+    t0 = datetime(2023, 6, 1, 15, 0, tzinfo=timezone.utc)
+
+    def fr(started):
+        return _brml.BrmlFrame(np.array([7.0, 7.5]), np.array([1.0, 2.0]), started, 1.0,
+                               MappingProxyType({}), "x")
+
+    fake = _brml.BrmlFile(
+        (fr(None), fr(t0.replace(hour=16)), fr(t0.replace(hour=17))), None, MappingProxyType({})
+    )
+    monkeypatch.setattr(_brml, "read_brml", lambda p: fake)
+    out = export_brml_frames(str(tmp_path / "x.brml"), str(tmp_path / "o"))
+    assert [s["axis_value"] for s in out["frame_specs"]] == [None, 0.0, 1.0]
+
+
+def test_export_brml_frames_interpolates_the_logger_once(tmp_path, monkeypatch):
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+    from tsumugin.reference import brml as _brml
+
+    calls = []
+    real = _brml.frame_logger_values
+
+    def counting(frames, logger, channel):
+        calls.append(channel)
+        return real(frames, logger, channel)
+
+    monkeypatch.setattr(_brml, "frame_logger_values", counting)
+    src = _brml_repeat(tmp_path / "op.brml", [[1, 2, 3], [4, 5, 6]])
+    out = export_brml_frames(str(src), str(tmp_path / "frames"))
+    assert "error" not in out
+    assert calls == ["modeActualVoltage"]  # ① と ② で 2 回計算しない
+
+
+@pytest.mark.parametrize("kw", [{"method": 9}, {"flags": 1}], ids=["deflate64", "encrypted"])
+def test_export_brml_frames_degrades_unsupported_zip_member(tmp_path, kw):
+    import struct
+
+    from tsumugin.mcp.insitu_tools import export_brml_frames
+
+    src = _brml_repeat(tmp_path / "op.brml", [[1, 2, 3]])
+    b = bytearray(src.read_bytes())
+    for sig, off in ((b"PK" + bytes([3, 4]), 6), (b"PK" + bytes([1, 2]), 8)):
+        i = b.find(sig)
+        while i >= 0:
+            if "flags" in kw:
+                struct.pack_into("<H", b, i + off, kw["flags"])
+            else:
+                struct.pack_into("<H", b, i + off + 2, kw["method"])
+            i = b.find(sig, i + 4)
+    src.write_bytes(bytes(b))
+    out = export_brml_frames(str(src), str(tmp_path / "o"))
+    assert out["error_type"] == "ValueError"
