@@ -1422,22 +1422,29 @@ def _frozen_variables(gpx) -> "set[str]":
         return set()
 
 
-def _iso_hap_values(gpx) -> dict[str, float]:
-    """保存状態の等方/uniaxial Size・Mustrain の値を GSAS 変数名で読む (``p:h:Size;i`` 等)。"""
-    out: dict[str, float] = {}
+def _hap_entries(gpx) -> "dict[str, tuple[object, dict]]":
+    """``"p:h"`` (GSAS 変数名の相/ヒストグラム id) → (相, その相の HAP 辞書)。"""
+    out: dict[str, tuple[object, dict]] = {}
     hist_ids = {h.name: getattr(h, "id", j) for j, h in enumerate(gpx.histograms())}
     for i, ph in enumerate(gpx.phases()):
         pid = getattr(ph, "id", i)
         for hname, hap in ph.data.get("Histograms", {}).items():
-            if hname not in hist_ids:
+            if hname in hist_ids:
+                out[f"{pid}:{hist_ids[hname]}"] = (ph, hap)
+    return out
+
+
+def _iso_hap_values(gpx) -> dict[str, float]:
+    """保存状態の等方/uniaxial Size・Mustrain の値を GSAS 変数名で読む (``p:h:Size;i`` 等)。"""
+    out: dict[str, float] = {}
+    for prefix, (_ph, hap) in _hap_entries(gpx).items():
+        for item in ("Size", "Mustrain"):
+            try:
+                kind, vals = hap[item][0], hap[item][1]
+                if kind in ("isotropic", "uniaxial"):
+                    out[f"{prefix}:{item};i"] = float(vals[0])
+            except (KeyError, IndexError, TypeError, ValueError):
                 continue
-            for item in ("Size", "Mustrain"):
-                try:
-                    kind, vals = hap[item][0], hap[item][1]
-                    if kind in ("isotropic", "uniaxial"):
-                        out[f"{pid}:{hist_ids[hname]}:{item};i"] = float(vals[0])
-                except (KeyError, IndexError, TypeError, ValueError):
-                    continue
     return out
 
 
@@ -1453,20 +1460,15 @@ def _pin_clamped_sizes(gpx, clamps: "Sequence[SizeWritebackClamp]") -> list[str]
     ``Size[1][0]`` (``;i``) / ``Size[1][1]`` (``;a``) に書き、凍結は `_freeze_variables` と
     同じ ``parmFrozen`` 経路 (revert でスナップショットごと巻き戻る)。
     """
-    by_id: dict[tuple[str, str], tuple[object, str]] = {}
-    hist_names = {str(getattr(h, "id", j)): h.name for j, h in enumerate(gpx.histograms())}
-    for i, ph in enumerate(gpx.phases()):
-        for hid, hname in hist_names.items():
-            by_id[(str(getattr(ph, "id", i)), hid)] = (ph, hname)
+    entries = _hap_entries(gpx)
     names: list[str] = []
     for c in clamps:
-        pid, hid, key = c.variable.split(":", 2)
-        target = by_id.get((pid, hid))
+        prefix, key = c.variable.rsplit(":", 1)
+        target = entries.get(prefix)
         if target is None:
             continue
-        ph, hname = target
         try:
-            ph.data["Histograms"][hname]["Size"][1][0 if key == "Size;i" else 1] = c.pinned
+            target[1]["Size"][1][0 if key == "Size;i" else 1] = c.pinned
         except (KeyError, IndexError, TypeError):
             continue
         names.append(c.variable)
@@ -3279,8 +3281,9 @@ def run_auto_rietveld(
                     size_pin_rounds.append(size_clamps)
                     if not pinned:
                         break
+                    # frozen_vars (→ frozen_parameters) には入れない: claims はそれを「esd 剪定」と読む。
+                    #   置き直した Size は GSAS 上凍結済みなので救済の候補にもならない。
                     size_pinned.extend(pinned)
-                    frozen_vars.update(pinned)
                     diagnostics, payload = _cycle()
                     _absorb(payload)
                     if stab.require_convergence:
@@ -3387,8 +3390,6 @@ def run_auto_rietveld(
                 #   「凍結済み」として候補から永久に外れる (実際には解放されたまま)。
                 if rescue_frozen:
                     frozen_vars.difference_update(rescue_frozen)
-                if size_pinned:
-                    frozen_vars.difference_update(size_pinned)
                 # 復帰後の指標は「直前の受理状態」を反映する (H1: nvar も巻き戻す)。
                 rwp, gof, nvar = prev_rwp, prev_gof, prev_nvar
                 # penalty も rwp_penalized と**同じ状態**へ巻き戻す (片方だけ試行値を残すと

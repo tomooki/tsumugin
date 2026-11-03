@@ -96,5 +96,7 @@ def test_t4_multiphase_tof_converges(tmp_path):
     #   黙って丸める。S5 で NAC の PG3-1066 Size が −1.07e11 → 0.001 に丸められ、記録 12.76% の
     #   状態が保存 gpx では 27.4% (χ² 5.79e6 対 1.26e6) だった。engine は丸められた Size を置き
     #   直して凍結し回し直す (`_pin_clamped_sizes`) — この一致がその証拠である。
+    # 置き直した Size は esd 剪定ではない (frozen_parameters は claims で "pruned" と読まれる)
+    assert not [v for v in result.frozen_parameters if ":Size;" in v]
     recorded, saved = _reevaluated_chisq(final_gpx, tmp_path)
     assert saved == pytest.approx(recorded, rel=1e-4), (recorded, saved)
