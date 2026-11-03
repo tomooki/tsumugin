@@ -250,6 +250,12 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "(identify_phases と同じ reference_provider 経路)。相数を事前指定せず残差 S/N < 5σ まで"
         "積み上げる。トップレベル __all__ 未 re-export は #105 で別途 (② 到達性には影響なし)",
     ),
+    "reference.brml (設計 #281 T6)": (
+        "export_brml_frames",
+        "Bruker .brml (XML の zip) の operando 系列をフレームごとの .xy + FrameSpec へ書き出す。"
+        "1 フレームの .brml は load_pattern/read_pattern_metadata の data_format=\"BRML\" でも読める "
+        "(sequential_rietveld 等の data_format に渡せる)。系列は load_pattern が拒否するのでここを通す",
+    ),
     "echem sync (M3/FR-311)": (
         "align_echem",
         "Issue #103 解決: 電気化学同期 (interop.biologic parse_mpr/align_frames) を露出。callable "

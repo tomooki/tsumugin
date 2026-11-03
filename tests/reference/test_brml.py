@@ -470,6 +470,24 @@ def test_oversized_member_is_refused(tmp_path, monkeypatch):
         brml.read_brml(p)
 
 
+def test_non_utf8_member_is_refused(tmp_path):
+    # DOCTYPE の検査はバイト照合なので UTF-16 だと素通りする — UTF-8 以外は読まない
+    evil = _still_xml([1, 2]).replace('<?xml version="1.0"?>', '<?xml version="1.0" encoding="UTF-16"?>')
+    p = tmp_path / "u.brml"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("Experiment0/RawData0.xml", evil.encode("utf-16"))
+    with pytest.raises(ValueError, match="UTF-8"):
+        brml.read_brml(p)
+
+
+def test_total_size_is_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr(brml, "MAX_TOTAL_BYTES", 3000)
+    members = {f"Experiment0/RawData{i}.xml": _still_xml([1, 2, 3]) for i in range(3)}
+    p = _write_brml(tmp_path / "s.brml", members)
+    with pytest.raises(ValueError, match="合計"):
+        brml.read_brml(p)
+
+
 def test_not_a_zip_is_a_value_error(tmp_path):
     p = tmp_path / "x.brml"
     p.write_bytes(b"RAW4.00 not a zip")

@@ -473,7 +473,7 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 | T3 ✅ | INP 展開 (宣言・相ごとの extras) + golden + tc.exe 一致 (§7.1-2,3) | `topas/cell_layers.py`, `topas/engine.py` 配線 | T0, T2 |
 | T4 ✅ | `cell_displacement` 段・recipe・keep 語彙・carry・結果欄・ledger・併用拒否 | `topas/flags.py`, `recipe.py`, `model.py` | T3 |
 | T5 ✅ | ② 露出 (`rietveld_tools`/`insitu_tools` の JSON に `cell_layers`)・系列の固定値・③ 手順書 | `mcp/*`, `insitu/engine.py`, skills | T4 |
-| T6 ✅ | `.brml` リーダ + DataLogger 同期 | `reference/brml.py` (+ `reference/io.py` の BRML) | — (並行可) |
+| T6 ✅ | `.brml` リーダ + DataLogger 同期 + ② `export_brml_frames` + ③ insitu 手順 1 | `reference/brml.py` (+ `reference/io.py` の BRML), `mcp/insitu_tools.py` | — (並行可) |
 | T7 ⚠ | 実データ受け入れ (§7.2) + ベンチ記録 — Rwp・系列の完走は通過、**集電体の格子の証人は不通過** (§7.4) | `docs/benchmark/battery-operando-cell-layers/` | T5, T6 |
 
 T6 は他と独立に進められる。② に足したら同じ PR で ③ からの到達性を確かめる (`mcp-tool-reachability` の教訓:

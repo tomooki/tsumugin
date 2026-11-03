@@ -46,6 +46,8 @@ import numpy as np
 
 #: zip メンバ 1 つの展開後の上限 [byte]。実データ最大は ~12 MB (15 万ステップの RawData)。
 MAX_MEMBER_BYTES = 256 * 1024 * 1024
+#: RawData メンバの合計の上限 [byte] (メンバは全部メモリに載る)。実データ (パウチ 324 フレーム) で ~50 MB。
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 
 _RAWDATA_RE = re.compile(r"^Experiment(\d+)/RawData(\d+)\.xml$")
 _ELAPSED = "modeElapsedTime"
@@ -129,6 +131,10 @@ def _read_member(z: zipfile.ZipFile, name: str) -> bytes:
 def _parse_xml(data: bytes, name: str):
     import xml.etree.ElementTree as ET
 
+    # 下の DOCTYPE の検査はバイト列の照合なので、UTF-8 (と ASCII 互換) でなければ素通りする —
+    # UTF-16/32 (BOM か NUL を含む) のメンバは読まない (DIFFRAC は UTF-8 で書く)。
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in data:
+        raise ValueError(f".brml のメンバ {name} が UTF-8 ではありません (読みません)")
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise ValueError(f".brml のメンバ {name} に DOCTYPE/ENTITY 宣言があります (読みません)")
     try:
@@ -403,7 +409,13 @@ def read_brml(path: str | Path) -> BrmlFile:
             for n in z.namelist()
             if (m := _RAWDATA_RE.match(n))
         )
-        roots = [(n, _parse_xml(_read_member(z, n), n)) for _, _, n in entries]
+        roots, total = [], 0
+        for _, _, n in entries:
+            data = _read_member(z, n)
+            total += len(data)  # 宣言でなく実際に読んだ量で数える (宣言は偽れる)
+            if total > MAX_TOTAL_BYTES:
+                raise ValueError(f".brml の RawData の合計が大きすぎます (> {MAX_TOTAL_BYTES} byte)")
+            roots.append((n, _parse_xml(data, n)))
 
     def is_derived(root) -> bool:
         route = root.find("DataRoutes/DataRoute")
@@ -540,7 +552,7 @@ def frame_logger_values(
 
 
 def export_brml_frames(
-    path: str | Path,
+    path: "str | Path | BrmlFile",
     out_dir: str | Path,
     *,
     stem: str | None = None,
@@ -552,12 +564,13 @@ def export_brml_frames(
     (``mean_<名前>``)、DataLogger の中央時刻での補間値 (``logger_<名前>``; ``logger`` を渡すか
     ``.brml`` に埋め込まれているとき)。σ は書かない (ファイルが持たない — 捏造しない)。
 
+    :param path: ``.brml`` のパス、または読み終えた `BrmlFile` (② が 1 回だけ読むため)
     :returns: 書いた ``.xy`` のパス (フレーム順)
     """
-    f = read_brml(path)
+    f = path if isinstance(path, BrmlFile) else read_brml(path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    stem = stem or Path(path).stem
+    stem = stem or (Path(path).stem if not isinstance(path, BrmlFile) else "brml")
     lg = logger or f.logger
     chan_names = sorted({n for fr in f.frames for n in fr.channels})
     logged = {}

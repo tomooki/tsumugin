@@ -177,7 +177,7 @@ def assess_data_quality(
 
     :param path: 観測データファイルパス
     :param data_format: 形式名の**語彙**は ``reference.io.load_pattern`` /
-        ``FrameSpec.data_format`` と共通 ("XY"/"XYE"/"XRDML"/"FXYE"/"GSAS"/"INT"/"IGOR")。
+        ``FrameSpec.data_format`` と共通 ("XY"/"XYE"/"XRDML"/"FXYE"/"GSAS"/"INT"/"IGOR"/"BRML" — BRML は 1 フレームのファイルだけ。系列は `export_brml_frames`)。
         **既定値は共通でない**: ``FrameSpec.data_format`` の既定は "XRDML" だが、本ツールは
         単発のファイル診断であり、None は "XY" (プレーン ascii) 扱いとする。
         3 列 ascii の "XY"/"XYE" のみ esd (3 列目) を保持する (他形式は esd を破棄)

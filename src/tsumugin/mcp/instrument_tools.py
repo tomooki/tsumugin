@@ -57,9 +57,10 @@ def read_pattern_metadata(data_path: str, data_format: str | None = None) -> dic
 
     :param data_path: 観測データファイル
     :param data_format: 形式名 (``"XRDML"``/``"FXYE"``/``"GSAS"``/``"XYE"``/``"XY"``/``"INT"``/
-        ``"IGOR"``)。省略時は拡張子から推定
+        ``"IGOR"``/``"BRML"``)。省略時は拡張子から推定
     :returns: ``{source_format, wavelength?, wavelength_ka2?, ka2_ratio?, kalpha2_stripped?,
-        geometry?, radiation?, anode?}``。これらは ``create_instrument_params`` の同名引数へ
+        geometry?, radiation?, anode?, radius_mm?}``。``radius_mm`` (ゴニオ半径) は BRML だけが返す —
+        電池セルの層補正 (``cell_layers.radius_mm``) に入れる値。これらは ``create_instrument_params`` の同名引数へ
         そのまま渡せる。不正形式・ファイル不在は ``{"error", "error_type"}``
     """
     from tsumugin.reference.io import read_pattern_metadata as _read

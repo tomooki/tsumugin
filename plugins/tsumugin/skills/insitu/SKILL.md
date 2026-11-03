@@ -33,6 +33,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `parametric_fit` | 計器 (解析) | 系列結果 + parameter/axis → 熱膨張多項式係数・転移 onset/midpoint±σ |
 | `align_echem` | 計器 (電気化学突合) | BioLogic `.mpr` + フレーム時刻 (一定ケイデンス `offset_s`/`interval_s`/`n_frames` or 明示 `frame_epoch_s`) → per-frame の電位/状態 (rest/charge/discharge)。`alkali_budget` の `offset_s`/`interval_s` はここで XRD フレーム時刻と echem を同期して得る |
 | `alkali_budget` | 計器 (クーロメトリー, FR-318) | MPR + 活物質質量 + 式量 + x₀ → per-frame 総アルカリ量目標 x_total(t) の表 (`targets[]`)。出力を `sequential_rietveld`/`anchored_sequential` の `charge_constraint.targets` へそのまま渡す |
+| `export_brml_frames` | 入力 (Bruker `.brml`) | `.brml` + 出力ディレクトリ (+ 任意 `datalogger_csv`) → フレームごとの `.xy` と `frame_specs` (そのまま `frames` へ)・フレーム平均の電圧等・装置メタ情報 (`radius_mm`)。手順 1 |
 | `write_sequential_csv` | 出力 (FR-504 トラジェクトリ CSV) | `sequential_rietveld`/`anchored_sequential` の結果 dict + 出力パス → フレーム毎の CSV (frame_index/rwp/gof/相ごとの格子±esd・scale・**wt_frac±esd**)。手順 8 の報告を人間/他ツールへ渡す成果物として使う (`get_trajectory` は使わない — session.trajectory を埋める ② ツールが無く到達不能, Issue #116) |
 
 閉ループ丸ごとは MCP に**無い**。回すのはあなた。
@@ -96,6 +97,13 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 各温度/時間点の観測ファイルを `FrameSpec` (`data_path`・`axis_value`=温度/時間・`data_format`
 ["XRDML"/"FXYE"/"GSAS"/"XYE"/"XY"]・`two_theta_limits`・`excluded_regions`) の列に、初期既知相を
 `PhaseSpec` (CIF) にする。
+
+- **Bruker `.brml` (DIFFRAC の operando 系列) は先に `export_brml_frames(brml_path, out_dir)` で書き出す**。
+  1 ファイルに数百フレームが入っており、`data_format: "BRML"` で直接読めるのは 1 フレームのファイルだけ
+  (系列を渡すと error)。返り値の `frame_specs` をそのまま `frames` に渡す (`axis_value` は先頭からの経過時間 [h])。
+  フレームの電圧は `frames[].mean.modeActualVoltage` (走査に載った記録) を使う — 埋め込み時刻は DataLogger に
+  対して 6–7 s 遅れる (実測)。`--DataLogger.csv` があれば `datalogger_csv` に渡すと `frames[].logger` に補間値が載る。
+  `metadata.radius_mm` (ゴニオ半径) は層補正の `cell_layers.radius_mm` に入れる値
 
 - **`two_theta_limits` を必ず設定する**。ノイズ域は最小二乗を支配して遅く不正確になる
   (**30°→18° で 369s→8s** かつ収束改善)。
@@ -272,8 +280,12 @@ LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm"
 - `absorber_layers` と `absorption` 段は併用しない (吸収の二重化)
 - 透過で 2θ_max が `180 − ω − 5`° (ω = 90 なら 85°) を超えるデータは `two_theta_limits` で切る
 - **既知格子の集電体 1 相を `refine_cell: false` にして内部標準にする** — s₀ は全相共通の格子のずれと
-  ほぼ縮退する (Mo の 2θ ≲ 40° では効きの比が 12% しか変わらない)。もう 1 つの集電体の格子が文献値に
-  戻ることが補正の証人になる (Cu 固定 → Al a = 4.0495 Å)。固定しないと warnings に出る
+  ほぼ縮退する (Mo の 2θ ≲ 40° では効きの比が 12% しか変わらない)。固定しないと warnings に出る
+- **もう 1 つの集電体の格子が文献値に戻ることを補正の証人にしてはいけない場合がある**: Bruker のパウチ
+  (Mo 透過) の実データでは Cu 固定で Al が 4.0445 Å に出て (文献 4.0495)、補正は**反対側へ行き過ぎた**
+  (`docs/benchmark/battery-operando-cell-layers/README.md`)。外装の Al (パウチは両面) が集電体の Al と分離できず
+  混ざるため。外装に同じ物質がいるセルでは、もう一方の箔の格子を「補正が正しい」根拠として報告しない。
+  Rwp の低下も「パラメータを足せば下がる」ので証拠として弱い。報告するなら s₀ と層厚の出どころを添える
 
 **系列での手順** (設計 §6.3):
 
