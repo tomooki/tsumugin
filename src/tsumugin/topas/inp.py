@@ -1090,13 +1090,22 @@ class TopasDocument:
             beq_group_released = (
                 in_beq_group and phase.release_beq_groups and phase.beq_released(site.label)
             )
+            prm = prm_for(f"beq.{site.label}", site.beq, f"{stem}_beq")
             if site.beq.refine or beq_group_released:
-                prm = prm_for(f"beq.{site.label}", site.beq, f"{stem}_beq")
                 if prm:
                     lines.append(
                         f'{_INDENT_PHASE}Out({prm}, '
                         f'"beq\\t{name}\\t{site.label}\\t%.8f", "\\t%.8f\\n")'
                     )
+            elif prm or site.beq.is_reference:
+                # 【解放していない beq も値は要る】: GSAS は全原子の Uiso を返す (esd は None)。
+                #   以前の TOPAS は uiso 段を受理しない run (実 PbSO4) で ``atom_uiso == {}`` になり、
+                #   エンジン間の一致判定・CIF・BVS が「Uiso が無い」で縮退していた。占有率の
+                #   ``occ_unrefined`` と同じく別キー・esd 書式なし・値は TOPAS 自身に評価させる。
+                lines.append(
+                    f'{_INDENT_PHASE}Out({prm or site.beq.expression}, '
+                    f'"beq_unrefined\\t{name}\\t{site.label}\\t%.8f\\n")'
+                )
         return lines
 
     def _histogram_block(

@@ -2455,3 +2455,28 @@ def test_unrefined_occupancies_are_reported_without_an_esd(topas_like_driver):
     assert r'"occ_unrefined\tPbSO4\tPb\t%.8f\n"' in seen[0]
     assert result.atom_occupancy["PbSO4"]["Pb"] == pytest.approx(0.75)
     assert result.atom_occupancy_esd["PbSO4"]["Pb"] is None
+
+
+def test_unrefined_uiso_is_reported_without_an_esd(topas_like_driver):
+    """uiso 段の無い run でも全原子の Uiso を返し、esd は None (GSAS と同じ)。
+
+    以前の TOPAS は解放した beq しか ``Out`` しておらず、実 PbSO4 で ``atom_uiso == {}`` だった。
+    """
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert r'"beq_unrefined\tPbSO4\tPb\t%.8f\n"' in seen[0]
+    assert set(result.atom_uiso["PbSO4"]) == set(result.atom_occupancy["PbSO4"]) == {"Pb", "S", "O1"}
+    assert all(v is None for v in result.atom_uiso_esd["PbSO4"].values())
+    beq = float(re.search(r" beq !\S+ ([0-9.]+)", _site_line(seen[0], "Pb")).group(1))
+    assert result.atom_uiso["PbSO4"]["Pb"] == pytest.approx(beq / (8 * math.pi**2))
+
+
+def test_refined_uiso_wins_over_the_unrefined_record(topas_like_driver):
+    """uiso 段を受理したら精密化値 (esd 付き) が載り、``beq_unrefined`` は出ない。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"uiso": True}),),
+    )
+    assert "beq_unrefined" not in seen[0]
+    assert all(v is not None for v in result.atom_uiso_esd["PbSO4"].values())

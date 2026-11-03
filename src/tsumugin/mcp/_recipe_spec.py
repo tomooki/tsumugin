@@ -39,6 +39,7 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 
 from ..autorietveld import RefinementStage
+from ..autorietveld.recipe import check_flag_false_values
 
 __all__ = ["stage_from_dict", "stage_to_dict", "stages_from_dicts"]
 
@@ -102,8 +103,9 @@ _UNIMPLEMENTED_DECLARATIONS = ("heavy_first", "shared", "by_element", "individua
 def _check_flag_value(label: str, name: str, value: object) -> None:
     """フラグの**値**が engine の解釈できる形かを検証する (:raises ValueError:)。
 
-    値を読むフラグだけを対象にする。値を見ないフラグ (``if "cell" in flags`` 型) は
-    どんな値でも意味が変わらないので触らない (過剰な検証は ③ の正当な入力を弾く)。
+    値を読むフラグだけを対象にする。``if "cell" in flags`` 型のフラグの ``false`` と
+    ``cell``/``hydrostatic_strain``/``scale`` の非 bool は、engine 入口と共有の
+    `recipe.check_flag_false_values` が `stage_from_dict` の末尾で止める (両エンジンで意味を揃える)。
     """
     if name in _ELEMENT_RANK_FLAGS:
         if isinstance(value, bool) or isinstance(value, int):
@@ -224,7 +226,11 @@ def stage_from_dict(d: Mapping[str, object]) -> RefinementStage:
     note = d.get("note", "")
     if not isinstance(note, str):
         raise ValueError(f"stage.note は str である必要があります ({label!r}): {type(note).__name__}")
-    return RefinementStage(label=label, flags=dict(flags), note=note)
+    stage = RefinementStage(label=label, flags=dict(flags), note=note)
+    # 【false の意味をエンジン間で揃える】: engine 入口と同じ検査を ② でも掛け、入力を送った
+    #   時点で返す (InvalidPhaseSpecError は ValueError の子 = 既存の error dict 縮退に載る)。
+    check_flag_false_values([stage])
+    return stage
 
 
 def stages_from_dicts(
