@@ -301,7 +301,7 @@ FALSE_HAS_NO_MEANING_FLAGS = frozenset(
 #: 値を bool に限るフラグ。``cell``/``hydrostatic_strain`` は ``false`` を**凍結**と読む (両エンジン)
 #: — ``0`` を GSAS は解放、TOPAS は拒否と読んでいた。``scale`` は GSAS が値を見ず TOPAS が bool
 #: だけを読む (``1`` が GSAS では通り TOPAS では止まっていた)。
-BOOL_ONLY_FLAGS = frozenset({"cell", "hydrostatic_strain", "scale"})
+BOOL_ONLY_FLAGS = frozenset({"cell", "hydrostatic_strain", "scale", "cell_displacement"})
 
 
 def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:

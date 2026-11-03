@@ -369,13 +369,20 @@ HISTOGRAM_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
         "refused", "装置パラメータの物理拘束 (GSAS parmMin/parmMax) は GSAS 経路だけが張る",
     ),
     "absorber_layers": (
-        "refused", "operando セルの吸収層補正 (#54) は未実装 — 高角の強度が補正されないまま完走する",
+        "refused",
+        "operando セルの吸収層補正 (#54) は未実装 — 高角の強度が補正されないまま完走する。"
+        "TOPAS では cell_layers の相を持たない層 (純吸収体) として書く (上位互換)",
     ),
     "background_peaks": (
         "honored", "観測空間の固定擬 Voigt (PV マクロ = fit_obj)。精密化変数を増やさない。CW のみ (#249)",
     ),
     "fixed_zero_deg": (
         "honored", "th2_offset の定数 (prm を宣言しない = どの段も解放しない)。CW のみ (#249)",
+    ),
+    "cell_layers": (
+        "honored",
+        "電池セルの層ごとの位置 (入射面の変位 s₀ を cell_displacement 段で解放) と吸収を、共有 prm と"
+        "相ごとの th2_offset / scale_pks / user_defined_convolution で張る (`topas.cell_layers`)",
     ),
 }
 

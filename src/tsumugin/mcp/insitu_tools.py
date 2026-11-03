@@ -615,6 +615,13 @@ def _runner_from_instrument(
     )
     raw_zero = spec.get("fixed_zero_deg")
     fixed_zero_deg = None if raw_zero is None else check_float("instrument.fixed_zero_deg", raw_zero)
+    # 【電池セルの層 (系列で固定する量)】: 代表フレームで決めた s₀・µ の固定値 (`check_series_cell_layers`)。
+    from ..autorietveld.cell_layers import CellLayerStack
+
+    raw_layers = spec.get("cell_layers")
+    if raw_layers is not None and not isinstance(raw_layers, Mapping):
+        raise ValueError(f"instrument.cell_layers は層の積み重ね (dict) か null です: {raw_layers!r}")
+    cell_layers = None if raw_layers is None else CellLayerStack.from_dict(raw_layers)
     return make_runner(
         backend=backend,
         instrument_path=_instrument_path_resolver(spec, frame_specs),
@@ -628,6 +635,7 @@ def _runner_from_instrument(
         charge_constraint=charge_constraint,
         background_peaks=background_peaks,
         fixed_zero_deg=fixed_zero_deg,
+        cell_layers=cell_layers,
     )
 
 
@@ -855,6 +863,11 @@ def sequential_rietveld(
           ``phases[]`` の ``fixed_preferred_orientation`` / ``fixed_crystallite_size_nm``。値は代表フレームの
           ``auto_rietveld(backend="topas")`` の ``hist_profile[i].Zero`` / ``preferred_orientation`` /
           ``crystallite_size_nm`` から取る。GSAS では runner を組む時点で ``UnsupportedHistogramSpecError``
+        - ``cell_layers``: **電池セルの層補正** (`CellLayerStack.to_dict` 形, TOPAS 専用; 設計
+          ``docs/design/topas-cell-layer-corrections``)。系列では**代表フレームで決めた値で固定**したものだけを
+          受ける: ``refine_displacement: false`` + ``entry_displacement_mm`` = 代表フレームの
+          ``auto_rietveld(backend="topas")`` の ``hist_cell_displacement_mm[0]``、全層 ``mu_cm`` =
+          ``hist_cell_layer_mu[0][k].mu_cm`` (他の µ の指定は外す)。そうでなければ error dict
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``

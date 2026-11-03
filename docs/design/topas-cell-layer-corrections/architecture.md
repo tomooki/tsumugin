@@ -149,6 +149,7 @@ class CellLayer:
 class CellLayerStack:
     # 光学系 (透過/反射) は持たない — `HistogramSpec.geometry` をそのまま使う (二重の真実源を作らない)
     layers: tuple[CellLayer, ...]   # ビーム入射側 (透過) / 表面側 (反射) から順に
+    radius_mm: float                # 回折計の半径 R (必須・既定値なし; §5.3 の実装時の決定)
     incidence_deg: float = 90.0     # ω。透過のみ。Bruker 参照構成は 90
     entry_displacement_mm: float = 0.0   # 先頭層の入射面の変位 s₀ の出発値
     refine_displacement: bool = True     # False = この値で固定 (系列で固定する量)
@@ -286,14 +287,64 @@ user_defined_convolution = Exp(...); min = <−(t/R)·sin2θ/sinω を Rad で>;
   が 0 に近い (低角・対称に近い) とき 0/0 になるので `If(Abs(x) < 1e-6, 極限, 一般形)` で書く 🟡。
 - ω は固定値なので数値で埋め込む (prm にしない)。精密化対象にするなら別 Issue。
 
-### 5.3 T0 で実測して確定すること (tc.exe) 🟡
+### 5.3 T0 の実測 (tc.exe, 2026-11-03) 🔵
 
-1. `str` 内の `th2_offset` が xdd 直下の `th2_offset = ze0;` (ゼロ点) と**加算**される。
-2. 同じ `str` 内の複数の `scale_pks` (PO の球面調和を含む) が**乗算**される。
-3. `Th` 依存の `min` を持つ `user_defined_convolution` が `str` 内で通る。
-4. 展開形が共有 prm の参照 (`=name;` を介さない式中の名前) で通る (`Cylindrical` の失敗と違う形であること)。
-5. 符号の規約 (§2.2): 合成データで s を ± に振り、ピークの動く向きを確かめる。
-6. 参照の `multi start.INP` に `#include` で `layermacros.inc` を足すと tc.exe が通る (§7.1 の参照実装用)。
+Cu (Fm-3m)・Mo Kα1 の合成 INP を計算のみ (`iters 0`) で回し、`Out_X_Ycalc` のピーク重心・面積を比べた。
+
+1. `str` 内の `th2_offset` は xdd 直下の `th2_offset = ze0;` と**加算**される (ze 0.1 → +0.100°、str 0.05 →
+   +0.050°、両方 → +0.150°)。
+2. 同じ `str` 内の複数の `scale_pks` は**乗算**される (0.5 × 0.5 → 面積 0.25 倍、`Cos(Th)` × 0.5 も積)。
+   選択配向の `PO_Spherical_Harmonics` も中身は `scale_pks = sh;` なので同じ規則に乗る。
+3. `Th` 依存の `min` を持つ `user_defined_convolution` は `str` 内で通る (重心が低角へ 0.008° 動く)。
+4. 式中の共有 prm の名前参照は通る (`prm cl_h0_sd_k = cl_h0_sd - 0.25;` を `th2_offset` の式から参照して
+   +0.0505°、式 39 の予測 +0.0514°)。従属 prm は `.out` に**値なし**で書き戻されるので、持ち越し
+   (`topas.carry`) にも解放パラメータ数 (`n_params`) にも入らない (背景 6 + scale + s₀ = 8 を実測)。
+5. 正の `th2_offset` はピークを高角へ動かす。透過の s > 0 (線源側) → 高角で、Rowles 式 39 の規約どおり。
+6. 参照の `multi start.INP` は GUI プロジェクトの断片 (xdd 行が無い) で単独では回せないので、代わりに同じ合成
+   INP で `#include "layermacros.inc"` + マクロ呼び出し (変位・プロファイル・後置層) と本機能の展開形を比べ、
+   **ycalc が完全一致** (最大相対差 0.0) することを確かめた。
+
+**半径 R は `Rs` ではなく数値で埋める** (実装時の決定): `Rs` は `Simple_Axial_Model` (`axial_conv`) も使うので、
+書き換えると層補正と無関係な非対称の意味まで変わる。そのため `CellLayerStack.radius_mm` (必須・既定値なし)
+を足した — 半径を誤ると変位がそのまま格子へ流れるので、黙った既定 (TOPAS の Rs = 217.5) を使わない。
+
+---
+
+## 5.4 実装で確定・変更したこと (2026-11-03, T1–T5) 🔵
+
+設計から変えた点と、実装で初めて決まった点。
+
+- **µ は全減衰** (光電吸収 + 干渉性 + 非干渉性散乱; `atomic_cross_section_cm2`)。既存の
+  `mu_from_composition` (f'' だけ) は Mo Kα の Al で 9.5%・NMC で 10% 過小で、§7.1-4 の 5% を満たさない。
+  散乱を足すと Cu 442.6 (Bruker 438 / TOPAS 443.8)・Al 13.51 (13.7 / 14.2)・黒鉛 1.30 (1.3)・Be 0.50 (0.46)。
+  干渉性は Waasmaier–Kirfel の f₀ を角度積分、非干渉性は Klein–Nishina × S ≈ Z − f₀²/Z (粗い近似)。
+- **NMC は Bruker の固定値 135 ではなく TOPAS の `Phase_LAC_1_on_cm` 130.0 と比べる**。135 は同じプロジェクトで
+  TOPAS が構造から計算した値より 4% 大きく、構造から出せない (丸めか別の出典)。本実装は 124.3 (−4.4%)。
+- **強度係数の規格化**: θ に依らない定数で割り、透過の自層は層内の平均減衰 (µ → 0・t → 0 で 1)、反射の自層は
+  式 6 を 2µt で割ったもの (µ → 0 で薄膜の照射体積 1/sinθ)。§7.1-1 の「t → 0 で 0」は式 6・24 の規格化での話で、
+  定数倍は scale と縮退するので当てはまりは同じ。規格化を揃えると相の scale が「面積あたりの相の量」になり、
+  相分率と FR-318 の入力が層の厚みで偏らない。式 24 との一致は照射面積 1/sinω を掛けて定数 2µt で確かめた。
+- **値の検査は構築時の `ValueError`** (§4.3 の表のうち相の一覧に依らないもの): 層名・厚み・µ の基底の排他・
+  充填率・添加物・未知のプリセット・層名の重複・相の 2 層所属・項の名前・ω・s₀ の箱。往復 spec の
+  `from_dict` も同じ検査を通る。相の一覧・光学系・放射源に依る検査は `topas.cell_layers.check_cell_layer_specs`
+  (`TopasInputError`)。
+- 追加で拒否するもの: `pore_fill` を目付量・充填率なしで指定 (固体が緻密と読まれ充填物が効かない無言 no-op) /
+  相のある層に `material` / 充填率・直接指定の層に `additives` (使われない) / 中性子で µ の直接指定が無い層
+  (X 線の断面積で解くため) / `cell_layers` の無い解析の `cell_displacement` 段 / GSAS 経路の
+  `cell_displacement` 段。
+- 添加物のキーはプリセット名か化学式。プリセットに `carbon_black` (C, 1.9)・`pvdf` (C2H2F2, 1.78) を足した
+  (空隙率 φ に添加物の密度が要るため。密度の分からない化学式の添加物と `pore_fill` の組は拒否)。
+- **multistart は s₀ を振らない** — Phase B は格子と座標しか振らず ze も振らないので、「ze と同じ扱い」= 振らない。
+- **系列は固定した形だけを受ける** (`insitu.engine.check_series_cell_layers`): `refine_displacement=False` かつ
+  全層 `mu_cm` 直接指定。§6.3 の手順 (アンカーで決めて配る) を入口で強制する。`CellLayerStack.with_fixed` が
+  アンカーの結果からその形を作る。
+- §7.1-2 の許容は 1e-8 でなく**相対 1e-4**: ピーク頂点には隣の反射の裾 (別の係数が掛かる) が相対 1e-5 ほど重なる
+  (scale を 1e4 倍しても同じ値 = 丸めではない)。符号・µ・厚みの取り違えは桁で外れる (変異実証済み)。
+- §7.2 の証人の**合成版**を tc.exe で回した (`tests/topas/test_cell_layers_tc.py`): Cu 箔の格子を固定して s₀ を
+  解くと、0.31 mm 下流の Al 箔の格子が真値 4.0495 Å へ 2e-4 Å 以内で戻り、s₀ も真値 0.8 mm へ戻る。補正なしでは
+  外れる。真のパターンは被検コードを通さず手で与えた位置で作る — 被検コードで作ると累積の符号を反転しても
+  自己整合で通ってしまう (変異実証で確認)。
+- 実データ (T6 `.brml` リーダ・T7 Bruker 参照データの受け入れ) は本 PR に含めない (別タスク)。
 
 ---
 
@@ -402,12 +453,12 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 
 | # | 内容 | 主な成果物 | 依存 |
 |---|---|---|---|
-| T0 | tc.exe 実測 (§5.3 の 6 項目) | 本書 §5.3 を 🔵 に更新 | — |
-| T1 | `CellLayer`/`CellLayerStack` + `HistogramSpec.cell_layers` + 往復 + 入口検査 + GSAS 拒否 + `HISTOGRAM_SPEC_FIELDS` | `autorietveld/cell_layers.py`, `model.py` | — |
-| T2 | numpy 参照実装 + 極限テスト + µ の解決 (`resolve_layer_mu`・`CELL_MATERIALS`・Bruker 記録値との一致 §7.1-4) | 同上 | T1 |
-| T3 | INP 展開 (宣言・相ごとの extras) + golden + tc.exe 一致 (§7.1-2,3) | `topas/cell_layers.py`, `topas/engine.py` 配線 | T0, T2 |
-| T4 | `cell_displacement` 段・recipe・keep 語彙・carry・結果欄・ledger・併用拒否 | `topas/flags.py`, `recipe.py`, `model.py` | T3 |
-| T5 | ② 露出 (`rietveld_tools`/`insitu_tools` の JSON に `cell_layers`)・系列の固定値・③ 手順書 | `mcp/*`, `insitu/engine.py`, skills | T4 |
+| T0 ✅ | tc.exe 実測 (§5.3 の 6 項目) | 本書 §5.3 を 🔵 に更新 | — |
+| T1 ✅ | `CellLayer`/`CellLayerStack` + `HistogramSpec.cell_layers` + 往復 + 入口検査 + GSAS 拒否 + `HISTOGRAM_SPEC_FIELDS` | `autorietveld/cell_layers.py`, `model.py` | — |
+| T2 ✅ | numpy 参照実装 + 極限テスト + µ の解決 (`resolve_layer_mu`・`CELL_MATERIALS`・Bruker 記録値との一致 §7.1-4) | 同上 | T1 |
+| T3 ✅ | INP 展開 (宣言・相ごとの extras) + golden + tc.exe 一致 (§7.1-2,3) | `topas/cell_layers.py`, `topas/engine.py` 配線 | T0, T2 |
+| T4 ✅ | `cell_displacement` 段・recipe・keep 語彙・carry・結果欄・ledger・併用拒否 | `topas/flags.py`, `recipe.py`, `model.py` | T3 |
+| T5 ✅ | ② 露出 (`rietveld_tools`/`insitu_tools` の JSON に `cell_layers`)・系列の固定値・③ 手順書 | `mcp/*`, `insitu/engine.py`, skills | T4 |
 | T6 | `.brml` リーダ + DataLogger 同期 | `reference/io.py` | — (並行可) |
 | T7 | 実データ受け入れ (§7.2) + ベンチ記録 | `docs/benchmark/` | T5, T6 |
 

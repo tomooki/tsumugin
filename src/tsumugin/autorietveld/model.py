@@ -27,6 +27,7 @@ from .._config_spec import (
 )
 from .._json import finite_or_none
 from .absorption import AbsorberLayer
+from .cell_layers import CellLayerStack
 from .diagnostics import CovarianceRecord, WeakVariable
 
 T = TypeVar("T")
@@ -114,6 +115,10 @@ def _profile_bounds(
 
 def _instrument_profile(name: str, value: object) -> "InstrumentProfile":
     return InstrumentProfile.from_dict(_mapping(name, value))
+
+
+def _cell_layers(name: str, value: object) -> "CellLayerStack":
+    return CellLayerStack.from_dict(_mapping(name, value))
 
 
 def _absorber_layers(name: str, value: object) -> "tuple[AbsorberLayer, ...]":
@@ -433,6 +438,11 @@ class HistogramSpec:
     装置由来で系列を通じて変わらないゼロ点を代表フレームで 1 回決め、全フレームで固定するのに用いる
     (#249 受け入れ条件 3)。CW のみ。**TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する。
     既定 None (従来どおり装置ファイルの値から始め、``displacement`` 段で解放する)。"""
+    cell_layers: "CellLayerStack | None" = None
+    """電池 operando セルの層の積み重ね (`cell_layers.CellLayerStack`)。各相を層に置き、層の位置による
+    ピークのずれ (入射面の変位 1 自由度、``cell_displacement`` 段で解放) と層ごとの吸収を補正する。
+    **TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する (GSAS-II に相ごとの試料変位が無い)。
+    既定 None (補正なし)。設計 ``docs/design/topas-cell-layer-corrections``。"""
 
     def to_dict(self) -> dict[str, object]:
         """MCP JSON 露出用に素の型 dict へ写像する (Enum→値文字列, tuple→list)。"""
@@ -461,6 +471,7 @@ class HistogramSpec:
             "absorber_layers": [layer.to_dict() for layer in self.absorber_layers],
             "background_peaks": [peak.to_dict() for peak in self.background_peaks],
             "fixed_zero_deg": self.fixed_zero_deg,
+            "cell_layers": self.cell_layers.to_dict() if self.cell_layers is not None else None,
         }
 
     @classmethod
@@ -487,6 +498,7 @@ class HistogramSpec:
             absorber_layers=spec_value(d, "absorber_layers", s, (), _absorber_layers),
             background_peaks=spec_value(d, "background_peaks", s, (), _background_peaks),
             fixed_zero_deg=spec_value(d, "fixed_zero_deg", s, None, check_float),
+            cell_layers=spec_value(d, "cell_layers", s, None, _cell_layers),
         )
 
 
@@ -1554,3 +1566,12 @@ class AutoRietveldResult:
         default_factory=dict
     )
     crystallite_size_nm: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    # 【電池セルの層補正】(`HistogramSpec.cell_layers`, TOPAS 経路だけが埋める): ヒストグラム順。
+    #   s₀ = 先頭層の入射面の変位 [mm] (層を持たないヒストグラムは None)。esd は解放して精密化した
+    #   ときだけ (固定・未精密化は None — 0.0 を捏造しない)。系列ではこの値を
+    #   `CellLayerStack.with_fixed` で全フレームへ配る。層ごとの位置は厚みから導けるので載せない。
+    hist_cell_displacement_mm: tuple["float | None", ...] = ()
+    hist_cell_displacement_esd: tuple["float | None", ...] = ()
+    # 層ごとに解いた µ [1/cm] と出どころ (ヒストグラム → 層 → (層名, µ, 出どころ))。µ は入力から
+    #   導かれる量だが相の構造と波長にも依存するので監査のために残す。
+    hist_cell_layer_mu: tuple[tuple[tuple[str, float, str], ...], ...] = ()

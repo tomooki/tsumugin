@@ -68,6 +68,18 @@ def build_topas_recipe(
             note="ピーク位置 (格子 + ゼロ点)",
         )
     )
+    if any(h.cell_layers is not None and h.cell_layers.refine_displacement for h in histograms):
+        # 【電池セルの層の位置】 (`HistogramSpec.cell_layers`): 入射面の変位 s₀ を格子の直後に解く。
+        #   ゼロ点 ze の段とは分ける — stagepolicy の revert の単位を分け、変位で悪化してもゼロ点の
+        #   改善まで巻き戻さないため (Bruker の参照も ze と s₀ を両方解く; 角度依存が違うので両立する)。
+        #   s₀ を固定した (系列で固定する量) スタックしか無ければ出さない (解放先の無い no-op 段)。
+        stages.append(
+            RefinementStage(
+                label="S2c cell_displacement",
+                flags={"cell_displacement": True},
+                note="電池セルの入射面の変位 (層の位置は厚みの累積から従属)",
+            )
+        )
 
     if len(histograms) > 1 and has_temperature_difference(histograms):
         # 【温度差】: 構造としての格子は 1 つだが、実効セルはヒストグラムごとに違う

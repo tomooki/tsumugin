@@ -2621,6 +2621,14 @@ def check_gsas_supported(histograms: Sequence[HistogramSpec], phases: Sequence[P
     from ..errors import InvalidPhaseSpecError, UnsupportedHistogramSpecError
 
     hint = "backend='topas' で回すか、指定を外してください"
+    layered = [i for i, hist in enumerate(histograms) if hist.cell_layers is not None]
+    if layered:
+        # 【GSAS-II に相ごとの試料変位が無い】: 層補正の核 (層の位置で相ごとに違う 2θ のずれ) を
+        #   表現できない。黙って捨てると相ごとのずれが格子へ流れる (設計 topas-cell-layer-corrections §4.3)。
+        raise UnsupportedHistogramSpecError(
+            f"GSAS-II 経路は電池セルの層補正 (cell_layers; ヒストグラム {layered}) を実装していません — "
+            f"GSAS-II には相ごとの試料変位がありません。{hint}"
+        )
     used = [
         f"ヒストグラム {i}: {name}"
         for i, hist in enumerate(histograms)
@@ -2793,6 +2801,15 @@ def run_auto_rietveld(
     refuse_polar_origin_with_ranked_coords(phases, stages)
     check_phase_scoped_flags(stages, phases)
     check_flag_false_values(stages)
+    refused = [st.label for st in stages if "cell_displacement" in st.flags]
+    if refused:
+        # 【GSAS は読まないフラグを黙って捨てる】: 電池セルの層の変位は TOPAS 経路だけ (cell_layers)。
+        from ..errors import UnsupportedHistogramSpecError
+
+        raise UnsupportedHistogramSpecError(
+            f"段 {refused} の cell_displacement (電池セルの入射面の変位) は GSAS-II 経路に対応物がありません "
+            "(cell_layers は TOPAS 経路だけ)。backend='topas' を使うか、段から外してください"
+        )
     # 検証は GSAS の解決より**前**に済ませる — 不正なレシピは GSAS が無い環境でも同じ
     # ``CorrelationGroupViolation`` で落ちるべきであり (入力の誤りは backend の有無と無関係)、
     # そうしないと本検証のテストが GSAS 導入環境でしか回らなくなる。
