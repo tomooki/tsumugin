@@ -149,6 +149,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `backend` | 精密化エンジン。省略/`null` = GSAS-II、`"topas"` = Bruker TOPAS (**下の「どのエンジンで系列を回すか」**)。未知名は `UnknownBackendError`、文字列でない値は `ValueError` の error dict |
 | `background_peaks` | **系列で固定する背景ピーク** (TOPAS 専用, #249) `[{"position", "fwhm", "area", "lorentzian_fraction"}]` (°2θ・積分強度)。全フレームに同じ値で入り精密化変数を増やさない (**下の「系列で固定する量」**)。GSAS では runner を組む時点で `UnsupportedHistogramSpecError` |
 | `fixed_zero_deg` | **系列で固定するゼロ点** [°2θ] (TOPAS 専用, #249)。どの段も解放しない。GSAS では同上の error |
+| `cell_layers` | **電池セルの層補正** (TOPAS 専用)。系列では代表フレームで決めた s₀・µ の固定値だけを受ける (**下の「電池 operando セルの層補正」**)。GSAS では同上の error |
 
 > ### ⚠ 分率の閾値は**すべて Scale 基準** — wt% で考えて数字を決めない
 >
@@ -229,6 +230,59 @@ operando では**セル・装置に由来する量は系列で共通**、試料�
 4. 系列を `instrument={"backend": "topas", "fixed_zero_deg": …, "background_peaks": [...]}`・
    `phases[]` に固定の選択配向/サイズを入れて回す。固定した値は**報告に書く** (どのフレームで決めたか込み)
    — 固定値の誤りは系列全体に同じ向きで乗るので、フレーム間の比較では見えない。
+
+### 1‴. 電池 operando セルの層補正 (TOPAS 専用, `cell_layers`)
+
+電池セルは**厚み方向の別々の層に別々の相がいる** (Cu 箔 | 負極 | セパレータ | 正極 | Al 箔)。各相のピークは
+その層の位置に応じて 2θ がずれ、下流の層を通るぶん角度依存の吸収を受ける。補正しないと**正極と負極の格子に
+互いに逆向きの系統誤差**が乗る (Bruker の参照で Rwp が補正なし 13.6% → あり 6.6%; 位置が支配的)。
+
+`HistogramSpec.cell_layers` に層の積み重ねを書くと、TOPAS 経路が (1) 入射面の変位 s₀ 1 自由度を
+`cell_displacement` 段で解き (他の層の位置は厚みの累積から従属)、(2) 層ごとの吸収を補正する。
+**µ は手で計算しない** — エンジンが相の構造・波長・目付量から解く (`hist_cell_layer_mu` に出どころ付きで返る)。
+
+**雛形 (CustomCells パウチ, Mo 透過, Cu 箔が線源側)**:
+
+```json
+"cell_layers": {
+  "radius_mm": 280, "incidence_deg": 90,
+  "layers": [
+    {"name": "Cu", "thickness_mm": 0.010, "phases": ["Cu"]},
+    {"name": "anode", "thickness_mm": 0.046, "phases": ["Graphite", "LixC12", "LiC12", "LiC6"],
+     "areal_loading_mg_cm2": 6.5, "pore_fill": "lp30"},
+    {"name": "separator", "thickness_mm": 0.020, "material": "pp", "packing_fraction": 0.5, "pore_fill": "lp30"},
+    {"name": "cathode", "thickness_mm": 0.139, "phases": ["NMC"], "areal_loading_mg_cm2": 12.0,
+     "additives": {"carbon_black": 0.04, "pvdf": 0.04}, "pore_fill": "lp30"},
+    {"name": "Al", "thickness_mm": 0.015, "phases": ["Al"]}
+  ]
+}
+```
+
+目付量は面積容量 (正極 2.0・負極 2.3 mAh/cm²) を比容量 (NMC622 ~175・黒鉛 ~360 mAh/g) で割った目安で、
+**雛形の数字をそのまま使わない** — 実測の目付量で置き換える。
+
+LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm": 0.25, "phases": ["Be"],
+"packing_fraction": 1.0}`) として書く (Be は回折する)。反射 (Cu 管, `geometry: bragg_brentano`) は表面側から
+順に書く (`terms` を省けば反射の既定は `profile` を除いた 4 項 — 反射の `profile` は v1 未実装)。目付量・厚みは**実験ノートの値**を入れる (推測で埋めない;
+無ければ `packing_fraction`)。
+
+**規則** (破ると精密化の前に error dict):
+
+- **全相をどれか 1 つの層に置く** (置き忘れはその相だけ格子がずれる)。同じ物質が 2 層にいるなら相を複製する
+- `absorber_layers` と `absorption` 段は併用しない (吸収の二重化)
+- 透過で 2θ_max が `180 − ω − 5`° (ω = 90 なら 85°) を超えるデータは `two_theta_limits` で切る
+- **既知格子の集電体 1 相を `refine_cell: false` にして内部標準にする** — s₀ は全相共通の格子のずれと
+  ほぼ縮退する (Mo の 2θ ≲ 40° では効きの比が 12% しか変わらない)。もう 1 つの集電体の格子が文献値に
+  戻ることが補正の証人になる (Cu 固定 → Al a = 4.0495 Å)。固定しないと warnings に出る
+
+**系列での手順** (設計 §6.3):
+
+1. 代表フレームを `auto_rietveld(backend="topas")` で `cell_layers` 付きで回す (既定レシピに `S2c cell_displacement`)
+2. `hist_cell_displacement_mm[0]` を `entry_displacement_mm` に、`refine_displacement: false` にし、
+   各層の µ の指定を `hist_cell_layer_mu[0][k].mu_cm` の `mu_cm` 直接指定に置き換える
+   (目付量・充填率・プリセット・`pore_fill`・`additives` は外す)
+3. そのスタックを `instrument.cell_layers` に入れて系列を回す。s₀ や µ をフレームごとに解き直す指定は
+   error で止まる (変位は格子と、µ は相分率の変化と区別できなくなる)
 
 ### 2. 新相自動同定を設定する
 

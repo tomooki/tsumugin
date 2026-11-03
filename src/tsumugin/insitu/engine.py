@@ -25,6 +25,7 @@ from ..errors import DuplicateAtomLabelError
 from ..gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 
 if TYPE_CHECKING:
+    from ..autorietveld.cell_layers import CellLayerStack
     from ..autorietveld.model import BackgroundPeak, HistogramSpec, RefinementStage
     from ..autorietveld.residual_report import ResidualReport
 from ..reference.model import ReferencePhase
@@ -989,6 +990,7 @@ def _frame_histogram(
     *,
     background_peaks: "tuple[BackgroundPeak, ...]" = (),
     fixed_zero_deg: "float | None" = None,
+    cell_layers: "CellLayerStack | None" = None,
 ) -> "HistogramSpec":
     """1 フレームを精密化用の `HistogramSpec` にする (XRDML は ``workdir`` に XYE で落とす)。
 
@@ -1017,7 +1019,36 @@ def _frame_histogram(
         absorber_layers=frame.absorber_layers,
         background_peaks=tuple(background_peaks),
         fixed_zero_deg=fixed_zero_deg,
+        cell_layers=cell_layers,
     )
+
+
+def check_series_cell_layers(cell_layers: "CellLayerStack | None") -> None:
+    """系列に配る電池セルの層が「系列で固定する量」の形かを検める (設計 topas-cell-layer-corrections §6.3)。
+
+    入射面の変位 s₀ と層の µ は**代表フレーム (アンカー) で 1 回決めて全フレームで固定する**。フレームごとに
+    s₀ を解くと格子と縮退した変位がフレーム間で揺れ、µ を解き直すとリチウム化で組成が変わるたびに強度補正が
+    動いて相分率の変化と区別できない。アンカーの結果 (``hist_cell_displacement_mm`` / ``hist_cell_layer_mu``)
+    から `CellLayerStack.with_fixed` で作ったスタックを渡す。
+
+    :raises TopasInputError: s₀ を解放する (``refine_displacement=True``) / µ を直接指定していない層がある
+    """
+    if cell_layers is None:
+        return
+    from ..errors import TopasInputError
+
+    problems = []
+    if cell_layers.refine_displacement:
+        problems.append("refine_displacement が true (s₀ をフレームごとに解いてしまう)")
+    unresolved = [layer.name for layer in cell_layers.layers if layer.mu_cm is None]
+    if unresolved:
+        problems.append(f"層 {unresolved} の µ が直接指定 (mu_cm) でない (フレームごとに組成から解き直してしまう)")
+    if problems:
+        raise TopasInputError(
+            "系列に配る cell_layers は代表フレームで決めた値で固定してください — " + " / ".join(problems)
+            + "。代表フレームを auto_rietveld で回し、結果の hist_cell_displacement_mm を "
+            "entry_displacement_mm (refine_displacement: false) へ、hist_cell_layer_mu を各層の mu_cm へ入れます"
+        )
 
 
 def make_runner(
@@ -1034,6 +1065,7 @@ def make_runner(
     charge_constraint: "ChargeConstraintConfig | None" = None,
     background_peaks: "Sequence[BackgroundPeak]" = (),
     fixed_zero_deg: "float | None" = None,
+    cell_layers: "CellLayerStack | None" = None,
 ) -> Runner:
     """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ + 系列で固定する量。
 
@@ -1055,6 +1087,8 @@ def make_runner(
       ``fixed_zero_deg`` (代表フレームで決めたゼロ点) を全フレームの `HistogramSpec` に入れる。
       相の固定値 (選択配向・結晶子サイズ) は ``phases`` の `PhaseSpec` が運ぶ。**GSAS は未実装**なので
       ``backend="gsasii"`` で非空を渡すと**作る時点で拒否する** (フレームごとに止まらせない)
+    - 電池セルの層 (``cell_layers``) も系列で固定する量: s₀ と µ をアンカーで決めた固定値にしたスタック
+      だけを受ける (`check_series_cell_layers`)。GSAS は未実装なので同じく作る時点で拒否する
 
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
     :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
@@ -1065,7 +1099,10 @@ def make_runner(
 
     check_freeze_threshold(auto_freeze_minor_cells)
     key = normalize_backend(backend)
-    fixed = {"background_peaks": tuple(background_peaks), "fixed_zero_deg": fixed_zero_deg}
+    fixed = {
+        "background_peaks": tuple(background_peaks), "fixed_zero_deg": fixed_zero_deg,
+        "cell_layers": cell_layers,
+    }
     if key == "gsasii":
         used = [name for name, value in fixed.items() if value not in (None, ())]
         if used:
@@ -1084,6 +1121,7 @@ def make_runner(
         )
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
+    check_series_cell_layers(cell_layers)
 
     import tempfile
 
