@@ -116,6 +116,10 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 
 ## 前提
 
+- session を取るツール (`submit_analysis` / `identify_*`) は**呼び出しごとに波長を受けない**。
+  MCP サーバ起動時の `TSUMUGIN_WAVELENGTH` (既定 Cu Kα1 = 1.5406 Å) で精密化する。放射光・中性子
+  CW のデータでは、解析前にユーザーへ波長が設定済みか確認する (違うと別の波長のピーク位置で比べた
+  ランキングが黙って出る)。
 - `submit_analysis` で session を確立してから他ツールを呼ぶ (探索結果が無いと空応答)。
 - `submit_analysis` / `list_hypotheses` の `warnings` には精密化バックエンドの警告も載る
   (同じ文は 1 回、値だけ違う同種の文は最初の 1 文 + `[同種の文 ほか N 件]`。joint 経路は探索と

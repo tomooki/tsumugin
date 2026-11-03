@@ -243,17 +243,27 @@ plugin at that environment's Python:
 
 ```bash
 uv sync --extra mcp --extra gsas
-export TSUMUGIN_PYTHON="$PWD/.venv/Scripts/python.exe"   # Linux/macOS: $PWD/.venv/bin/python
 claude plugin marketplace add "$PWD"
 claude plugin install tsumugin@tsumugin
 ```
 
-Without `TSUMUGIN_PYTHON` the plugin runs `python` from `PATH`. Hypothesis search and phase
-identification refine with GSAS-II by default (`TSUMUGIN_BACKEND=topas` to switch). If the engine
-is not installed the server refuses to start rather than falling back to simulated patterns; run
-`python -m tsumugin.mcp --backend simulated` explicitly to try the tools without an engine.
-After editing the plugin, bump `version` in `plugins/tsumugin/.claude-plugin/plugin.json` and run
-`claude plugin marketplace update tsumugin` so the installed copy picks it up.
+Set `TSUMUGIN_PYTHON` to that environment's interpreter **persistently** — an `export` in one shell
+does not reach the Claude desktop app or other terminals, and without it the plugin runs `python`
+from `PATH`, which usually cannot import tsumugin. On Windows, run
+`setx TSUMUGIN_PYTHON "<repo>\.venv\Scripts\python.exe"` and restart Claude; on Linux/macOS, add
+the export to your shell profile.
+
+Server settings (environment variables, read once at start-up):
+
+| Variable | Default | Affects |
+|---|---|---|
+| `TSUMUGIN_BACKEND` | `gsasii` | Only the session tools (`submit_analysis`, `identify_*`). File-based tools such as `auto_rietveld` / `sequential_rietveld` take `backend=` per call — keep both on the same engine. |
+| `TSUMUGIN_WAVELENGTH` | 1.5406 (Cu Kα1) | Wavelength (Å) the session tools refine at. They take no per-call wavelength, so set it for synchrotron or CW-neutron data. |
+
+If the engine is not installed the server refuses to start rather than falling back to simulated
+patterns; run `python -m tsumugin.mcp --backend simulated` explicitly to try the tools without an
+engine. After editing the plugin, bump `version` in `plugins/tsumugin/.claude-plugin/plugin.json`
+and run `claude plugin marketplace update tsumugin` so the installed copy picks it up.
 
 ---
 

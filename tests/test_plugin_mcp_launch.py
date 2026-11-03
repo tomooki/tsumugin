@@ -54,6 +54,43 @@ def test_build_session_defaults_to_gsasii(monkeypatch):
     assert seen == ["gsasii"]
 
 
+def _capture_resolve(monkeypatch) -> list[dict]:
+    calls: list[dict] = []
+
+    def fake_resolve(name, **kw):
+        calls.append({"name": name, **kw})
+        return SimulatedBackend()
+
+    monkeypatch.setattr(launcher, "resolve_protocol_backend", fake_resolve)
+    return calls
+
+
+def test_wavelength_defaults_to_engine_default(monkeypatch):
+    calls = _capture_resolve(monkeypatch)
+    monkeypatch.delenv("TSUMUGIN_WAVELENGTH", raising=False)
+    launcher.build_session("gsasii")
+    assert calls[0]["wavelength"] is None
+
+
+def test_wavelength_reaches_engine_from_env_and_argument(monkeypatch):
+    # session を取るツールは呼び出しごとに波長を受けない — 放射光データを Cu Kα1 で比べないよう
+    # 起動時の波長が必ずエンジンへ届くこと
+    calls = _capture_resolve(monkeypatch)
+    monkeypatch.setenv("TSUMUGIN_WAVELENGTH", "0.79958")
+    launcher.build_session("gsasii")
+    launcher.build_session("gsasii", 0.5)  # 引数が環境変数に勝つ
+    assert [c["wavelength"] for c in calls] == [0.79958, 0.5]
+
+
+@pytest.mark.parametrize("bad", ["abc", "0", "-1.5"])
+def test_bad_wavelength_refuses_to_start(monkeypatch, capsys, no_fd_swap, bad):
+    _capture_resolve(monkeypatch)
+    monkeypatch.setenv("TSUMUGIN_WAVELENGTH", bad)
+    monkeypatch.setattr(launcher, "serve_stdio", lambda s, **_kw: pytest.fail("served"))
+    assert launcher.main(["--backend", "gsasii"]) == 2
+    assert capsys.readouterr().out == ""
+
+
 def test_build_session_reads_backend_from_env(monkeypatch):
     seen: list[object] = []
     monkeypatch.setattr(
@@ -127,8 +164,9 @@ def test_plugin_manifest_launches_this_module():
     assert "${TSUMUGIN_PYTHON" in server["command"]
 
 
-def test_marketplace_points_at_plugin_with_same_version():
+def test_marketplace_points_at_plugin():
     entries = {p["name"]: p for p in _MARKET["plugins"]}
     entry = entries["tsumugin"]
     assert (_ROOT / entry["source"]).resolve() == _PLUGIN.resolve()
-    assert entry.get("version", _MANIFEST["version"]) == _MANIFEST["version"]
+    # 版は plugin.json の 1 か所だけに持つ (2 か所にあると上げ忘れた側が更新検出を止める)
+    assert "version" not in entry
