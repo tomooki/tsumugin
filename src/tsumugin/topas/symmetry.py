@@ -92,7 +92,9 @@ def read_sg_symops(space_group: str, home: "Path | None" = None) -> "tuple[str, 
     # **``/`` は ``o`` (over) にエンコードされる** (実測: P63/m → p63om.sg) —
     # そのままだとファイル名にならないため。これを知らないと ``/`` を含む空間群
     # (単斜晶の P21/c・C2/c、六方晶の P63/m …) で対称操作が引けず、座標段が黙って no-op になる。
-    name = re.sub(r"\s+", "", space_group).lower().replace("/", "o")
+    # **原点選択の ``:`` は ``q`` になる** (実測: Fd-3m:2 → fd-3mq2.sg, 227:2 → 227q2.sg, #287) —
+    # 知らないと原点選択つきの群で引けず、CIF に操作が無ければ生成が成功していても止まる。
+    name = re.sub(r"\s+", "", space_group).lower().replace("/", "o").replace(":", "q")
     path = Path(base) / "Sg" / f"{name}.sg"
     if not path.is_file():
         return ()
