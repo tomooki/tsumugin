@@ -9,6 +9,7 @@ PR #285 (T7) で発見: 立方晶では tc.exe が ``.out`` に ``k00 !…_c00 1
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -92,10 +93,9 @@ def test_real_cubic_orientation_can_be_fixed_for_a_series(tmp_path, order):
 
     fixed = FixedPreferredOrientation.from_dict(po)
     second = eng.run_topas_rietveld(
-        [hist], [phase.__class__(**{**phase.__dict__, "fixed_preferred_orientation": fixed})],
+        [hist], [replace(phase, fixed_preferred_orientation=fixed)],
         recipe=stages, save_gpx=False,
     )
     assert math.isfinite(second.final_rwp)
-    if order == 8:
-        assert FixedPreferredOrientation.from_dict(second.preferred_orientation["Cu"]["h0"]) == fixed
+    assert FixedPreferredOrientation.from_dict(second.preferred_orientation["Cu"]["h0"]) == fixed
     assert second.final_rwp < first.final_rwp * 1.1, (first.final_rwp, second.final_rwp)

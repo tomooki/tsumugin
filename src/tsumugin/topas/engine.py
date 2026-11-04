@@ -822,6 +822,15 @@ def _series_fixed_values(doc: TopasDocument) -> "tuple[tuple[dict[str, float], .
                 orientation.setdefault(phase_name, {})[f"h{index}"] = {
                     "order": int(match.group(1)), "coefficients": coefficients,
                 }
+    # 【係数の無い固定も固定値として報告する】: 係数が空 (立方晶の 2 次 = 0 次だけ) の固定は
+    #   `seed_fixed_values` が行を張らない (補正は恒等的に 1) ので、行からは読めない。
+    for phase in doc.phases:
+        if phase.fixed_preferred_orientation is not None and not phase.fixed_preferred_orientation[1]:
+            per_hist = orientation.setdefault(phase.phase_name, {})
+            for index in range(len(doc.histograms)):
+                per_hist.setdefault(f"h{index}", {
+                    "order": phase.fixed_preferred_orientation[0], "coefficients": {},
+                })
     return tuple(profiles), orientation, size
 
 

@@ -917,10 +917,10 @@ _PO_EXPANDED = re.compile(
     r"(PO_Spherical_Harmonics\(\s*\w+\s*,\s*\d+\s+load\s+sh_Cij_prm\s*\{)(.*?)\}\s*\)\s*$"
 )
 
-#: 球面調和の 0 次の項。係数は**常に固定** — 規格化の基準で、解放するとスケールと縮退する
-#: (tc.exe も ``y00 !name_c00 1`` と固定で書き戻す)。立方晶では立方調和の ``k00`` (実 tc.exe の
-#: ``.out`` は ``k00 !name_c00 1``, 2026-11-04 実測) — 系統は相の Laue 群で tc.exe が決める。
-_PO_ORIGIN_HARMONICS = SPHERICAL_HARMONIC_ORIGINS
+# 球面調和の 0 次の項 (`SPHERICAL_HARMONIC_ORIGINS` = ``y00``/``k00``)。係数は**常に固定** —
+# 規格化の基準で、解放するとスケールと縮退する (tc.exe も ``y00 !name_c00 1`` と固定で書き戻す)。
+# 立方晶では立方調和の ``k00`` (実 tc.exe の ``.out`` は ``k00 !name_c00 1``, 2026-11-04 実測) —
+# 系統は相の Laue 群で tc.exe が決める。
 
 
 def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
@@ -949,7 +949,7 @@ def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
     for start in range(0, len(tokens), 3):
         harmonic, name, value = tokens[start:start + 3]
         bare = name.lstrip("!")
-        fixed = not enable or harmonic in _PO_ORIGIN_HARMONICS
+        fixed = not enable or harmonic in SPHERICAL_HARMONIC_ORIGINS
         out += [harmonic, f"!{bare}" if fixed else bare, value]
     return f"{head} {' '.join(out)} }} )"
 

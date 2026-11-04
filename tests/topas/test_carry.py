@@ -133,3 +133,15 @@ def test_series_fixed_orientation_of_a_cubic_phase_drops_the_origin():
     po = orientation["P"]["h0"]
     assert po == {"order": 6, "coefficients": {"k41": -0.10307, "k61": -0.98243}}
     assert FixedPreferredOrientation.from_dict(po).coefficients == po["coefficients"]
+
+
+def test_a_fixed_orientation_without_coefficients_is_still_reported_as_fixed():
+    """係数が空の固定 (立方晶の 2 次) は行を張らないが、結果には固定値として載る (系列へ渡せる)。"""
+    from dataclasses import replace
+
+    from tsumugin.topas.engine import _series_fixed_values
+
+    doc = _doc()
+    doc = doc.with_updates(phases=(replace(doc.phases[0], fixed_preferred_orientation=(2, ())),))
+    _, orientation, _ = _series_fixed_values(doc)
+    assert orientation["P"]["h0"] == {"order": 2, "coefficients": {}}
