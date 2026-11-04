@@ -215,7 +215,10 @@ def test_mismatched_family_stops_before_tc_exe(
     assert "Ph" in message
     for name in fixed.coefficients:
         assert name in message
-    assert ("立方晶" in message) and ("代表フレーム" in message)
+    assert "代表フレーム" in message
+    # 相の Laue 群の系統を正しく名指しする (逆の系統を案内すると利用者は直せない)
+    assert f"({'k' if which == 'cubic' else 'y'} 系)" in message
+    assert ("立方晶以外" in message) is (which != "cubic")
 
 
 @pytest.mark.usefixtures("no_sg_cache")
@@ -247,14 +250,18 @@ def test_judgement_follows_the_sg_file_tc_exe_reads(synthetic_data, synthetic_ci
     assert tc_calls == []
 
 
-def test_undecidable_symmetry_is_passed_through(synthetic_data, tmp_path, tc_calls, monkeypatch):
-    """対称操作がどこからも取れない相は判定しない (現状どおり tc.exe に任せる)。"""
+@pytest.mark.parametrize("fixed", [_Y_FAMILY, _K_FAMILY], ids=["y", "k"])
+def test_undecidable_symmetry_is_passed_through(synthetic_data, tmp_path, tc_calls, monkeypatch, fixed):
+    """対称操作がどこからも取れない相は判定しない (現状どおり tc.exe に任せる)。
+
+    両系統で確かめる — 片方だけだと「判定不能を立方晶以外とみなす」等の退行が素通りする。
+    """
     from tsumugin.topas import engine as eng
 
     monkeypatch.setattr(eng, "_phase_symops_for_po_check", lambda sg, symops: ())
     cif = tmp_path / "cu.cif"
     cif.write_text(_CU_CIF.format(ops="\n".join(f" '{op}'" for op in _FM3M)), encoding="ascii")
-    phase = PhaseSpec(structure_path=str(cif), phase_name="Ph", fixed_preferred_orientation=_Y_FAMILY)
+    phase = PhaseSpec(structure_path=str(cif), phase_name="Ph", fixed_preferred_orientation=fixed)
     _run(synthetic_data, phase)
     assert tc_calls
 

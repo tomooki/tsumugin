@@ -100,13 +100,18 @@ def _phase_symops_for_po_check(space_group: str, symops: "tuple[str, ...]") -> "
     引いて項の系統を決める — CIF の操作と記号が食い違う CIF では、CIF 側で判定すると tc.exe と
     逆の答えになりうる。キャッシュに無ければ相の対称操作 (CIF 由来、または補完済み) で判定する
     (矛盾の無い CIF ならどちらでも同じ答え — Laue 群は設定・原点選択で変わらない)。
+
+    **意図した代償**: ``Sg/`` は実行のたびに育つキャッシュなので、記号と操作が立方晶か否かで
+    食い違う (=壊れた) CIF に限り、答えがキャッシュの有無で変わりうる (NFR-102)。そうした CIF は
+    キャッシュがあれば tc.exe と同じ答えで止め、無ければ CIF の操作で判定する — どちらでも
+    「tc.exe が原因不明で落ちる」よりは前進なので、tc.exe との一致を優先した (#287 成立条件 2)。
     """
     from . import symmetry
 
     return symmetry.read_sg_symops(space_group) or symops
 
 
-def _check_po_harmonic_family(spec: PhaseSpec, symops: "Sequence[str]") -> None:
+def _check_po_harmonic_family(spec: PhaseSpec, space_group: str, symops: "tuple[str, ...]") -> None:
     """固定の選択配向の項の系統 (y/k) が相の Laue 群と合うか、**tc.exe を起動する前に**確かめる (#287)。
 
     TOPAS は ``PO_Spherical_Harmonics`` の項を Laue 群で書き分ける (実 tc.exe の ``.out``, 実測):
@@ -124,8 +129,8 @@ def _check_po_harmonic_family(spec: PhaseSpec, symops: "Sequence[str]") -> None:
 
     fixed = spec.fixed_preferred_orientation
     if fixed is None or not fixed.coefficients:
-        return
-    cubic = is_cubic_symmetry(symops)
+        return  # 固定が無い相では Sg/ も読まない (フレームごと・相ごとに呼ばれる)
+    cubic = is_cubic_symmetry(_phase_symops_for_po_check(space_group, symops))
     if cubic is None:
         return
     expected = "k" if cubic else "y"
@@ -165,7 +170,7 @@ def _build_document(
         #   Sg/<sg>.sg に一般位置を書くので、そこから補完する (権威的な供給元)。
         sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
         symops = ensure_symops(sg, structure.symops)
-        _check_po_harmonic_family(spec, _phase_symops_for_po_check(sg, symops))
+        _check_po_harmonic_family(spec, sg, symops)
         phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
         # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
         #   持たない。座標は特殊位置へ吸着済みの値 (`_site`) で数える。
