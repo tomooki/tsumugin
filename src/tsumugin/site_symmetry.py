@@ -32,6 +32,7 @@ __all__ = [
     "SiteCoordClasses",
     "fixed_coord_axes",
     "free_coord_axes",
+    "is_cubic_symmetry",
     "orbit_size",
     "parse_symop",
     "site_coord_axes",
@@ -66,6 +67,46 @@ def parse_symop(text: str) -> "tuple[np.ndarray, np.ndarray]":
             else:
                 translation[row] += factor * magnitude
     return rotation, translation
+
+
+def is_cubic_symmetry(symops: "Sequence[str]") -> "bool | None":
+    """対称操作の並びが立方晶の群 (Laue 群 m-3 / m-3m) か。判定できなければ ``None``。
+
+    回転部 (反転を掛けて真性回転にしたもの) に次の 2 つが**両方**あれば立方晶:
+
+    1. 体対角方向の 3 回軸 — 座標の巡回置換 (``z,x,y`` 型; 符号は問わない)
+    2. 座標軸方向の 2 回軸 — ``diag(1,-1,-1)`` など (4 回軸・-4 があっても群なので 2 乗が含まれる)
+
+    2. を課すのは、**菱面体晶の菱面体軸設定** (R-3m の rhombohedral axes) も ``z,x,y`` を持つが
+    立方晶ではないため。空間群の記号ではなく操作で決めるのは、記号の文字列解析 (``P2_13``・
+    ``Ia-3d``・原点選択の ``:2`` …) が誤判定で正しい入力を拒否しうるため (#287)。
+
+    読めない操作は飛ばす。1 つも読めなければ ``None`` (呼び手は判定しない)。
+    """
+    rotations = []
+    for op in symops:
+        try:
+            rotation, _ = parse_symop(op)
+        except ValueError:
+            continue
+        rounded = np.rint(rotation)
+        if not np.allclose(rotation, rounded, atol=1e-6) or not np.any(rounded):
+            continue  # 整数でない・零行列 (読み違いの行) は回転として扱わない
+        det = round(float(np.linalg.det(rounded)))
+        if det not in (1, -1):
+            continue
+        rotations.append(rounded * det)  # 反転を掛けて真性回転に揃える (Laue 群で見る)
+    if not rotations:
+        return None
+    three_fold = any(
+        np.array_equal(np.abs(r), np.roll(np.eye(3), shift, axis=1))
+        for r in rotations for shift in (1, 2)
+    )
+    two_fold = any(
+        np.array_equal(r, np.diag(signs))
+        for r in rotations for signs in ((1, -1, -1), (-1, 1, -1), (-1, -1, 1))
+    )
+    return three_fold and two_fold
 
 
 def orbit_size(symops: "Sequence[str]", point: "Sequence[float]", tol: float = 1e-4) -> int:

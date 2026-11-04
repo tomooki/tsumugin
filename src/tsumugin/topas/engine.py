@@ -93,6 +93,60 @@ __all__ = ["run_topas_rietveld"]
 _BACKEND = "topas"
 
 
+def _phase_symops_for_po_check(space_group: str, symops: "tuple[str, ...]") -> "tuple[str, ...]":
+    """選択配向の系統 (y/k) の判定に使う対称操作 (#287)。
+
+    **tc.exe と同じ供給元を優先する**: tc.exe は INP の ``space_group`` (記号) から ``Sg/<sg>.sg`` を
+    引いて項の系統を決める — CIF の操作と記号が食い違う CIF では、CIF 側で判定すると tc.exe と
+    逆の答えになりうる。キャッシュに無ければ相の対称操作 (CIF 由来、または補完済み) で判定する
+    (矛盾の無い CIF ならどちらでも同じ答え — Laue 群は設定・原点選択で変わらない)。
+
+    **意図した代償**: ``Sg/`` は実行のたびに育つキャッシュなので、記号と操作が立方晶か否かで
+    食い違う (=壊れた) CIF に限り、答えがキャッシュの有無で変わりうる (NFR-102)。そうした CIF は
+    キャッシュがあれば tc.exe と同じ答えで止め、無ければ CIF の操作で判定する — どちらでも
+    「tc.exe が原因不明で落ちる」よりは前進なので、tc.exe との一致を優先した (#287 成立条件 2)。
+    """
+    from . import symmetry
+
+    return symmetry.read_sg_symops(space_group) or symops
+
+
+def _check_po_harmonic_family(spec: PhaseSpec, space_group: str, symops: "tuple[str, ...]") -> None:
+    """固定の選択配向の項の系統 (y/k) が相の Laue 群と合うか、**tc.exe を起動する前に**確かめる (#287)。
+
+    TOPAS は ``PO_Spherical_Harmonics`` の項を Laue 群で書き分ける (実 tc.exe の ``.out``, 実測):
+    立方晶 (m-3, m-3m) は立方調和 ``k00``/``k41``/…、それ以外は球面調和 ``y00``/``y20``/…。
+    合わない系統を固定値で張ると tc.exe が ``Abnormal program termination`` で落ち、原因の
+    分からない `TopasRunError` になる。
+
+    - 係数が空の固定 (立方晶の 2 次) は行を張らない (`seed_fixed_values`) ので対象外
+    - 対称操作が取れず判定できない相は素通し (判定できないものを拒否しない)
+
+    :raises InvalidPhaseSpecError: 系統が相の Laue 群と合わないとき
+    """
+    from ..errors import InvalidPhaseSpecError
+    from ..site_symmetry import is_cubic_symmetry
+
+    fixed = spec.fixed_preferred_orientation
+    if fixed is None or not fixed.coefficients:
+        return  # 固定が無い相では Sg/ も読まない (フレームごと・相ごとに呼ばれる)
+    cubic = is_cubic_symmetry(_phase_symops_for_po_check(space_group, symops))
+    if cubic is None:
+        return
+    expected = "k" if cubic else "y"
+    names = sorted(fixed.coefficients)
+    if {name[0] for name in names} == {expected}:
+        return
+    laue = "立方晶 (m-3 / m-3m) — 立方調和 k41, k61 …" if cubic else "立方晶以外 — 球面調和 y20, y22p …"
+    raise InvalidPhaseSpecError(
+        f"相 {spec.phase_name!r} の固定の選択配向 (fixed_preferred_orientation) の項 {names} は、"
+        f"相の Laue 群 [{laue}] の系統 ({expected} 系) と合いません (TOPAS はこのまま渡すと "
+        f"tc.exe が異常終了します)。代表フレームが別の相・多形 (空間群の違う相) でないか、相の空間群を"
+        f"差し替えた後に古い固定値を使っていないかを確かめてください。係数は同じ相の精密化結果の "
+        f"preferred_orientation をそのまま渡します。"
+    )
+
+
 def _build_document(
     histograms: Sequence[HistogramSpec],
     phases: Sequence[PhaseSpec],
@@ -116,6 +170,7 @@ def _build_document(
         #   Sg/<sg>.sg に一般位置を書くので、そこから補完する (権威的な供給元)。
         sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
         symops = ensure_symops(sg, structure.symops)
+        _check_po_harmonic_family(spec, sg, symops)
         phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
         # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
         #   持たない。座標は特殊位置へ吸着済みの値 (`_site`) で数える。
