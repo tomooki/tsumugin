@@ -134,9 +134,10 @@ NMC と負極 4 相 (黒鉛・LixC12・LiC12・LiC6) は毎フレーム精密化
 
 ## 5. 既知の不具合 (別タスク)
 
-- **立方晶の選択配向を系列で固定できない** (main の既存の不具合, #249 由来): TOPAS は立方晶に立方調和 `k00`/`k41` を書くが、
-  `_series_fixed_values` は `y00` しか除かず、`FixedPreferredOrientation` は `y..` しか受けない。さらに `_PO_ORIGIN_HARMONIC = "y00"`
-  なので選択配向を解放し直すと立方晶の `k00` (scale と縮退) が解放される。
+- ~~**立方晶の選択配向を系列で固定できない**~~ (#249 由来, **修正済み**): TOPAS は立方晶に立方調和 `k00`/`k41`/`k61`/`k62`/`k81` を書くが、
+  `_series_fixed_values` は `y00` しか除かず、`FixedPreferredOrientation` は `y..` しか受けず、選択配向を解放し直すと立方晶の
+  `k00` (scale と縮退) が解放され、固定の種付けは `y00` を基準に書いていた (`y00` と `k41` の混在は tc.exe が異常終了する)。
+  0 次を `{y00, k00}` で扱い、項名を k 系へ広げて修正 (`tests/topas/test_cubic_po_tc.py` が実 tc.exe で往復を確かめる)。
 
 ## 再現
 

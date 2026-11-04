@@ -36,7 +36,11 @@ import re
 from dataclasses import replace
 from typing import Mapping, Sequence
 
-from ..autorietveld.model import RefinementStage, element_rank_labels
+from ..autorietveld.model import (
+    SPHERICAL_HARMONIC_ORIGINS,
+    RefinementStage,
+    element_rank_labels,
+)
 from ..errors import TsumuginError
 from .inp import (
     DEFAULT_SCALE,
@@ -913,16 +917,17 @@ _PO_EXPANDED = re.compile(
     r"(PO_Spherical_Harmonics\(\s*\w+\s*,\s*\d+\s+load\s+sh_Cij_prm\s*\{)(.*?)\}\s*\)\s*$"
 )
 
-#: 球面調和の 0 次の項。係数は**常に固定** — 規格化の基準で、解放するとスケールと縮退する
-#: (tc.exe も ``y00 !name_c00 1`` と固定で書き戻す)。
-_PO_ORIGIN_HARMONIC = "y00"
+# 球面調和の 0 次の項 (`SPHERICAL_HARMONIC_ORIGINS` = ``y00``/``k00``)。係数は**常に固定** —
+# 規格化の基準で、解放するとスケールと縮退する (tc.exe も ``y00 !name_c00 1`` と固定で書き戻す)。
+# 立方晶では立方調和の ``k00`` (実 tc.exe の ``.out`` は ``k00 !name_c00 1``, 2026-11-04 実測) —
+# 系統は相の Laue 群で tc.exe が決める。
 
 
 def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
     """選択配向の行の係数を凍結 (``!`` を付ける) / 解放 (外す) した行を返す。
 
-    係数展開形は ``y20 name_c20 -0.066`` の (項, 係数名, 値) の 3 つ組の並び。``y00`` の係数は
-    常に固定のまま。**値には触らない** (値の持ち越しは `topas.carry`)。
+    係数展開形は ``y20 name_c20 -0.066`` の (項, 係数名, 値) の 3 つ組の並び。0 次 (``y00`` /
+    立方晶の ``k00``) の係数は常に固定のまま。**値には触らない** (値の持ち越しは `topas.carry`)。
 
     短い形 ``PO_Spherical_Harmonics(name, 4)`` は凍結すると ``None`` (= 行を落とす)。短い形の
     係数は TOPAS が 0 から自動生成するので ``!`` を付ける先が無いが、短い形のまま凍結段に来るのは
@@ -944,7 +949,7 @@ def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
     for start in range(0, len(tokens), 3):
         harmonic, name, value = tokens[start:start + 3]
         bare = name.lstrip("!")
-        fixed = not enable or harmonic == _PO_ORIGIN_HARMONIC
+        fixed = not enable or harmonic in SPHERICAL_HARMONIC_ORIGINS
         out += [harmonic, f"!{bare}" if fixed else bare, value]
     return f"{head} {' '.join(out)} }} )"
 
@@ -1032,7 +1037,9 @@ def seed_fixed_values(
     """系列で固定する相の量 (#249 受け入れ条件 3) を**精密化の前に**固定値で張る。
 
     - 固定の選択配向: 係数展開形の ``PO_Spherical_Harmonics`` を全係数 ``!`` 付きで書く
-      (``y00`` は常に 1)。名前は ``preferred_orientation`` 段と同じ ``po_<相>_h<索引>`` —
+      (0 次は係数の系統の ``y00``/``k00`` で常に 1)。**係数が無い** (立方晶の 2 次 = 0 次だけ) なら
+      補正は恒等的に 1 なので行を張らない — 0 次の項名は係数の系統からしか決まらず、立方晶に ``y00``
+      だけの行を張ると実 tc.exe が異常終了する。名前は ``preferred_orientation`` 段と同じ ``po_<相>_h<索引>`` —
       持ち越し (`topas.carry`) と凍結/解放 (:func:`_toggle_preferred_orientation`) が同じ読み方をする
     - 固定の結晶子サイズ: ``CS_L(!csl_<相>_h<索引>, 値)`` を CW のヒストグラムにだけ張る
       (TOF には対応物が無い — ``size_strain`` 段と同じ理由)
@@ -1043,15 +1050,19 @@ def seed_fixed_values(
     for index, hist in enumerate(out):
         for phase in phases:
             name = f"po_{_slug(phase.phase_name)}_h{index}"
-            if phase.fixed_preferred_orientation is not None:
+            if phase.fixed_preferred_orientation is not None and phase.fixed_preferred_orientation[1]:
                 order, coefficients = phase.fixed_preferred_orientation
                 terms = " ".join(
                     f"{harmonic} !{name}_c{harmonic[1:]} {value!r}" for harmonic, value in coefficients
                 )
+                # 【0 次は係数の系統に合わせる】: 立方晶は ``k00`` (立方調和)。``y00`` と ``k41`` を
+                #   混ぜた行は実 tc.exe が異常終了する (2026-11-04 実測)。系統の混在は
+                #   `FixedPreferredOrientation` が拒否済み。
+                origin = f"{coefficients[0][0][0]}00"
                 hist = _phase_extras(
                     hist, phase.phase_name,
                     f"PO_Spherical_Harmonics({name}, {order} load sh_Cij_prm "
-                    f"{{ {_PO_ORIGIN_HARMONIC} !{name}_c00 1 {terms} }} )",
+                    f"{{ {origin} !{name}_c00 1 {terms} }} )",
                     "PO_Spherical_Harmonics",
                 )
             if phase.fixed_crystallite_size_nm is not None and not hist.is_tof:
