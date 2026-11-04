@@ -256,8 +256,13 @@ class BackgroundPeak:
         )
 
 
-#: 球面調和の項の名前 (``y20`` / ``y22p`` / ``y44m`` …)。``y00`` は規格化の基準 (常に 1)。
-_HARMONIC_NAME = re.compile(r"^y\d\d[pm]?$")
+#: 球面調和の項の名前。TOPAS は Laue 群で書き分ける (実 tc.exe の ``.out``, 2026-11-04 実測):
+#: 立方晶以外は ``y20`` / ``y22p`` / ``y44m`` …、立方晶は立方調和 ``k41`` / ``k61`` / ``k62`` / ``k81`` …
+#: (``p``/``m`` は付かない)。2 桁目の数字が次数。
+_HARMONIC_NAME = re.compile(r"^(?:y\d\d[pm]?|k\d\d)$")
+
+#: 0 次の項 (系統ごと)。規格化の基準で常に 1 — 係数としては渡さない。
+SPHERICAL_HARMONIC_ORIGINS = frozenset({"y00", "k00"})
 
 
 @dataclass(frozen=True)
@@ -269,7 +274,9 @@ class FixedPreferredOrientation:
     項の名前と組はエンジンが空間群 (Laue 群) から決めるので、手で組まない。
 
     :param order: 球面調和の次数 (偶数, 2–8)
-    :param coefficients: 項 → 係数 (``y00`` を除く。``y00`` は常に 1 で固定)
+    :param coefficients: 項 → 係数 (0 次の ``y00``/``k00`` を除く。0 次は常に 1 で固定)。立方晶は
+        立方調和 (``k41`` …) で、``y`` 系と混ぜない (混ぜた行は tc.exe が異常終了する)。立方晶の
+        2 次は 0 次しか無いので空になる
     """
 
     order: int
@@ -282,14 +289,23 @@ class FixedPreferredOrientation:
         if self.order < 2 or self.order > 8 or self.order % 2:
             raise ValueError(f"{s}.order は 2 から 8 の偶数である必要があります: {self.order!r}")
         for name, value in self.coefficients.items():
-            if not isinstance(name, str) or not _HARMONIC_NAME.match(name) or name == "y00":
+            if (
+                not isinstance(name, str) or not _HARMONIC_NAME.match(name)
+                or name in SPHERICAL_HARMONIC_ORIGINS
+            ):
                 raise ValueError(
-                    f"{s}.coefficients の項名 {name!r} が球面調和の項 (y20, y22p, y44m …; y00 を除く) "
-                    "ではありません。精密化結果の preferred_orientation をそのまま渡してください"
+                    f"{s}.coefficients の項名 {name!r} が球面調和の項 (y20, y22p, y44m … / 立方晶は "
+                    "k41, k61, k62 …; 0 次の y00/k00 を除く) ではありません。精密化結果の "
+                    "preferred_orientation をそのまま渡してください"
                 )
             if int(name[1]) > self.order:
                 raise ValueError(f"{s}.coefficients の項 {name!r} は次数 {self.order} を超えます")
             _finite(f"{s}.coefficients.{name}", value)
+        if len({name[0] for name in self.coefficients}) > 1:
+            raise ValueError(
+                f"{s}.coefficients に球面調和 (y…) と立方調和 (k…) が混在しています: "
+                f"{sorted(self.coefficients)}。項の系統は相の Laue 群で決まります"
+            )
 
     def __hash__(self) -> int:
         # 係数は dict なので自動生成の hash は落ちる — 落ちると `PhaseSpec` 全体が hash できなくなる
@@ -1561,7 +1577,7 @@ class AutoRietveldResult:
     #   レイアウトは `cell_strain` と同じ (相名 → ``"h<索引>"`` → 値)。**TOPAS 経路だけが埋める**
     #   (GSAS 経路は空 — 固定の入力も GSAS は拒否する)。ゼロ点は `hist_profile[i]["Zero"]`。
     #   選択配向は `FixedPreferredOrientation.to_dict` の形 (``{"order", "coefficients"}``,
-    #   ``y00`` を除く)。段に preferred_orientation / size_strain が無く張られていない相は載らない。
+    #   0 次の ``y00``/``k00`` を除く)。段に preferred_orientation / size_strain が無く張られていない相は載らない。
     preferred_orientation: Mapping[str, Mapping[str, Mapping[str, object]]] = field(
         default_factory=dict
     )

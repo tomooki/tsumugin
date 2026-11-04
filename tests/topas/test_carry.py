@@ -94,3 +94,42 @@ def test_short_preferred_orientation_line_is_replaced_by_the_expanded_block():
         "PO_Spherical_Harmonics(po_P_h0, 4 load sh_Cij_prm { "
         "y00 !po_P_h0_c00 1.00000 y20 po_P_h0_c20 -0.06592 } )"
     )
+
+
+def test_a_cubic_block_is_carried_and_its_origin_stays_fixed_on_release():
+    """立方晶の .out (実 tc.exe の書き方: ``k00 !…_c00`` + ``k41``/``k61``/``k62``/``k81``) を持ち越せる。"""
+    from tsumugin.topas.flags import _po_line_with_coefficients
+
+    doc = _doc(extras=("PO_Spherical_Harmonics(po_P_h0, 8)",))
+    out = _OUT + (
+        "      PO_Spherical_Harmonics(po_P_h0, 8 load sh_Cij_prm {\n"
+        "\t\t\tk00   !po_P_h0_c00  1.00000\n"
+        "\t\t\tk41   po_P_h0_c41   0.16809`_0.01129\n"
+        "\t\t\tk61   po_P_h0_c61   0.18924`_0.00820\n"
+        "\t\t\tk62   po_P_h0_c62   1.12897`_774173706175.36707_LIMIT_MIN_-4.81588745\n"
+        "\t\t\tk81   po_P_h0_c81  -1.22979`_0.00909\n"
+        "\t\t\t} ) \n"
+    )
+    doc, _ = carry_refined_values(doc, out)
+    (line,) = doc.histograms[0].phase_terms["P"].extras
+    assert line == (
+        "PO_Spherical_Harmonics(po_P_h0, 8 load sh_Cij_prm { k00 !po_P_h0_c00 1.00000 "
+        "k41 po_P_h0_c41 0.16809 k61 po_P_h0_c61 0.18924 k62 po_P_h0_c62 1.12897 "
+        "k81 po_P_h0_c81 -1.22979 } )"
+    )
+    assert "k00 !po_P_h0_c00" in _po_line_with_coefficients(line, True)
+
+
+def test_series_fixed_orientation_of_a_cubic_phase_drops_the_origin():
+    """結果の ``preferred_orientation`` は ``k00`` を載せない — `FixedPreferredOrientation` へそのまま渡せる形。"""
+    from tsumugin.autorietveld.model import FixedPreferredOrientation
+    from tsumugin.topas.engine import _series_fixed_values
+
+    doc = _doc(extras=(
+        "PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm { k00 !po_P_h0_c00 1.00000 "
+        "k41 po_P_h0_c41 -0.10307 k61 po_P_h0_c61 -0.98243 } )",
+    ))
+    _, orientation, _ = _series_fixed_values(doc)
+    po = orientation["P"]["h0"]
+    assert po == {"order": 6, "coefficients": {"k41": -0.10307, "k61": -0.98243}}
+    assert FixedPreferredOrientation.from_dict(po).coefficients == po["coefficients"]

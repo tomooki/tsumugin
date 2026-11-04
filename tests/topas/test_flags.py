@@ -514,6 +514,49 @@ def test_reapplying_preferred_orientation_keeps_the_refined_block():
     )
 
 
+def test_releasing_a_cubic_block_keeps_the_origin_coefficient_fixed():
+    """立方晶の 0 次は ``k00`` (実 tc.exe の .out)。解放するとスケールと縮退するので ``!`` のまま。"""
+    frozen = (
+        "PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm { "
+        "k00 !po_P_h0_c00 1.00000 k41 !po_P_h0_c41 -0.10307 k61 !po_P_h0_c61 -0.98243 } )"
+    )
+    doc = _doc(hist=_hist(phase_terms={"P": PhaseHistogramTerms(extras=(frozen,))}))
+    assert _extras(_apply({"preferred_orientation": 6}, doc)) == (
+        "PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm { "
+        "k00 !po_P_h0_c00 1.00000 k41 po_P_h0_c41 -0.10307 k61 po_P_h0_c61 -0.98243 } )",
+    )
+
+
+def test_seeding_a_fixed_cubic_orientation_uses_the_cubic_origin():
+    """固定の立方晶の選択配向は ``k00`` を基準に書く — ``y00`` と ``k41`` を混ぜると実 tc.exe が異常終了する。"""
+    from tsumugin.topas.flags import seed_fixed_values
+    from tsumugin.topas.inp import TopasPhase
+
+    phase = TopasPhase(phase_name="P", space_group="Fm-3m", cell={},
+                       fixed_preferred_orientation=(6, (("k41", -0.1), ("k61", 0.5))))
+    (seeded,) = seed_fixed_values([_hist()], [phase])
+    assert seeded.phase_terms["P"].extras == (
+        "PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm { "
+        "k00 !po_P_h0_c00 1 k41 !po_P_h0_c41 -0.1 k61 !po_P_h0_c61 0.5 } )",
+    )
+
+
+def test_seeding_a_fixed_orientation_without_coefficients_writes_no_line():
+    """係数が無い (立方晶の 2 次 = ``k00`` だけ) なら補正は恒等的に 1 — 行を張らない。
+
+    基準の項名は係数の系統からしか決まらず、``y00`` だけの行は立方晶で実 tc.exe が異常終了する。
+    """
+    from tsumugin.topas.flags import seed_fixed_values
+    from tsumugin.topas.inp import TopasPhase
+
+    phase = TopasPhase(phase_name="P", space_group="Fm-3m", cell={},
+                       fixed_preferred_orientation=(2, ()))
+    (seeded,) = seed_fixed_values([_hist()], [phase])
+    assert "P" not in seeded.phase_terms or not any(
+        "PO_Spherical_Harmonics" in line for line in seeded.phase_terms["P"].extras
+    )
+
+
 def test_po_line_key_reads_both_the_short_and_the_refined_form():
     """再適用の判定と持ち越しの置換が同じ読み方をする (次数 4 と 40 を取り違えない)。"""
     from tsumugin.topas.flags import po_line_key

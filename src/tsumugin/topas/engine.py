@@ -38,6 +38,7 @@ from ..autorietveld.model import (
     CoordTriple,
     HistogramSpec,
     PhaseSpec,
+    SPHERICAL_HARMONIC_ORIGINS,
     RefinementStage,
     StageResult,
     ValidityReport,
@@ -816,7 +817,7 @@ def _series_fixed_values(doc: TopasDocument) -> "tuple[tuple[dict[str, float], .
                 coefficients = {
                     tokens[k]: float(tokens[k + 2])
                     for k in range(0, len(tokens) - 2, 3)
-                    if tokens[k] != "y00"
+                    if tokens[k] not in SPHERICAL_HARMONIC_ORIGINS
                 }
                 orientation.setdefault(phase_name, {})[f"h{index}"] = {
                     "order": int(match.group(1)), "coefficients": coefficients,
