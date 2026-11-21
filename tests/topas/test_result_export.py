@@ -501,7 +501,8 @@ def test_a_po_block_that_diverges_on_first_expansion_is_warned(
         recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True,
                                                    "preferred_orientation": 4}),),
     )
-    assert any("選択配向" in w and "発散" in w for w in result.validity.warnings)
+    # 結果の欄には載らない (一度も展開されていない) が、発散したパラメータ名として警告に出る
+    assert any("po_PbSO4_h0_c20" in w for w in result.validity.warnings)
 
 
 def test_mcp_dict_turns_a_diverged_po_coefficient_into_null_not_a_json_error():
@@ -1204,6 +1205,36 @@ def test_no_cif_is_built_when_nothing_is_saved(
         recipe=_STRUCTURE_STAGES[:1], save_gpx=False,
     )
     assert calls == []
+
+
+def test_cif_is_written_from_the_structure_that_was_refined_not_a_re_read(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """精密化の途中で入力 CIF が書き換えられても、精密化値は精密化に使った構造 (空間群・元素) と組む。"""
+    import shutil
+
+    cif = tmp_path / "in.cif"
+    shutil.copyfile(synthetic_cif, cif)
+
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        # 精密化の最中に誰か (cif_edit 等) が同じパスへ別の構造を書く
+        cif.write_text(cif.read_text(encoding="ascii").replace("P n m a", "P 1"), encoding="ascii")
+        out_text = _fake_out(inp_text, 20.0, {})
+
+        class R:
+            pass
+
+        run = R()
+        run.out_text, run.results_text, run.stdout = out_text, _fake_results(out_text, 20.0), ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    written = read_structure_cif(result.exported_cifs["PbSO4"])
+    assert written.spacegroup_hm.replace(" ", "") == "Pnma"
 
 
 def test_cif_carries_the_symops_topas_refined_with(fake_tc, tmp_path, synthetic_data, monkeypatch):

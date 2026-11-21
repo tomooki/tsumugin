@@ -636,6 +636,21 @@ def _profile_items(
                     floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
                     note=f"{side} は相ごと (phase_profile) に持つ — 組にできない",
                 ))
+        # 相ごとの値が片方にしか無い (相・ヒストグラム) — 黙って落とさず比較不能として名指す
+        for one, other, side in ((a, b, "b"), (b, a, "a")):
+            for phase, per_hist in one.phase_profile.items():
+                values = per_hist.get(f"h{h}")
+                if values and f"h{h}" not in other.phase_profile.get(phase, {}):
+                    out.extend(
+                        ParameterAgreement(
+                            param_class=PROFILE, key=f"{phase}.h{h}.{key}", value_a=None,
+                            value_b=None, esd_a=None, esd_b=None, delta=None, z=None, metric=None,
+                            floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
+                            note=f"{side} にはこの相の相ごとの値が無い — 組にできない",
+                        )
+                        for key in sorted(values)
+                        if key not in (other.hist_profile[h] if h < len(other.hist_profile) else {})
+                    )
         # 軸発散は TOPAS (Simple_Axial_Model [mm]) と GSAS (SH/L, 無次元) で量が違う — 組にできない
         #   ことを名指す (別々のキーなので上の照合からは黙って抜ける)
         if any(

@@ -61,7 +61,7 @@ from ..gpxstore import (
 )
 from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
-from .carry import PO_DIVERGED, carry_refined_values, po_coefficient_triples
+from .carry import carry_refined_values, po_coefficient_triples
 from .cell_layers import (
     apply_cell_layers,
     cell_displacement_reference_warnings,
@@ -88,7 +88,6 @@ from .parse import (
     limit_hits_from_out,
     named_refined_esds_from_out,
     nonfinite_refined_count,
-    spherical_harmonics_blocks_from_out,
     parse_out_metrics,
     parse_records,
     refined_values_from_out,
@@ -176,8 +175,14 @@ def _build_document(
     background_coeffs: int,
     max_cyc: int,
     seed_profile: bool = True,
+    sources: "dict[str, tuple[object, tuple[str, ...]]] | None" = None,
 ) -> TopasDocument:
-    """入力仕様から初期 (何も解放していない) 文書を組む。"""
+    """入力仕様から初期 (何も解放していない) 文書を組む。
+
+    :param sources: 渡すと相名 → (読んだ構造, 対称操作) を書き込む — 精密化後の CIF (#294) は
+        **精密化に使ったそのもの**から書く (後で CIF を読み直すと、その間に書き換えられたファイルの
+        空間群・元素と精密化値を組み合わせうる; 読み直しの I/O も無い)
+    """
     from ..autorietveld.cif_normalize import read_structure_cif
 
     from ..site_symmetry import orbit_size
@@ -190,6 +195,8 @@ def _build_document(
         #   Sg/<sg>.sg に一般位置を書くので、そこから補完する (権威的な供給元)。
         #   書き出す CIF (#294) と同じ供給元 (`result_export.source_symops`)。
         sg, symops = source_symops(structure)
+        if sources is not None:
+            sources[spec.phase_name] = (structure, symops)
         _check_po_harmonic_family(spec, sg, symops)
         phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
         # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
@@ -522,6 +529,7 @@ def run_topas_rietveld(
 
     with tempfile.TemporaryDirectory(prefix="tsumugin-topas-") as tmp:
         work = Path(tmp)
+        sources: dict[str, tuple[object, tuple[str, ...]]] = {}  # 精密化に使った構造 (CIF の書き出し用)
         try:
             doc = _build_document(
                 histograms,
@@ -530,6 +538,7 @@ def run_topas_rietveld(
                 background_coeffs=background_coeffs,
                 max_cyc=max_cyc,
                 seed_profile=seed_profile,
+                sources=sources,
             )
         except TsumuginError:
             raise  # 相仕様の拒否・対称操作の補完失敗などは既にドメインエラー
@@ -621,7 +630,6 @@ def run_topas_rietveld(
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
-        po_divergence: dict[str, str] = {}  # 選択配向の名前 → 発散の警告 (解消するまで残す)
         # 発散した名前 (受理した run で非有限、その後の受理 run で有限に戻っていない)。後の段で凍結
         #   されても「固定した値」と読ませない (#294)
         open_diverged: set[str] = set()
@@ -680,7 +688,6 @@ def run_topas_rietveld(
                     #   preferred_orientation に載らないので、持ち越しの警告を validity にも渡す。
                     #   後の段で選択配向を凍結しても発散は解消しない — 後の受理段がそのブロックを
                     #   有限の値で精密化するまで警告を残す。
-                    _track_po_divergence(po_divergence, carry_warnings, run.out_text)
                     open_diverged -= set(named_refined_esds_from_out(run.out_text))
                     open_diverged |= diverged_names_from_out(run.out_text)
                     if carry_warnings:
@@ -898,6 +905,7 @@ def run_topas_rietveld(
                 ledger=ledger,
                 in_project=not export_cif_dir,
                 diverged_names=open_diverged,
+                sources=sources,
             )
             if cif_dir
             else {}
@@ -919,23 +927,8 @@ def run_topas_rietveld(
             doc, refined_esds, open_diverged
         )
         profiles = profile_maps(doc, refined_esds, open_diverged)
-        diverged_warnings = (
-            *_diverged_value_warnings(profiles, crystallite_size_nm, preferred_orientation),
-            # 係数が一度も展開されていないブロックだけ (展開済みなら係数の名前で上の警告に出る — 二重にしない)
-            *(
-                warning for name, warning in po_divergence.items()
-                if not any(
-                    name == f"po_{_slug(phase)}_{hkey}"
-                    for phase, per_hist in preferred_orientation.items()
-                    for hkey in per_hist
-                )
-            ),
-            # 構造 (座標・占有率・格子 …) を含む発散した精密化値の全体 — 上の欄に現れない値も黙らない
-            *(
-                ("発散した (TOPAS が非有限を返した) 精密化値: " + ", ".join(sorted(open_diverged))
-                 + " — 結果・CIF の該当値は精密化値ではありません",)
-                if open_diverged else ()
-            ),
+        diverged_warnings = _diverged_value_warnings(
+            profiles, crystallite_size_nm, preferred_orientation, open_diverged
         )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(
@@ -995,35 +988,18 @@ def run_topas_rietveld(
         )
 
 
-def _track_po_divergence(
-    open_warnings: "dict[str, str]", carry_warnings: "Sequence[str]", out_text: str
-) -> None:
-    """受理した段の持ち越しの警告と .out から、発散した選択配向の警告の一覧を更新する。
-
-    この段の .out で**解放した係数があり**全係数が有限のブロックは解消 (前の段の発散の警告を消す)、
-    この段で発散したブロックは警告を足す。凍結した (全係数 ``!``) ブロック・.out に無いブロックは
-    前の状態のまま — 凍結は発散を解消しない。
-    """
-    for name, line in spherical_harmonics_blocks_from_out(out_text).items():
-        triples = po_coefficient_triples(line) or []
-        refined_here = any(not coefficient.startswith("!") for _, coefficient, _ in triples)
-        if refined_here and not any(map(is_nonfinite_token, line.split())):
-            open_warnings.pop(name, None)
-    for warning in carry_warnings:
-        if warning.startswith(PO_DIVERGED):
-            open_warnings[warning[len(PO_DIVERGED):].split(" ", 1)[0]] = warning
-
-
 def _diverged_value_warnings(
     profiles: ProfileMaps,
     crystallite_size_nm: "Mapping[str, Mapping[str, float]]",
     preferred_orientation: "Mapping[str, Mapping[str, Mapping[str, object]]]",
+    diverged_names: "frozenset[str] | set[str]" = frozenset(),
 ) -> "tuple[str, ...]":
-    """解放したのに発散した (NaN の) プロファイル・結晶子サイズを validity の警告にする (#294)。
+    """発散 (TOPAS が非有限を返した) を **1 つの** validity の警告にする (#294)。
 
-    ② では null になる。null を系列の固定値 (``fixed_zero_deg`` / ``fixed_crystallite_size_nm``) へ
-    そのまま渡すと「固定しない」(既定) と読まれ、各フレームが黙って自分の値を精密化する —
-    値の欄だけでなく警告で「この値は使えない」と知らせる。
+    結果の欄 (null になったプロファイル・選択配向・結晶子サイズ) と、パラメータ名 (構造の値・一度も
+    展開されていない選択配向の係数など、結果の欄に現れないものも含む; 後の段で凍結したものも残る) を
+    並べる。② では null — 系列の固定値 (``fixed_zero_deg`` 等) へそのまま渡すと「固定しない」(既定) と
+    読まれ、各フレームが黙って自分の値を精密化するので、値の欄だけでなく警告で知らせる。
     """
     found = [
         f"h{index}.{key}"
@@ -1051,15 +1027,15 @@ def _diverged_value_warnings(
         for hkey, value in per_hist.items()
         if math.isnan(value)
     ]
-    if not found:
+    if not found and not diverged_names:
         return ()
     return (
-        "TOPAS が有限の値を返さなかった (発散した) 量があります (結果では null; 後の段で凍結した"
-        "ものを含む): "
-        + ", ".join(sorted(set(found)))
-        + "。系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation)"
-        " へ渡さないこと — null は"
-        " 「固定しない」と読まれ、各フレームがその量を精密化します",
+        "TOPAS が有限の値を返さなかった (発散した) 量があります (後の段で凍結したものを含む)。"
+        f" 結果の欄 (null): {', '.join(sorted(set(found))) or '—'}"
+        f" / パラメータ: {', '.join(sorted(diverged_names)) or '—'}"
+        "。結果・CIF の該当値は精密化値ではありません (発散した構造の値がある相の CIF は書きません)。"
+        "系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation) へ"
+        "渡さないこと — null は「固定しない」と読まれ、各フレームがその量を精密化します",
     )
 
 

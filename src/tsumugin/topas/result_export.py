@@ -423,11 +423,14 @@ def export_refined_cifs(
     ledger: object | None = None,
     in_project: bool = False,
     diverged_names: "frozenset[str] | set[str]" = frozenset(),
+    sources: "Mapping[str, tuple[Structure, tuple[str, ...]]] | None" = None,
 ) -> dict[str, str]:
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
 
     :param diverged_names: 発散した (非有限を返した) パラメータ名。相の名前で始まるものがあれば
         その相の CIF は書かない (発散した座標・格子などを出発値のまま「精密化後」と名乗らない)
+    :param sources: 相名 → (精密化に使った構造, 対称操作)。渡せば CIF を読み直さない (精密化の後に
+        ファイルが書き換えられても、精密化値と別の空間群・元素を組み合わせない)
     :param in_project: True = 成果物の中へ書く — 名前は ``refined_<相>.cif`` で上書きする (回し直しで
         古い CIF を残さない)。False = ``export_cif_dir`` — ``<相>.cif`` で既存を上書きせず ``-1`` …
         (GSAS と同じ)
@@ -470,7 +473,11 @@ def export_refined_cifs(
             )
             if lost:
                 raise ValueError(f"発散した精密化値があるので精密化後の構造を書きません: {lost}")
-            source = read_structure_cif(spec.structure_path)
+            # 精密化に使った構造と対称操作 (`engine._build_document` が渡す)。無ければ読む (単体の呼び出し)
+            source, symops = (sources or {}).get(name) or (None, None)
+            if source is None:
+                source = read_structure_cif(spec.structure_path)
+                symops = source_symops(source)[1]
             by_label = {atom.label: atom for atom in source.atoms}
             cell = refined_cells.get(name)
             if cell is None or len(cell) < 6:
@@ -500,7 +507,7 @@ def export_refined_cifs(
                 alpha=float(cell[3]), beta=float(cell[4]), gamma=float(cell[5]),
                 atoms=tuple(atoms),
                 # 精密化と同じ供給元 (`engine._build_document` も `source_symops` を使う)。
-                symops=source_symops(source)[1],
+                symops=symops,
             )
             def write(target: Path, structure=structure, name=name, phase=phase) -> None:
                 # 標準不確かさも書く (esd を伴わない精密化値は出版できない; GSAS の export_CIF と同じ)

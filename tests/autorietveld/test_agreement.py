@@ -413,6 +413,18 @@ def test_profiles_held_per_histogram_vs_per_phase_are_named_incomparable():
     assert profile.n_incomparable == 1
 
 
+def test_a_phase_profile_present_on_one_side_only_is_named_incomparable():
+    """片方にだけ相ごとの値がある相 (相 B の TCHZ が片方にしか無い) を黙って落とさない。"""
+    a, b = _result(), _result()
+    both = {"A": {"h0": {"U": 1.0}}}
+    a = AutoRietveldResult(**{**a.__dict__, "hist_profile": ({"Zero": 0.0},),
+                               "phase_profile": {**both, "B": {"h0": {"U": 2.0, "W": 0.1}}}})
+    b = AutoRietveldResult(**{**b.__dict__, "hist_profile": ({"Zero": 0.0},), "phase_profile": both})
+    pair = _cmp(a, b)
+    profile = next(c for c in pair.classes if c.param_class == "profile")
+    assert profile.n_incomparable == 2
+
+
 def test_axial_divergence_of_the_two_engines_is_named_incomparable():
     """TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L は同じ役の別の量 — 黙って落とさない。"""
     a, b = _result(), _result()

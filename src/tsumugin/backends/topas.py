@@ -98,12 +98,11 @@ def _parse_structure(path: str, mtime_ns: int, size: int) -> "tuple[object, tupl
     単位胞に存在しない原子を含む** (#180 で避けた「捏造構造で走る」と同型)。
     """
     from ..autorietveld.cif_normalize import read_structure_cif
-    from ..topas.structure import to_topas_spacegroup
-    from ..topas.symmetry import ensure_symops
+    from ..topas.result_export import source_symops
 
     structure = read_structure_cif(path)
-    spacegroup = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
-    return structure, ensure_symops(spacegroup, structure.symops)
+    # 空間群と対称操作の供給元は TOPAS エンジン・CIF の書き出しと共有 (`source_symops`)
+    return structure, source_symops(structure)[1]
 
 
 def _read_structure(path: str) -> "tuple[object, tuple[str, ...]]":

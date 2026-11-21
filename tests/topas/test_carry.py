@@ -174,27 +174,6 @@ def test_a_diverged_block_without_a_previous_expansion_is_not_carried():
     assert not [name for name in unplaced if name.startswith("po_")]
 
 
-def test_po_divergence_stays_warned_until_a_later_run_refines_the_block():
-    """後の段で選択配向を凍結しても発散は解消しない — 有限の値で精密化されるまで警告を残す。"""
-    from tsumugin.topas.carry import PO_DIVERGED
-    from tsumugin.topas.engine import _track_po_divergence
-
-    open_warnings: dict[str, str] = {}
-    _track_po_divergence(open_warnings, [f"{PO_DIVERGED}po_P_h0 (前段の値が無いので持ち越しません)"], "")
-    frozen = (
-        "PO_Spherical_Harmonics(po_P_h0, 4 load sh_Cij_prm { y00 !po_P_h0_c00 1.0 "
-        "y20 !po_P_h0_c20 0.1 } )"
-    )
-    _track_po_divergence(open_warnings, [], _OUT + frozen)
-    assert "po_P_h0" in open_warnings, "凍結した段で発散の警告を消した"
-    refined = (
-        "PO_Spherical_Harmonics(po_P_h0, 4 load sh_Cij_prm { y00 !po_P_h0_c00 1.0 "
-        "y20 po_P_h0_c20 0.1`_0.01 } )"
-    )
-    _track_po_divergence(open_warnings, [], _OUT + refined)
-    assert "po_P_h0" not in open_warnings
-
-
 def test_series_fixed_orientation_of_a_cubic_phase_drops_the_origin():
     """結果の ``preferred_orientation`` は ``k00`` を載せない — `FixedPreferredOrientation` へそのまま渡せる形。"""
     from tsumugin.autorietveld.model import FixedPreferredOrientation
