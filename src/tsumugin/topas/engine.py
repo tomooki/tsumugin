@@ -315,8 +315,9 @@ def _metrics(run_out: str, results_text: str) -> "tuple[float, float, int]":
     gof = metrics.get("gof", records.scalars.get("gof", float("inf")))
     # 解放パラメータ数は .out で値にバッククォートの印が付いたものの個数で数える (``value`_esd``、
     #   do_errors 無しなら ``value```)。同じ印を持つ MVW の報告値と末尾の相関行列は
-    #   `refined_values_from_out` が除く。
-    n_params = len(refined_values_from_out(run_out))
+    #   `refined_values_from_out` が除く。発散した (非有限を返した) 名前付きの値も解放した母数なので
+    #   数える (有限の値しか読まない側から抜けると、発散した fit の BIC の罰が小さくなる)。
+    n_params = len(refined_values_from_out(run_out)) + len(diverged_names_from_out(run_out))
     return float(rwp), float(gof), int(n_params)
 
 

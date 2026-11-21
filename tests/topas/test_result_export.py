@@ -595,7 +595,7 @@ def test_exported_cif_carries_the_standard_uncertainties(
     # 偽 .out の esd は 0.001 → 先頭が 1 なので 2 桁の su
     assert "_cell_length_a 8.4821(10)" in text
     pb = next(line for line in text.splitlines() if line.startswith("Pb "))
-    assert "0.1879(10)" in pb  # 1/3 等の近くでない座標は 1〜2 桁の su の慣習のまま
+    assert "0.18790(100)" in pb  # 座標は常に 5 桁以上 (su は同じ単位)
     # 読み手は括弧を捨てて読む (往復できる)
     assert read_structure_cif(result.exported_cifs["PbSO4"]).a == pytest.approx(8.4821)
 
@@ -611,16 +611,27 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(1.0, 0.0195) == "1.00(2)"  # 丸めで 20 になったら 1 桁減らす
     assert _su_token(123.4, 25.0) == "123(25)"  # su ≥ 10 は整数の位
     assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 1/3 の近くは 5 桁
-    assert _su_token(0.12345, 0.003, min_decimals=5) == "0.123(3)"  # それ以外は慣習のまま
-    assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.1235(2)"
+    assert _su_token(0.12345, 0.003, min_decimals=5) == "0.12345(300)"  # 座標は常に 5 桁以上
+    assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.12345(20)"
     assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25120(2000)"  # 0.25(2) も 1/4 と読まれる
     assert _su_token(0.12502, 0.0003, min_decimals=5) == "0.12502(30)"  # 1/8 (Fd-3m の 32e 等)
-    assert _su_token(0.2512, 0.2, min_decimals=5) == "0.3(2)"  # su ≥ 0.05 は対象外
+    assert _su_token(0.4812, 0.3, min_decimals=5) == "0.48120(30000)"  # 0.5(3) と書かない
     assert _su_token(0.2502, 0.002, min_decimals=5) == "0.25020(200)"  # 0.250 は 1/4 と読まれる
     # 1/3 の近くは su が大きくても 5 桁 (0.333(2) は SytSym が 1/3 と読み多重度が変わる)
     assert _su_token(0.3331, 0.002, min_decimals=5) == "0.33310(200)"
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
     assert _su_token(0.25, None) is None
+
+
+def test_a_diverged_parameter_still_counts_as_a_varied_parameter():
+    """発散した値は有限の値として読まないが、解放した母数の数 (BIC の罰) からは抜かない。"""
+    out = (
+        "r_p 1 r_wp 5 r_exp 4 gof 1.2\n"
+        " prm ze0 -nan(ind)` min -1\n a P_a 8.48`_0.0001\n"
+        " TCHZ_Peak_Type(pku0_P, 1.#QNAN0`, pkv0_P, 0.01`_0.001)\n"
+    )
+    _, _, n_params = eng._metrics(out, "")
+    assert n_params == 4
 
 
 def test_msvc_non_finite_values_do_not_become_parameters():
