@@ -287,8 +287,8 @@ def _collect_appearances(
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
-            if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
-                continue
+            if not float(fr.phase_fractions.get(nm, 0.0)) > 0.0:
+                continue  # 0 以下・決まっていない (NaN, #294) は出現と数えない
             seen.add(nm)
             onset = onsets.get(nm, fr.frame_index)
             onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr

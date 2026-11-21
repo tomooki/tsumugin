@@ -478,3 +478,24 @@ class TestAnchorAB:
         runner._fr318_charge_constraint = _cfg()  # type: ignore[attr-defined]
         res = run_sequential_rietveld(frames, [spec], runner=runner)  # config に cc なし
         assert any("エンジン側の設定が無効" in w for w in res.warnings)
+
+
+class TestDivergedInputs:
+    """発散した占有率・重量分率 (TOPAS は NaN, #294) を欠けと同じく扱う — x_XRD を黙って null にしない。"""
+
+    def test_a_diverged_occupancy_warns_like_a_missing_one(self) -> None:
+        r = frame_alkali_report(
+            tc=_tc(1.9), cfg=_cfg(), phase_names=["mono"],
+            atom_occupancy={"mono": {"K": float("nan")}},
+            atom_multiplicity={"mono": {"K": 4.0}},
+        )
+        assert r.x_xrd is None and any("発散" in w for w in r.warnings)
+
+    def test_diverged_weight_fractions_warn(self) -> None:
+        r = frame_alkali_report(
+            tc=_tc(1.5), cfg=_cfg(), phase_names=["mono", "cubic"],
+            atom_occupancy={"mono": {"K": 0.972}, "cubic": {"K": 0.5}},
+            atom_multiplicity={"mono": {"K": 4.0}, "cubic": {"K": 8.0}},
+            phase_weight_fractions={"mono": float("nan"), "cubic": float("nan")},
+        )
+        assert r.x_xrd is None and any("重量分率が発散" in w for w in r.warnings)

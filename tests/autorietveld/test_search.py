@@ -776,3 +776,11 @@ def test_a_one_sided_diverged_axis_is_a_cell_disagreement():
     assert [d.split()[0] for d in _cell_disagreements(a, b, 1e-4)] == ["ph.a"]
     both = _result(9.0, cells={"ph": (float("nan"), 10.0, 10.0, 90.0, 90.0, 90.0)})
     assert _cell_disagreements(b, both, 1e-4) == ()
+
+
+def test_a_one_sided_undetermined_fraction_is_a_disagreement():
+    from tsumugin.autorietveld.search import _fraction_disagreements
+
+    a = _result(9.0, fractions={"A": 0.7, "B": 0.3})
+    b = _result(9.0, fractions={"A": float("nan"), "B": float("nan")})
+    assert [d.split()[0] for d in _fraction_disagreements(a, b, 0.05)] == ["A", "B"]

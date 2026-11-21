@@ -360,3 +360,15 @@ def test_seed_pinned_and_frozen_can_overlap_intentionally():
     assert frozen == {2}
     assert pinned & frozen == {2}, "重複は意図的 (両方の主張が真)"
     assert sorted(pinned | frozen) == [1, 2], "③ は union して repair_frames へ渡す"
+
+
+def test_a_leading_undetermined_fraction_does_not_silence_the_oscillation_check():
+    """先頭フレームの分率が決まっていない (尺度が発散した TOPAS は NaN, #294) と全ての差が NaN になって
+    検出が系列ごと止まっていた — 決まっていない値は飛ばす。"""
+    tetra = [float("nan"), 0.42, 0.17, 0.70, 0.04, 0.63]
+    frames = tuple(
+        _frame(i, {"cubic": 1.0 - t, "tetra": t}, phase_names=("cubic", "tetra"))
+        for i, t in enumerate(tetra)
+    )
+    report = flag_nonmonotonic_fraction(SequentialRietveldResult(frames=frames), "tetra")
+    assert report.turning_points > 2 and report.flagged is True

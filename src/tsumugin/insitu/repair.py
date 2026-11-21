@@ -200,10 +200,16 @@ def detect_discontinuities(
             names = set(f.phase_fractions) | set(left.phase_fractions) | set(right.phase_fractions)
             for name in sorted(names):
                 cur = float(f.phase_fractions.get(name, 0.0))
-                lf = float(left.phase_fractions.get(name, 0.0))
-                rf = float(right.phase_fractions.get(name, 0.0))
-                neighbour_mean = 0.5 * (lf + rf)
-                if abs(cur - neighbour_mean) > frac_delta:
+                neighbours = [
+                    v for v in (float(left.phase_fractions.get(name, 0.0)),
+                                float(right.phase_fractions.get(name, 0.0)))
+                    if math.isfinite(v)
+                ]
+                # このフレームの分率が決まっていない (尺度が発散した TOPAS は NaN, #294) のは修復の
+                #   候補。発散した隣は平均から外す (NaN の比較は常に偽で検出が黙って止まる)
+                if not math.isfinite(cur) or (
+                    neighbours and abs(cur - sum(neighbours) / len(neighbours)) > frac_delta
+                ):
                     reasons.append("fraction_deviation")
                     break
 

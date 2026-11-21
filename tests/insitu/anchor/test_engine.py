@@ -248,3 +248,19 @@ def test_anchored_frames_carry_the_refined_cifs_and_fit_patterns():
     assert [f.fit_pattern_paths for f in res.frames] == [
         (f"runs/f{i}.xye/fit_h0.txt",) for i in range(3)
     ]
+
+
+def test_an_undetermined_fraction_is_not_an_appearance():
+    """分率が決まっていない (NaN, #294) フレームを出現 (onset) と数えない。"""
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+    from tsumugin.insitu.model import FrameRietveldResult
+
+    def frame(i, frac):
+        return FrameRietveldResult(
+            frame_index=i, axis_value=float(i), data_path=f"f{i}", rwp=8.0, gof=1.0,
+            refined_cells={}, phase_fractions={"base": 1.0, "new": frac}, phase_names=("base", "new"),
+        )
+
+    frames = (frame(0, float("nan")), frame(1, 0.2))
+    appearances = _collect_appearances(frames, (), frozenset({"base"}), {})
+    assert [a.frame_index for a in appearances] == [1]

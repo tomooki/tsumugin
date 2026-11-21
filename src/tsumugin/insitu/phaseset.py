@@ -395,6 +395,9 @@ def _count_turning_points(values: tuple[float, ...], min_amplitude: float) -> in
     :param min_amplitude: 方向転換とみなす最小の戻り幅 (ピーク-トラフ振幅)
     :returns: turning point 数
     """
+    # 発散した (決まっていない) 値 (TOPAS は NaN, #294) は飛ばす — 先頭が NaN だと全ての差が NaN に
+    #   なり、検出が系列ごと黙って止まる
+    values = [v for v in values if math.isfinite(float(v))]
     n = len(values)
     if n < 3:
         return 0

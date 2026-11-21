@@ -776,3 +776,13 @@ def test_repair_carries_the_cifs_and_fit_patterns_of_the_adopted_trial():
     report = repair_isolated(frames, result, [ALPHA], runner, disc, ledger=Ledger())
     assert dict(report.repairs[0].exported_cifs) == {"alpha": "runs/repair-f2/refined_alpha.cif"}
     assert report.repairs[0].fit_pattern_paths == ("runs/repair-f2/fit_h0.txt",)
+
+
+def test_an_undetermined_fraction_is_a_repair_candidate_and_does_not_hide_its_neighbours():
+    """分率が決まっていない (尺度が発散した TOPAS は NaN, #294) フレームは修復の候補。隣の偏差は
+    NaN の隣を平均から外して見る (NaN の比較は常に偽で検出が黙って止まっていた)。"""
+    nan = float("nan")
+    fracs = [0.5, 0.5, nan, 0.9, 0.5, 0.5]
+    frames = tuple(_frame(i, 8.0, {"alpha": f}) for i, f in enumerate(fracs))
+    found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
+    assert 2 in found and 3 in found

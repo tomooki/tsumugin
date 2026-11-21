@@ -339,8 +339,10 @@ def frame_alkali_report(
         var = 0.0
         ok = True
         for lb, spec_m in zip(spec.site_labels, spec.multiplicities):
-            if lb not in occ:
-                warnings.append(f"{p}/{lb}: 占有率が結果にありません — xᵢ を算出できません")
+            if lb not in occ or not math.isfinite(float(occ[lb])):
+                # 欠けと発散 (TOPAS は NaN, #294) を同じく扱う — NaN を足すと x_XRD が黙って null になる
+                what = "結果にありません" if lb not in occ else "発散しました (有限でない)"
+                warnings.append(f"{p}/{lb}: 占有率が{what} — xᵢ を算出できません")
                 ok = False
                 break
             m = float(mult.get(lb, spec_m))  # GSAS 実値優先、無ければ spec
@@ -367,6 +369,12 @@ def frame_alkali_report(
     else:
         w = dict(phase_weight_fractions or {})
         fw = {p: cfg.formula_weights.get(p) for p in per_phase}
+        if not all(math.isfinite(float(w[p])) for p in per_phase if p in w):
+            # 尺度が発散した TOPAS は全相の重量分率が NaN (#294) — 欠けと同じく見送る (理由を残す)
+            warnings.append("重量分率が発散した (有限でない) ためモル平均 x_XRD を算出できません")
+            return AlkaliFrameReport(
+                x_echem=x_echem, per_phase=per_phase, warnings=tuple(warnings)
+            )
         if any(v is None for v in fw.values()) or not w:
             missing = [p for p, v in fw.items() if v is None]
             if missing:

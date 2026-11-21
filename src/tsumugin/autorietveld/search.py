@@ -634,7 +634,10 @@ def _fraction_disagreements(
     out: list[str] = []
     for name in sorted(set(a.phase_fractions) & set(b.phase_fractions)):
         x, y = float(a.phase_fractions[name]), float(b.phase_fractions[name])
-        if math.isfinite(x) and math.isfinite(y) and abs(x - y) > abs_tol:
+        # 片方だけ決まっていない (尺度が発散した TOPAS は NaN, #294) のは一致でない
+        if math.isfinite(x) != math.isfinite(y) or (
+            math.isfinite(x) and math.isfinite(y) and abs(x - y) > abs_tol
+        ):
             out.append(f"{name} {x:.3f} vs {y:.3f}")
     return tuple(out)
 
