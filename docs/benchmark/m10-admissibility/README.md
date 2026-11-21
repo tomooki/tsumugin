@@ -14,7 +14,8 @@
   size/mustrain, `bound_size_strain`) で。M10 と同じ固定母数 BIC (`frame_bic`) の差 ΔBIC = 2 相 − 1 相と、
   2 相側への `frame_inadmissibility` を記録。
 - 再現: `PYTHONPATH=src CAL_MISMATCH=amorphous_hump python docs/benchmark/m10-admissibility/calib_admissibility.py <out>`
-  (`CAL_MISMATCH=` で clean)。生の行は `rows_clean.json` / `rows_amorphous_hump.json`。
+  (`CAL_MISMATCH=` で clean)。既定の格子 (6 水準 × 種 4) で `<out>/rows_<条件>.json` を書く。コミット済みの生の行は
+  `rows_clean.json` / `rows_amorphous_hump.json`。
 
 ## 結果 (FeS2 を含む 2 相パスが admissible だった数 / 4)
 

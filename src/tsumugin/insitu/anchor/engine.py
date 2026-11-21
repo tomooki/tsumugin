@@ -22,8 +22,11 @@ from ..model import (
     PhaseAppearance,
     SequentialRietveldResult,
 )
+import dataclasses
+
+from .admissibility import frame_inadmissibility
 from .extract import AnchorRunner, Identifier, extract_anchors
-from .model import Anchor, AnchorConfig
+from .model import Anchor, AnchorConfig, CrossoverChoice
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
 from .select import assemble_path, select_crossover
 
@@ -47,7 +50,33 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
         gpx_path=anchor.gpx_path,
         project_path=anchor.project_path,
         backend=anchor.backend,
+        crystallite_size_nm=dict(anchor.crystallite_size_nm),
     )
+
+
+def _anchor_inadmissibility(anchor: Anchor, cfg: AnchorConfig) -> tuple[str, ...]:
+    """アンカーフレーム自身の admissibility (#290)。格子はアンカー自身が基準なので検めない。
+
+    アンカーは区間の出発値であり、ゴースト相がアンカーの相集合に入っていると区間ではなく
+    **アンカーフレームそのもの**に残る (区間側の検査だけでは素通りする)。
+    """
+    if anchor.fallback and not anchor.rwp < float("inf"):
+        return ()
+    specs = {sp.phase_name: sp for sp in anchor.phase_specs}
+    return frame_inadmissibility(_anchor_frame_result(anchor), {}, cfg, specs)
+
+
+def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
+    """採用経路の「収束せず」を (前方/後方の両方とも非許容, 許容な側を採れなかった) に分ける。
+
+    crossover は 1 回しか許されないので、反対側が許容でも採れないフレームがある。それを
+    「どちらも満たさない」と呼ぶと、③ は許容な fit があるフレームまで疑い直すことになる。
+    """
+    fwd = {r["frame"] for r in choice.rejected if r["direction"] == "forward"}
+    bwd = {r["frame"] for r in choice.rejected if r["direction"] == "backward"}
+    both = fwd & bwd
+    return (sorted(j for j in choice.unconverged if j in both),
+            sorted(j for j in choice.unconverged if j not in both))
 
 
 def _failed_frame(frame: FrameSpec, i: int) -> FrameRietveldResult:
@@ -203,6 +232,20 @@ def _run_anchored_sequential(
 
     # frame_index → FrameRietveldResult (アンカー + 採用内側フレーム)
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
+    # #290: アンカーフレーム自身も検める (ゴーストがアンカーの相集合に入ると区間側では見えない)
+    for a in anchors:
+        reasons = _anchor_inadmissibility(a, cfg)
+        if not reasons:
+            continue
+        assembled[a.frame_index] = dataclasses.replace(
+            assembled[a.frame_index], inadmissible=reasons
+        )
+        ledger.append("m10_anchor_inadmissible", {"frame": a.frame_index, "reasons": list(reasons)})
+        warnings.append(
+            f"anchor@{a.frame_index}: admissibility (#290) — アンカーの fit が条件を満たしません"
+            f" ({', '.join(reasons)})。「収束せず」として印を付けました (frames[].inadmissible)。"
+            "このアンカーの相集合/格子は区間の出発値なので、anchor_table を見直してください"
+        )
     onsets: dict[str, int] = {}  # 新相 → onset フレーム (crossover 由来)
 
     def run_pass(task: "tuple[object, str]") -> "tuple[dict, list[str]]":
@@ -236,19 +279,28 @@ def _run_anchored_sequential(
                 for r in choice.rejected
             ],
             "unconverged_frames": sorted(choice.unconverged),
+            "moved_frames": list(choice.moved_frames),
         })
         span = f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]"
-        if choice.admissibility == "moved":
+        if choice.moved_frames:
             warnings.append(
-                f"{span}: admissibility (#290) が BIC 最良の経路を棄却しました — 非許容フレーム"
-                f" {sorted({r['frame'] for r in choice.rejected})} (結晶子サイズ/格子のずれ/"
+                f"{span}: admissibility (#290) が BIC/Rwp 最良の経路を棄却し、フレーム"
+                f" {list(choice.moved_frames)} の採用方向を変えました (結晶子サイズ/格子のずれ/"
                 "有意性)。理由は crossovers[].rejected"
             )
-        elif choice.admissibility == "unconverged":
+        if choice.unconverged:
+            neither, forced = unconverged_split(choice)
+            detail = []
+            if neither:
+                detail.append(f"前方/後方のどちらも条件を満たさない: {neither}")
+            if forced:
+                detail.append(
+                    f"crossover が 1 回しか許されないため許容な側を採れなかった: {forced}"
+                )
             warnings.append(
-                f"{span}: admissibility (#290) — フレーム {sorted(choice.unconverged)} は前方/後方の"
-                "どちらのパスも条件を満たさず「収束せず」です (frames[].inadmissible)。"
-                "相集合・相分率を結論に使わず、相集合そのものを見直してください"
+                f"{span}: admissibility (#290) — 採用経路のフレーム {sorted(choice.unconverged)} は"
+                f"条件を満たさず「収束せず」です ({'; '.join(detail)}; frames[].inadmissible)。"
+                "相集合・相分率を結論に使わず、相集合/アンカーを見直してください"
             )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い
         if choice.bond_gate == "moved":
@@ -264,7 +316,11 @@ def _run_anchored_sequential(
                 "(FR-335) の僅差帯で結合妥当な経路が 1 つもありません。bic 最良を保持しましたが、"
                 "**採用経路の構造は物理的に疑わしい** — 相集合そのものを見直してください"
             )
-        if choice.onset_frame is not None and seg.right is not None:
+        # 「収束せず」のフレームを onset にしない (appearance は次の許容フレームから取る)
+        if (
+            choice.onset_frame is not None and seg.right is not None
+            and choice.onset_frame not in choice.unconverged
+        ):
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
             ):

@@ -412,19 +412,24 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 | 条件 (`anchor_config` のキー) | 既定 | 意味 |
 |---|---|---|
 | `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm。`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない (意図したナノ相) |
-| `max_cell_drift` | 0.05 | 格子長 a,b,c がパスの出発値 (前方=左アンカー / 後方=右アンカーの精密化格子) から ±5% 以内 |
+| `max_cell_drift` | 0.05 | 格子長 a,b,c が区間を挟むアンカーの精密化格子の**どちらか**から ±5% 以内 |
 | `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 多相なら各相の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
 | `require_frame_validity` | false | `validity_passed` も課す (#210)。`check_validity` は格子を CIF 値と比べるので operando では既定 OFF |
 | `admissibility` | true | false で旧挙動 (BIC だけ) |
 
-- 読み方: `crossovers[].admissibility` = `"kept"` (影響なし) / `"moved"` (BIC 最良を棄却して経路を変えた) /
-  `"unconverged"` (前方/後方のどちらも満たさないフレームがある)。**不採用の理由は
-  `crossovers[].rejected` (`{frame, direction, reasons}`)** — `size:<相>=…` / `cell_drift:<相>.a=…` /
-  `insignificant:<相>=…` / `validity_failed` / `refine_failed`。
+- 読み方: `crossovers[].admissibility` = `"kept"` (影響なし) / `"moved"` (BIC 最良を棄却して経路を変えた;
+  動いたフレームは `moved_frames`) / `"unconverged"` (採用経路に条件を満たさないフレームが残った)。
+  **不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`)** — `size:<相>=…` /
+  `cell_drift:<相>.a=…` / `insignificant:<相>=…` / `validity_failed` / `refine_failed`。
 - **`frames[i].inadmissible` が空でないフレームは「収束せず」**。M10 は黙って BIC 最良を採らず、採った
-  結果に理由を付けて返す。**そのフレームの相集合・相分率を結論 (相図・相分率 vs 時間) に使わない**。
-  `crossovers[].unconverged_frames` にも同じフレームが並ぶ。連続して出るなら相集合そのものを疑う
-  (手順 5 の `check_phase_set`、アンカーの相集合の見直し)。
+  結果に理由を付けて返す。**そのフレームの相集合・相分率を結論 (相図・相分率 vs 時間) に使わない**
+  (`parametric_fit` の転移推定はこのフレームを自動で除く)。区間の前方/後方の両方とも非許容のほか、
+  crossover が 1 回しか許されないため許容な側を採れなかったフレーム (`rejected` に片方向しか無い)
+  と、**アンカーフレーム自身** (相集合にゴーストが入ったアンカー; `warnings` に `anchor@<i>`) も入る。
+  連続して出るなら相集合そのものを疑う (手順 5 の `check_phase_set`、`anchor_table` の見直し)。
+- 格子のずれは区間を挟むアンカーの**どちらか**から測る (区間内の正当な伸縮は両端の間にある)。端点区間
+  (最初/最後のアンカーの外) は片方しか無いので、そこで格子が 5% 以上正当に動く系列はアンカーを足す。
+- 閾値は**分率**で書く (`0.01` = 1 wt%)。1 以上は百分率の取り違えとして error dict になる。
 - **真の相でも弾かれることがある**: 発散した fit (サイズが下限クランプ 1 nm・mustrain 負) は相が実在
   しても非許容になる (合成データで実測)。そのときの対処は閾値を緩めることではなく、レシピ (サイズ/歪の
   解放順・`bound_size_strain`) や出発値を直すこと。真に 5 nm 未満のナノ相を扱うなら

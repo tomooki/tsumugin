@@ -485,11 +485,13 @@ class FrameRietveldResult:
     :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最小)。GSAS は
         `AutoRietveldResult.hap_size` (µm) を、TOPAS は ``crystallite_size_nm`` (``CS_L``) を換算する。
         相ごと欠落 = 取れなかった (スタブ・失敗フレーム)。M10 の admissibility (#290) の入力。
-    :param inadmissible: M10 の相ごとの admissibility (#290) で**このフレームが満たさなかった条件**
+    :param inadmissible: M10 の相ごとの admissibility (#290) で**採用した fit が満たさなかった条件**
         (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` / ``"insignificant:<相>=…"`` /
-        ``"validity_failed"`` / ``"refine_failed"``)。**非空 = 「収束せず」** — 前方/後方のどちらの
-        パスも条件を満たさなかったフレームで、相集合・相分率を結論に使ってはならない。空 = 違反なし
-        (または検査していない: M9 逐次は検査しない)。
+        ``"validity_failed"`` / ``"refine_failed"``)。**非空 = 「収束せず」** — 相集合・相分率を
+        結論に使ってはならない (`cell_series`/`fraction_series` はこのフレームを落とす)。前方/後方の
+        両方とも非許容のフレームのほか、crossover が 1 回しか許されないため許容な側を採れなかった
+        フレームとアンカーフレーム自身も入りうる。空 = 違反なし (または検査していない: M9 逐次は
+        検査しない)。
     """
 
     frame_index: int
@@ -587,7 +589,8 @@ class SequentialRietveldResult:
         vals: list[float] = []
         for f in self.frames:
             cell = f.refined_cells.get(phase)
-            if cell is None or f.axis_value is None or f.refine_failed:
+            # 「収束せず」(#290) は失敗フレームと同じく値を持たないものとして扱う
+            if cell is None or f.axis_value is None or f.refine_failed or f.inadmissible:
                 continue
             axes.append(float(f.axis_value))
             vals.append(float(cell[idx]))
@@ -627,7 +630,8 @@ class SequentialRietveldResult:
             missing = [
                 f.frame_index
                 for f in self.frames
-                if f.axis_value is not None and not f.refine_failed and not f.phase_weight_fractions
+                if f.axis_value is not None and not f.refine_failed and not f.inadmissible
+                and not f.phase_weight_fractions
             ]
             if missing:
                 raise FractionBasisUnavailableError(
@@ -640,7 +644,8 @@ class SequentialRietveldResult:
         axes: list[float] = []
         vals: list[float] = []
         for f in self.frames:
-            if f.axis_value is None or f.refine_failed:
+            # 「収束せず」(#290) のフレームの分率はゴースト相を含みうるので転移推定に入れない
+            if f.axis_value is None or f.refine_failed or f.inadmissible:
                 continue
             source = f.phase_fractions if basis == "scale" else f.phase_weight_fractions
             axes.append(float(f.axis_value))

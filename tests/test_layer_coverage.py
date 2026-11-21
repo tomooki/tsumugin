@@ -1895,7 +1895,9 @@ def test_dataclass_spec_inputs_are_actually_field_driven_at_the_layer2_boundary(
         defaults = cls()
         for f in dataclasses.fields(cls):
             current = getattr(defaults, f.name)
-            # 既定と異なる値を型ごとに作る (bool は反転・数値は +1・タプルはダミー元素)
+            # 既定と異なる値を型ごとに作る (bool は反転・int は +1・float は半分・タプルはダミー元素)。
+            # float を半分にするのは、分率の閾値 (`min_weight_fraction` 等) が 1 以上を百分率の
+            # 取り違えとして拒否するため (+1 では値域外になり「届かない」と誤判定する)
             if isinstance(current, bool):
                 probe: object = not current
             elif isinstance(current, tuple):
@@ -1903,7 +1905,7 @@ def test_dataclass_spec_inputs_are_actually_field_driven_at_the_layer2_boundary(
             elif isinstance(current, int):
                 probe = current + 1
             else:
-                probe = float(current) + 1.0 if current is not None else 1.0
+                probe = float(current) / 2.0 if current else 0.5
             got = getattr(cls.from_dict({f.name: probe}), f.name)  # type: ignore[attr-defined]
             expected = tuple(probe) if isinstance(current, tuple) else probe
             assert got == expected, (

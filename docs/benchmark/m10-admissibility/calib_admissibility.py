@@ -1,6 +1,6 @@
 """#290 閾値の較正: 合成パターン (GSAS calc-only) で admissibility の検出力と誤検出を測る (README.md)。
 
-真値: ZnO 主相 + FeS2 少数相 (wt ∈ {0 = 不在, 1, 2, 5, 10}%)。真値の側に非晶質のこぶ (背景の
+真値: ZnO 主相 + FeS2 少数相 (wt ∈ {0 = 不在, 0.5, 1, 2, 5, 10}%) × 雑音の種 4 つ。真値の側に非晶質のこぶ (背景の
 合わせ残しの源) を入れる — 実系列でゴーストが吸っていたもの。精密化は ZnO+FeS2 (2 相) と ZnO (1 相)。
 記録: FeS2 の wt・esd・結晶子サイズ・格子のずれ、M10 と同式の ΔBIC (2 相 − 1 相)、admissibility。
 """
@@ -64,8 +64,8 @@ RECIPE = (
 )
 cfg = AnchorConfig()
 rows = []
-WTS = [float(x) for x in os.environ.get("CAL_WTS", "0,0.01,0.02,0.05,0.10").split(",")]
-SEEDS = [int(x) for x in os.environ.get("CAL_SEEDS", "1,2,3").split(",")]
+WTS = [float(x) for x in os.environ.get("CAL_WTS", "0,0.005,0.01,0.02,0.05,0.10").split(",")]
+SEEDS = [int(x) for x in os.environ.get("CAL_SEEDS", "1,2,3,4").split(",")]
 MISMATCH = tuple(x for x in os.environ.get("CAL_MISMATCH", "amorphous_hump").split(",") if x)
 for wt in WTS:
     for seed in SEEDS:
@@ -112,4 +112,4 @@ for wt in WTS:
         }
         rows.append(row)
         print(json.dumps(row), flush=True)
-(OUT / "rows.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+(OUT / f"rows_{'_'.join(MISMATCH) or 'clean'}.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")

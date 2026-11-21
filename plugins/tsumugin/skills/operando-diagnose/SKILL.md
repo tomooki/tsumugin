@@ -214,13 +214,14 @@ repair_frames(result, frames, phases,
 起点の双方向精密化 + **相集合の違う区間を Rwp でなく bic で選定**するため、相数が抑制され偽相が
 全域に広がらない。`crossovers[].total_bic` で相数選定を検算できる。呼び方は `insitu` skill 手順 3′。
 
-**bic の比較の前に相ごとの admissibility が掛かる** (#290, 既定 ON): 結晶子 ≥ 5 nm・格子がパスの出発
-アンカーから ±5% 以内・多相なら各相 > 1 wt% かつ > 3 esd (`min_weight_fraction` は **wt% 基準**
+**bic の比較の前に相ごとの admissibility が掛かる** (#290, 既定 ON): 結晶子 ≥ 5 nm・格子が区間を
+挟むアンカーのどちらかから ±5% 以内・多相なら各相 > 1 wt% かつ > 3 esd (`min_weight_fraction` は **wt% 基準**
 — Scale 基準の `auto_freeze_minor_cells` とは座標系が違う)。背景の合わせ残しを nm 級の幅広い「相」が
 吸って BIC で勝つ病理 (実系列 180 フレーム中 36) を止める。診断では次を読む:
 
 - `crossovers[].rejected` — 不採用になった候補フレームと理由 (採られなかった側も含む)。
-- `frames[i].inadmissible` が非空 = **「収束せず」** (前方/後方のどちらも条件を満たさない)。
+- `frames[i].inadmissible` が非空 = **「収束せず」** (採用した fit が条件を満たさない — アンカー
+  フレーム自身も検める)。
   そのフレームの相分率を結論に使わず、**連続するブロックなら相集合/アンカーの見直し** (J5/J6) へ回す。
   真の相でも発散した fit (サイズが 1 nm クランプ・mustrain 負) は弾かれる — 閾値でなくレシピを直す。
 

@@ -57,10 +57,11 @@ class AnchorConfig:
         明示する (黙って BIC 最良を採らない)。False で旧挙動。
     :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0)。これ未満の相を含むフレームは
         非許容。0 で無効。``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
-    :param max_cell_drift: 格子長 (a,b,c) の**パスの出発値** (前方=左アンカー / 後方=右アンカーの
-        精密化格子) からの相対ずれの上限 (既定 0.05 = 5%)。0 で無効。
+    :param max_cell_drift: 格子長 (a,b,c) の、区間を挟むアンカーの精密化格子 (**どちらか**) からの
+        相対ずれの上限 (**分率**, 既定 0.05 = 5%)。0 で無効。片側区間 (端点) では出発アンカーだけが
+        基準になる — 端点の先で格子が正当に 5% 以上動く系列はアンカーを足すか緩める。
     :param min_weight_fraction: 多相フレームで各相に要する**重量分率 (wt%, Scale ではない)** の下限
-        (既定 0.01 = 1 wt%)。
+        (**分率で指定**: 既定 0.01 = 1 wt%; 1 以上は百分率の取り違えとして ValueError)。
         ``phase_weight_fractions`` を持たない相は判定しない。0 で無効。
     :param significance_sigma: 多相フレームで各相に要する有意性 ``wt > k·esd`` の k (既定 3.0)。
         esd が ``None`` (未決定) の相は下限だけで判定する。0 で無効。
@@ -100,6 +101,14 @@ class AnchorConfig:
                 raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"AnchorConfig.{name} は 0 以上の有限値である必要があります: {value!r}")
+        # 【百分率の取り違えを拒否】: 2 つとも**分率** (0.01 = 1 wt% / 0.05 = 5%)。1 以上は
+        #   百分率で書いた可能性が高く、黙って受けると全多相フレーム (or 格子判定) が無効になる。
+        for name in ("min_weight_fraction", "max_cell_drift"):
+            value = getattr(self, name)
+            if value >= 1.0:
+                raise ValueError(
+                    f"AnchorConfig.{name} は分率で指定します (例 0.01 = 1%; 百分率ではない): {value!r}"
+                )
         if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
             raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
         if self.max_workers < 1:
@@ -167,6 +176,8 @@ class Anchor:
         (2026-08-20 規定「全解析で保存する」)。
     :param project_path: 同じく TOPAS の成果物ディレクトリ (#249; GSAS なら "")。
     :param backend: 段階 B を精密化したエンジン (#249; "" = 不明)。
+    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (段階 B 由来, #290)。アンカーフレーム自身の
+        admissibility の入力。既定空 dict (取れない runner/スタブ)。
     """
 
     frame_index: int
@@ -188,6 +199,7 @@ class Anchor:
     gpx_path: str = ""
     project_path: str = ""
     backend: str = ""
+    crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def phase_names(self) -> tuple[str, ...]:
@@ -237,12 +249,18 @@ class CrossoverChoice:
         ``"no_valid_candidate"`` = 僅差帯の全候補が結合不当だったため bic 最良を保持
         (**黙って不当経路を採らず ③ に疑う手掛かりを残す**)。
     :param admissibility: 相ごとの admissibility (#290) の効き。``""`` = 未適用
-        (`AnchorConfig.admissibility=False`) / ``"kept"`` = 非許容フレームが無い、または採用経路に
-        影響しなかった / ``"moved"`` = 非許容フレームを避けて経路を変えた / ``"unconverged"`` =
-        どちらのパスも満たさないフレームがある (``unconverged`` に列挙)。
+        (`AnchorConfig.admissibility=False`) / ``"kept"`` = 採用経路に非許容フレームが無く、経路も
+        変えていない / ``"moved"`` = 非許容フレームを避けて経路を変えた (``moved_frames``) /
+        ``"unconverged"`` = 採用経路に非許容フレームが残った (``unconverged``)。``"unconverged"``
+        でも ``moved_frames`` が非空なら経路は動いている。
     :param rejected: 区間で非許容だった候補フレーム (``{"frame", "direction", "reasons"}`` の列)。
         採られなかった側も含む — ③ が「なぜその相集合を採らなかったか」を検算する根拠。
-    :param unconverged: 採用経路に残った非許容フレーム → 理由 (「収束せず」)。
+    :param unconverged: **採用経路**で条件を満たさないフレーム → 理由 (「収束せず」)。前方/後方の
+        両方とも非許容のフレームのほか、crossover が 1 回しか許されないため許容な側を採れなかった
+        フレームも入る (どちらかは ``rejected`` に両方向が載っているかで分かる)。
+    :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
+    :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は
+        これに従って組む (選定の判断を組立側で再導出しない)。
     """
 
     crossover_frame: int | None
@@ -254,3 +272,5 @@ class CrossoverChoice:
     admissibility: str = ""
     rejected: tuple[Mapping[str, object], ...] = ()
     unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    moved_frames: tuple[int, ...] = ()
+    directions: Mapping[int, str] = field(default_factory=dict)

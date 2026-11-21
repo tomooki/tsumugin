@@ -325,6 +325,9 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 },
                 phase_names=tuple(fd.get("phase_names", ())),
                 refine_failed=bool(fd.get("refine_failed", False)),
+                # #290: 「収束せず」を往復で落とさない — 落とすと parametric_fit がゴースト相の
+                #   分率から転移を出版値として導出する
+                inadmissible=tuple(str(r) for r in (fd.get("inadmissible") or ())),
                 phase_weight_fractions={
                     k: float(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()

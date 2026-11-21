@@ -333,3 +333,155 @@ def test_unconverged_frames_are_not_evidence_of_a_new_phase():
     frames = (_one(0, 1.0), flagged, _good_two(2))
     apps = _collect_appearances(frames, (), frozenset({"alpha"}), {})
     assert [(a.phase_name, a.frame_index) for a in apps] == [("ghost", 2)]
+
+
+# --- /code-review 第 1 巡 ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("field", ["min_weight_fraction", "max_cell_drift"])
+def test_percent_instead_of_fraction_is_rejected(field):
+    """1 wt% のつもりで 1 を渡すと全多相フレームが無効になる — 黙って受けない。"""
+    with pytest.raises(ValueError, match="分率"):
+        AnchorConfig(**{field: 1.0})
+
+
+def test_lattice_within_tolerance_of_the_other_anchor_is_admissible():
+    """区間内で正当に伸びた格子は出発アンカーから 5% 超でも、反対側のアンカーに近ければ許容。"""
+    fr = _fr(1, 1.0, ("alpha",), cells={"alpha": (10.9, 10.0, 10.0, 90.0, 90.0, 90.0)})
+    far_end = {"alpha": (11.0, 10.0, 10.0, 90.0, 90.0, 90.0)}
+    assert frame_inadmissibility(fr, {"alpha": CELL_A}, CFG) != ()
+    assert frame_inadmissibility(fr, {"alpha": CELL_A}, CFG, other_cells=far_end) == ()
+
+
+def test_forced_unconverged_frame_is_not_called_both_bad():
+    """crossover 1 回の制約で許容な側を採れなかったフレームは「両方とも非許容」と言わない。"""
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    ghost = dict(wt={"alpha": 0.6, "ghost": 0.4}, wt_esd={"alpha": 0.01, "ghost": 0.01},
+                 size={"alpha": 80.0, "ghost": 1.5})
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), size={"alpha": 1.0}),
+                                  2: _one(2, 1.0), 3: _one(3, 1.0)})
+    bwd = SegmentPass("backward", {1: _good_two(1, 1.0), 2: _good_two(2, 1.0),
+                                   3: _fr(3, 1.0, ("alpha", "ghost"), **ghost)})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.admissibility == "unconverged" and len(choice.unconverged) == 1
+    from tsumugin.insitu.anchor.engine import unconverged_split
+
+    (j,) = choice.unconverged
+    assert unconverged_split(choice) == ([], [j])  # 反対側は許容だった
+
+
+def test_rwp_per_frame_reports_moved_frames_even_when_unconverged():
+    """「収束せず」があっても、admissibility が動かしたフレームは moved_frames に残る。"""
+    left = _anchor(1, (ALPHA,), {"alpha": CELL_A})
+    right = _anchor(4, (ALPHA,), {"alpha": CELL_A})
+    seg = Segment(left=left, right=right, frame_indices=(2, 3))
+    fwd = SegmentPass("forward", {2: _fr(2, 2.0, ("alpha",), size={"alpha": 80.0}),
+                                  3: _fr(3, 1.0, ("alpha",), size={"alpha": 1.0})})
+    bwd = SegmentPass("backward", {2: _fr(2, 1.0, ("alpha",), size={"alpha": 1.0}),
+                                   3: _fr(3, 2.0, ("alpha",), size={"alpha": 1.0})})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.admissibility == "unconverged" and set(choice.unconverged) == {3}
+    assert choice.moved_frames == (2,)
+    assert choice.directions == {2: "forward", 3: "forward"}
+
+
+def test_bic_moved_frames_are_those_between_raw_and_admissible_crossover():
+    inner = [2, 3, 4]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {j: _one(j, 2.0) for j in inner})
+    bwd = SegmentPass("backward", {j: _fr(j, 1.0, ("alpha", "ghost"), wt={"alpha": 0.6, "ghost": 0.4},
+                                          wt_esd={"alpha": 0.01, "ghost": 0.01},
+                                          size={"alpha": 80.0, "ghost": 2.0}) for j in inner})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.moved_frames == (2, 3, 4)
+
+
+def _series_runner(ghost_at_anchor=False, ghost_inner=True):
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        ghost_frame = two and (ghost_at_anchor if j == 4 else ghost_inner)
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if two else 20.0, final_gof=1.0 if two else 2.0,
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": 2.0 if (n == "ghost" and ghost_frame) else 80.0}
+                                 for n in names},
+        )
+    return runner
+
+
+def _identifier(frame):
+    j = int(frame.axis_value)
+    if j == 0:
+        return (0.9, (ALPHA,))
+    if j == 4:
+        return (0.9, (ALPHA, GHOST))
+    return (0.1, (ALPHA,))
+
+
+def test_anchor_frame_with_a_ghost_is_flagged():
+    """アンカーの相集合に入ったゴーストは区間側では見えない → アンカーフレーム自身に印を付ける。"""
+    from tsumugin.insitu.model import FrameSpec
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    ledger = Ledger()
+    res = run_anchored_sequential(frames, [ALPHA], runner=_series_runner(ghost_at_anchor=True),
+                                  identifier=_identifier, ledger=ledger, save_gpx=False)
+    assert res.frames[4].inadmissible and res.frames[4].inadmissible[0].startswith("size:ghost")
+    assert res.frames[0].inadmissible == ()
+    assert any(e.kind == "m10_anchor_inadmissible" for e in ledger.entries)
+    assert all(a.frame_index != 4 or a.phase_name != "ghost" for a in res.appearances)
+    assert any(w.startswith("anchor@4") and "#290" in w for w in res.warnings)
+
+
+def test_series_consumers_skip_unconverged_frames():
+    """「収束せず」のフレームは格子/分率の系列 (転移推定の入力) に入らない。往復でも落ちない。"""
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.parametric import pseudo_variable_series
+    from tsumugin.mcp.insitu_tools import _result_from_dict, seq_result_to_dict
+
+    flagged = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
+    seq = SequentialRietveldResult(frames=(_good_two(0), flagged, _good_two(2)))
+    for s in (seq, _result_from_dict(seq_result_to_dict(seq))):
+        assert s.frames[1].inadmissible == ("size:ghost=2nm<5nm",)
+        assert s.fraction_series("ghost", basis="weight")[0] == (0.0, 2.0)
+        assert s.cell_series("ghost")[0] == (0.0, 2.0)
+        assert pseudo_variable_series(s, "ghost", lambda c: c[0])[0] == (0.0, 2.0)
+
+
+def test_unconverged_onset_frame_is_not_reported_as_the_appearance():
+    """crossover の onset が「収束せず」のフレームなら、appearance はそこを onset にしない。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        # frame 1 は前方 (alpha のみ) も後方 (alpha+ghost) も 1 nm の相を含む = 両方とも非許容
+        size = {n: (1.0 if j == 1 and (n == "ghost" or not two) else 80.0) for n in names}
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if two else 20.0, final_gof=1.0 if two else 2.0,
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": v} for n, v in size.items()},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=_identifier,
+                                  save_gpx=False)
+    assert res.frames[1].inadmissible and "ghost" in res.frames[1].phase_names
+    ghost = [a for a in res.appearances if a.phase_name == "ghost"]
+    assert ghost and ghost[0].frame_index == 2

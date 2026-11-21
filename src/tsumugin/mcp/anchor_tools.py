@@ -149,6 +149,7 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                     for r in p.get("rejected", ())
                 ],
                 "unconverged_frames": list(p.get("unconverged_frames", ())),
+                "moved_frames": list(p.get("moved_frames", ())),
             })
     return anchors, crossovers
 
@@ -189,11 +190,13 @@ def anchored_sequential(
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
         **相ごとの admissibility (#290, 既定 ON)**: ``admissibility`` (bool)・
-        ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = パスの出発アンカーの格子から
-        5%)・``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**)・``significance_sigma`` (既定 3)・
+        ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = 区間を挟むアンカーの
+        どちらかの格子から 5%; **分率で指定**)・``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**)・``significance_sigma`` (既定 3)・
         ``require_frame_validity`` (既定 false, #210)。満たさない候補フレームは BIC 比較から外れ、
-        理由は ``crossovers[].rejected``、どちらのパスも満たさないフレームは ``frames[].inadmissible``
-        (非空 = 「収束せず」) に出る。
+        理由は ``crossovers[].rejected``、admissibility が動かしたフレームは ``moved_frames``、
+        採用経路で条件を満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」;
+        アンカーフレーム自身も検める) と ``unconverged_frames`` に出る。1 以上の閾値 (百分率の
+        取り違え) は error dict。
         ``max_workers`` (int, 既定 1) で互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に
         回す (#249) — **TOPAS の runner だけ** (結果は逐次とビット同一)。GSAS-II では逐次で回り ``warnings``
         に 1 行出る。未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
@@ -222,7 +225,7 @@ def anchored_sequential(
         JSON 越しには渡せない。明示指定時は instrument より優先
     :returns: M9 と同型の系列結果 dict (frames/phase_names/appearances/warnings; per-frame に出版値
         重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
-        ``admissibility``・``rejected``・``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
+        ``admissibility``・``rejected``・``unconverged_frames``・``moved_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
         ``{"error", "error_type"}`` (③ は LLM なので例外は回復不能)
     """
     from ..insitu.anchor.engine import run_anchored_sequential
