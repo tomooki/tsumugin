@@ -434,6 +434,52 @@ def test_a_file_error_on_the_patterns_does_not_drop_the_fit(
     assert leftovers == []
 
 
+def test_non_finite_phase_values_stay_visible_not_moved_to_the_background(tmp_path):
+    """発散した相の値 (nan) を「範囲外 = 0」と読んで背景の列へ移さない。"""
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase
+    from tsumugin.topas.result_export import accept_pattern_outputs, collect_pattern_outputs
+
+    (tmp_path / "ycalc_h0.txt").write_text(
+        "0\t20.0\t100\t90\t0.01\n1\t20.5\t101\t91\t0.01\ninf\t21\t1\t1\t1\n", encoding="ascii"
+    )
+    (tmp_path / "ycalc_h0_p0.txt").write_text("0\tnan\n", encoding="ascii")
+    doc = TopasDocument(
+        histograms=(TopasHistogram(data_path="d.xye"),),
+        phases=(TopasPhase(phase_name="A", space_group="P1", cell={"a": Param(5.0)}),),
+    )
+    accept_pattern_outputs(tmp_path)
+    (path,) = collect_pattern_outputs(tmp_path, doc)
+    header, rows = _read_fit(path)
+    assert len(rows) == 2, "点の番号が読めない行 (inf) で全体を落とした/拾った"
+    assert math.isnan(rows[0][header.index("ycalc[A]")])
+    assert math.isnan(rows[0][header.index("ycalc_nonphase")])
+    assert rows[1][header.index("ycalc[A]")] == 0.0  # 範囲外は本当に 0
+
+
+def test_joint_inp_returns_to_the_results_file_after_every_pattern_output(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """描画順の歯止め: どの出力行 (``xdd_out`` / ``phase_out_X``) の後でも、次の ``Out()`` より前に
+    results への宣言 (``out "results.txt"`` か ``… append``) がある — 描画の順序が変わって記録が
+    出力ファイルへ吸われたら、ここで落ちる (joint の第 2 ヒストグラムを含む)。"""
+    seen = fake_tc([(30.0, {})])
+    eng.run_topas_rietveld(
+        [_hist(synthetic_data), _hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    inp = seen[0]
+    assert inp.count("xdd_out") == 2 and inp.count("phase_out_X") == 2
+    for match in re.finditer(r"\b(xdd_out|phase_out_X)\s+\"", inp):
+        tail = inp[match.end():]
+        next_out = re.search(r"\bOut\(", tail)
+        if next_out is None:
+            continue
+        assert re.search(r'\bout\s+"results\.txt"', tail[: next_out.start()]), (
+            f"{match.group(1)} の後の Out() が results へ戻らずに続く"
+        )
+
+
 def test_analyses_that_save_nothing_do_not_make_tc_write_patterns(
     fake_tc, synthetic_cif, synthetic_data
 ):
