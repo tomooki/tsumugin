@@ -1889,3 +1889,12 @@ def test_real_excluded_regions_keep_the_phase_columns_on_the_observed_grid(tmp_p
     (path,) = result.fit_pattern_paths
     header = Path(path).read_text(encoding="utf-8").splitlines()[0]
     assert header.endswith("ycalc[PbSO4]\tycalc[Second]")
+
+
+def test_a_huge_su_is_written_not_fatal():
+    """ほぼ決まらない値の巨大な esd (1e29) でも su を書く — 既定の 28 桁の十進では量子化が
+    InvalidOperation になり相の CIF ごと失っていた。"""
+    from tsumugin.autorietveld.cif_normalize import _su_token
+
+    token = _su_token(0.25, 1.2e29, min_decimals=5)
+    assert token is not None and token.startswith("0.25000(")

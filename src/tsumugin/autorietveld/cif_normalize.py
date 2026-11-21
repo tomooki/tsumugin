@@ -305,27 +305,31 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
       単位で書く (``0.33337(30)``・``0.48120(30000)`` — 3 桁以上の su も表記として正しい)。
       多重度の正しさを su の桁の慣習 (1〜2 桁) より優先する
     """
-    from decimal import ROUND_HALF_UP, Decimal
+    from decimal import ROUND_HALF_UP, Decimal, localcontext
 
     if su is None or not math.isfinite(su) or su <= 0.0 or not math.isfinite(value):
         return None
-    exact = Decimal(str(float(su)))  # numpy の float64 でも (repr は 'np.float64(…)' になる)
-    exponent = exact.adjusted()
-    def units_at(places: int) -> int:
-        return int(exact.scaleb(places).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    # 桁の大きな su (ほぼ決まらない値の 1e29 等) でも量子化できる精度で (既定 28 桁では
+    #   InvalidOperation で相の CIF ごと失う)
+    with localcontext() as context:
+        context.prec = 400
+        exact = Decimal(str(float(su)))  # numpy の float64 でも (repr は 'np.float64(…)' になる)
+        exponent = exact.adjusted()
+        def units_at(places: int) -> int:
+            return int(exact.scaleb(places).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
-    # 小数の桁は 0 以上 (su ≥ 10 は整数の位で書く: 12(25))
-    digits = max(-exponent + (1 if exact.scaleb(-exponent) < 2 else 0), 0)
-    units = units_at(digits)
-    if units >= 20 and digits > 0 and units_at(digits - 1) < 20:
-        digits -= 1
+        # 小数の桁は 0 以上 (su ≥ 10 は整数の位で書く: 12(25))
+        digits = max(-exponent + (1 if exact.scaleb(-exponent) < 2 else 0), 0)
         units = units_at(digits)
-    if digits < min_decimals:
-        # 丸めた su をそのまま桁を足して書く (``0.0195`` → ``(2)`` → 4 桁で ``(200)``; 正確な su から
-        #   数え直すと ``(195)`` になり、上の丸めの規則が消える)
-        units *= 10 ** (min_decimals - digits)
-        digits = min_decimals
-    return f"{value:.{digits}f}({units})"
+        if units >= 20 and digits > 0 and units_at(digits - 1) < 20:
+            digits -= 1
+            units = units_at(digits)
+        if digits < min_decimals:
+            # 丸めた su をそのまま桁を足して書く (``0.0195`` → ``(2)`` → 4 桁で ``(200)``; 正確な su から
+            #   数え直すと ``(195)`` になり、上の丸めの規則が消える)
+            units *= 10 ** (min_decimals - digits)
+            digits = min_decimals
+        return f"{value:.{digits}f}({units})"
 
 
 def write_gsas_cif(

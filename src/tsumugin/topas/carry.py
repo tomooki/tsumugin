@@ -87,10 +87,19 @@ def carry_refined_values(
         patched = _patch_nonfinite_coefficients(line, previous.get(name))
         if patched is None:
             del blocks[name]
-            # 同じブロックの有限の係数も持ち越さない — 短い形の行には係数の宣言が無いので、
-            #   持ち越し値に残すと毎段「行き先の無い持ち越し値」(#218 の名前ずれの印) になる
+            # この段の有限の係数も持ち越さない — 残す行 (前段の行) に宣言の無い名前は行き先が無く
+            #   毎段「行き先の無い持ち越し値」(#218 の名前ずれの印) になる。前段の行が宣言している
+            #   名前は前段までの持ち越し値を残す (この段の値で上書きした分だけ前の値へ戻す)
+            kept = {
+                coefficient.lstrip("!")
+                for _, coefficient, _ in po_coefficient_triples(previous.get(name) or "") or ()
+            }
             for _, coefficient, _ in po_coefficient_triples(line) or ():
-                carried.pop(coefficient.lstrip("!"), None)
+                bare = coefficient.lstrip("!")
+                if bare in kept and bare in doc.carried_values:
+                    carried[bare] = doc.carried_values[bare]
+                else:
+                    carried.pop(bare, None)
             warnings.append(
                 f"選択配向の係数が発散: {name} (発散した係数を前段の有限の値に戻せないので持ち越しません)"
             )

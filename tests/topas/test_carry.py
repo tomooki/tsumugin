@@ -201,3 +201,26 @@ def test_a_fixed_orientation_without_coefficients_is_still_reported_as_fixed():
     doc = doc.with_updates(phases=(replace(doc.phases[0], fixed_preferred_orientation=(2, ())),))
     orientation, _ = _series_fixed_values(doc)
     assert orientation["P"]["h0"] == {"order": 2, "coefficients": {}}
+
+
+def test_a_dropped_block_keeps_the_earlier_carried_values_of_the_retained_line():
+    """持ち越せなかったブロックの有限の係数のうち、残す (前段の) 行が宣言している名前は前段までの
+    持ち越し値を残す — この段の値を消して行の古い字句へ戻さない。行に無い名前は持ち越し値から外す。"""
+    from dataclasses import replace
+
+    doc = _doc(extras=(
+        "PO_Spherical_Harmonics(po_P_h0, 2 load sh_Cij_prm { y00 !po_P_h0_c00 1.00000 "
+        "y20 po_P_h0_c20 0.01000 } )",
+    ))
+    doc = replace(doc, carried_values={**doc.carried_values, "po_P_h0_c20": 0.05})
+    out = _OUT + (
+        "      PO_Spherical_Harmonics(po_P_h0, 4 load sh_Cij_prm {\n"
+        "\t\t\ty00   !po_P_h0_c00  1.00000\n"
+        "\t\t\ty20   po_P_h0_c20   0.12`_0.01\n"
+        "\t\t\ty40   po_P_h0_c40   -nan(ind)`\n"
+        "\t\t\t} ) \n"
+    )
+    doc, warnings = carry_refined_values(doc, out)
+    assert any("持ち越しません" in w for w in warnings)
+    assert doc.carried_values["po_P_h0_c20"] == 0.05, "前段までの持ち越し値を消した/この段の値にした"
+    assert "po_P_h0_c40" not in doc.carried_values
