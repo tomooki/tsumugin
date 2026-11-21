@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import filecmp
 import math
 import re
 import shutil
@@ -353,8 +352,11 @@ def _save_project_artifact(
     gof: float,
     ledger: "Ledger | None",
     context: "GpxContext | None",
+    skipped: "set[str] | None" = None,
 ) -> str:
     """作業ディレクトリの中身を計画した保存先へ複製し、索引と ledger に残す。
+
+    ``skipped`` を渡せば、複製できずに飛ばした計算パターンの名前を足す (`_in_project` が照合する)。
 
     GSAS の `_save_gpx_artifact` と同じ規律: 明示指定 (``keep_project``) の失敗は例外のまま、
     既定保存の失敗は ledger に残して "" (精密化結果は捨てない)。
@@ -377,6 +379,8 @@ def _save_project_artifact(
                 #   失敗で精密化結果を捨てない。結果には載せない (`_in_project` が中身で照合する)
                 if not item.name.startswith("fit_h"):
                     raise
+                if skipped is not None:
+                    skipped.add(item.name)
                 if ledger is not None:
                     ledger.append(
                         "m12_fit_pattern_error",
@@ -890,6 +894,9 @@ def run_topas_rietveld(
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
         pattern_notes: list[str] = []
+        # 書き出し (計算パターン・CIF) の失敗の理由 — ledger だけでなく validity にも (② の読み手が
+        #   空の fit_pattern_paths / 欠けた exported_cifs を「保存しない解析」と取り違えない)
+        export_failures: list[str] = []
         if want_patterns and best_stage is not None:
             # 【観測の失敗でフィットを落とさない】: ファイルが掴まれている・ディスクが一杯・tc.exe が
             #   書いていない・読めない行で例外が出ても、tc.exe が収束した精密化は捨てない (CIF の
@@ -898,6 +905,7 @@ def run_topas_rietveld(
             try:
                 fit_patterns = collect_pattern_outputs(work, doc, best_stage, pattern_notes)
             except Exception as exc:  # noqa: BLE001
+                export_failures.append(f"計算パターンをまとめられません: {type(exc).__name__}: {exc}"[:200])
                 if ledger is not None:
                     ledger.append(
                         "m12_fit_pattern_error",
@@ -916,9 +924,11 @@ def run_topas_rietveld(
             ext="",
             context=active_context(),
         )
+        skipped_copies: set[str] = set()
         out_project = _save_project_artifact(
             work,
             plan,
+            skipped=skipped_copies,
             histograms=histograms,
             phases=phases,
             rwp=final_rwp,
@@ -928,7 +938,12 @@ def run_topas_rietveld(
         )
         # 作業ディレクトリ (消える) を指すパスは返さない: 保存した先の同名ファイルへ付け替える。
         #   歯抜けを返さない (ヒストグラム順の索引がずれる): 1 本でも保存できなければ空。
-        saved_patterns = [_in_project(path, out_project) for path in fit_patterns]
+        saved_patterns = [_in_project(path, out_project, skipped_copies) for path in fit_patterns]
+        if fit_patterns and not all(saved_patterns) and out_project:
+            export_failures.append(
+                "計算パターンを成果物へ複製できません (開かれている?): "
+                + ", ".join(sorted(skipped_copies & {Path(p).name for p in fit_patterns}))
+            )
         fit_pattern_paths = tuple(saved_patterns) if all(saved_patterns) else ()
         if pattern_notes and fit_pattern_paths:
             # 相の寄与を 0 としてまとめた (その相の強度は ycalc_nonphase に入る) — 図を読む人に見える
@@ -944,6 +959,7 @@ def run_topas_rietveld(
         #   捨てるだけの I/O をしない)。
         #   受理した段が無い解析も組まない (精密化後の値が無い — 出発値を「精密化後」と名乗らない)。
         cif_dir = (export_cif_dir or out_project) if best_stage is not None else ""
+        cif_failures: list[str] = []
         if export_cif_dir and best_stage is None and ledger is not None:
             # 頼まれた書き出しを黙って空にしない (書き出しの失敗と区別できるよう理由を残す)
             ledger.append(
@@ -967,11 +983,14 @@ def run_topas_rietveld(
                 uiso_esd=atom_uiso_esd,
                 ledger=ledger,
                 in_project=not export_cif_dir,
+                failures=cif_failures,
                 sources=sources,
             )
             if cif_dir
             else {}
         )
+        unsupported_warnings.extend(f"書き出し: {reason}" for reason in export_failures)
+        unsupported_warnings.extend(f"精密化後の CIF を書けません — {reason}" for reason in cif_failures)
         # 【前の run のファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この書き手の印付きの
         #   計算パターン・CIF のうち、この run が書かなかったものを消す (`result_export.stale_outputs`)
         if out_project:
@@ -1322,7 +1341,7 @@ def _cells_from_this_fit(
     return out
 
 
-def _in_project(path: str, project: str) -> str:
+def _in_project(path: str, project: str, skipped: "set[str] | frozenset[str]" = frozenset()) -> str:
     """作業ディレクトリのファイルを、成果物として保存した先の同名ファイルへ付け替える。
 
     保存していない (``project`` が "") / 複製に失敗したファイルは "" — 消える一時ディレクトリを
@@ -1331,15 +1350,11 @@ def _in_project(path: str, project: str) -> str:
     if not project:
         return ""
     saved = Path(project) / Path(path).name
-    if not saved.is_file():
+    # 複製できずに飛ばした名前 (`_save_project_artifact` の ``skipped``) の同名ファイルは前の run の
+    #   もの (開かれていてロックされた等) — この run のファイルと名乗らせない
+    if not saved.is_file() or saved.name in skipped:
         return ""
-    # 同名の古いファイル (複製できずに残った前の run のもの — 開かれていてロックされた等) を
-    #   この run のファイルと名乗らせない: 中身が同じときだけ
-    try:
-        same = filecmp.cmp(path, saved, shallow=False) if Path(path).is_file() else True
-    except OSError:
-        same = False
-    return str(saved) if same else ""
+    return str(saved)
 
 
 def _series_fixed_values(

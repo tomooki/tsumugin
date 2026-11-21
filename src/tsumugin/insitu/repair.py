@@ -196,9 +196,15 @@ def detect_discontinuities(
             reasons.append("rwp_local_median")
 
         # このフレームの分率が決まっていない (尺度が発散した TOPAS は NaN, #294) のは修復の候補 —
-        #   隣を要らないので系列の両端でも見る
+        #   ただし**孤立した**ものだけ (隣の少なくとも 1 つが決まっている; 両端は 1 つの隣で見る)。
+        #   微量相の尺度が系列の大半で発散するとき全フレームを修復に回さない (近傍の種も無い)
+        neighbours_ok = [
+            all(math.isfinite(float(v)) for v in frames[k].phase_fractions.values())
+            for k in (i - 1, i + 1) if 0 <= k < n
+        ]
         if any(not math.isfinite(float(v)) for v in f.phase_fractions.values()):
-            reasons.append("fraction_deviation")
+            if any(neighbours_ok):
+                reasons.append("fraction_deviation")
         elif 0 < i < n - 1:
             left, right = frames[i - 1], frames[i + 1]
             names = set(f.phase_fractions) | set(left.phase_fractions) | set(right.phase_fractions)

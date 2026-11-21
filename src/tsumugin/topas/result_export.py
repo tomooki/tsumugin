@@ -484,6 +484,7 @@ def export_refined_cifs(
     uiso_esd: "Mapping[str, Mapping[str, float | None]] | None" = None,
     ledger: object | None = None,
     in_project: bool = False,
+    failures: "list[str] | None" = None,
     sources: "Mapping[str, tuple[Structure, tuple[str, ...]]] | None" = None,
 ) -> dict[str, str]:
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
@@ -492,6 +493,8 @@ def export_refined_cifs(
     依存を辿る)。格子・原子の値が 1 つでも有限でない相は書かない (発散した座標・格子を「精密化後」と
     名乗らない; 名前の付け方をここで写さない)。
 
+    :param failures: 渡せば書けなかった相と理由を足す (呼び出し側が validity に載せる — ledger だけだと
+        ② の読み手には「頼んでいない/保存しない」と区別が付かない)
     :param sources: 相名 → (精密化に使った構造, 対称操作)。渡せば CIF を読み直さない (精密化の後に
         ファイルが書き換えられても、精密化値と別の空間群・元素を組み合わせない)
     :param in_project: True = 成果物の中へ書く — 名前は ``refined_<相>.cif`` で上書きする (回し直しで
@@ -513,6 +516,8 @@ def export_refined_cifs(
     exported: dict[str, str] = {}
 
     def fail(phase: "str | None", error: str) -> None:
+        if failures is not None:
+            failures.append(f"{phase or '(置き場所)'}: {error[:160]}")
         if ledger is not None:
             ledger.append("m12_cif_export_error", {"phase": phase, "error": error[:200]})  # type: ignore[attr-defined]
 

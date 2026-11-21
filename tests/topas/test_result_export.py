@@ -1183,7 +1183,9 @@ def test_no_zero_contribution_note_when_the_patterns_could_not_be_assembled(
         recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
     )
     assert result.fit_pattern_paths == ()
-    assert not any("計算パターン" in w for w in result.validity.warnings)
+    assert not any("寄与 0" in w for w in result.validity.warnings)
+    # まとめられなかった理由は出す (空の fit_pattern_paths を「保存しない解析」と取り違えさせない)
+    assert any("計算パターンをまとめられません" in w for w in result.validity.warnings)
 
 
 def test_an_export_cif_dir_left_empty_says_why(fake_tc, synthetic_cif, synthetic_data, tmp_path):
@@ -2010,3 +2012,22 @@ def test_a_locked_previous_fit_pattern_does_not_lose_the_fit(
     )
     assert math.isfinite(result.final_rwp)
     assert result.fit_pattern_paths == ()
+
+
+def test_export_failures_reach_validity_not_only_the_ledger(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """計算パターン・CIF を書けなかった理由は validity にも出す — 空の fit_pattern_paths / 欠けた
+    exported_cifs を ② の読み手が「保存しない解析」と取り違えない。"""
+    fake_tc([(30.0, {})])
+    monkeypatch.setattr(eng, "collect_pattern_outputs",
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError("grid mismatch")))
+    monkeypatch.setattr(eng, "export_refined_cifs",
+                        lambda *a, failures=None, **k: (failures.append("PbSO4: boom") or {}))
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    assert result.fit_pattern_paths == () and result.exported_cifs == {}
+    assert any("計算パターンをまとめられません" in w and "grid mismatch" in w for w in result.validity.warnings)
+    assert any("CIF を書けません" in w and "PbSO4" in w for w in result.validity.warnings)

@@ -644,6 +644,13 @@ class SequentialRietveldResult:
                 continue
             source = f.phase_fractions if basis == "scale" else f.phase_weight_fractions
             value = float(source.get(phase, 0.0))
+            if not math.isfinite(value) and basis == "weight":
+                # 出版の基準 (重量分率) は欠測と同じく黙って落とさない — 交差の補間が別の隣接対で
+                #   行われ midpoint が動く (上の欠測の規律)
+                raise FractionBasisUnavailableError(
+                    f"フレーム {f.frame_index} の重量分率が決まっていません (発散した TOPAS の NaN) — "
+                    "重量分率を報告できません。そのフレームを回し直すか、診断目的なら basis='scale'"
+                )
             if not math.isfinite(value):
                 # 【決まっていない分率は除く】 (尺度が発散した TOPAS は全相 NaN, #294): 未算出 (上の
                 #   欠測) と違い、このフレームには使える値が無い。NaN を入れると交差の補間が両隣の

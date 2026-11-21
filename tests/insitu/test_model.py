@@ -375,3 +375,20 @@ def test_series_skip_undetermined_values():
     assert r.cell_series("a", "a") == ((300.0, 320.0), (5.0, 5.1))
     assert r.cell_series("a", "b")[0] == (300.0, 310.0, 320.0)  # 決まっている軸は残す
     assert r.fraction_series("a") == ((300.0, 320.0), (0.2, 0.8))
+
+
+def test_the_weight_basis_refuses_an_undetermined_frame():
+    """出版の基準 (重量分率) は決まっていないフレームを黙って落とさない (交差の補間が動く)。"""
+    from tsumugin.insitu.model import FractionBasisUnavailableError
+
+    nan = float("nan")
+    frames = (
+        _frame(0, 300.0, {"a": (5.0, 5.0, 5.0, 90, 90, 90)}, {"a": 0.2}, ("a",)),
+        _frame(1, 310.0, {"a": (5.0, 5.0, 5.0, 90, 90, 90)}, {"a": nan}, ("a",)),
+    )
+    frames = tuple(
+        type(f)(**{**f.__dict__, "phase_weight_fractions": {"a": v}})
+        for f, v in zip(frames, (0.2, nan))
+    )
+    with pytest.raises(FractionBasisUnavailableError, match="フレーム 1"):
+        SequentialRietveldResult(frames=frames).fraction_series("a", basis="weight")

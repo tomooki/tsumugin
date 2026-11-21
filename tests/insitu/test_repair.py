@@ -795,3 +795,13 @@ def test_an_undetermined_fraction_at_either_end_of_the_series_is_a_repair_candid
     frames = tuple(_frame(i, 8.0, {"alpha": f}) for i, f in enumerate(fracs))
     found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
     assert {0, 4} <= found
+
+
+def test_a_long_run_of_undetermined_fractions_is_not_sent_to_repair_frame_by_frame():
+    """微量相の尺度が系列の大半で発散する (全相 NaN が続く) なら、続きの中のフレームは修復に回さない
+    (近傍の種も無い) — 孤立した (隣が決まっている) ものだけ。"""
+    nan = float("nan")
+    fracs = [0.5, nan, nan, nan, nan, 0.5]
+    frames = tuple(_frame(i, 8.0, {"alpha": f}) for i, f in enumerate(fracs))
+    found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
+    assert found == {1, 4}
