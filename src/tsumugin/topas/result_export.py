@@ -105,6 +105,20 @@ def discard_pattern_outputs(workdir: Path) -> None:
             pass
 
 
+#: C ランタイム (MSVC の printf; tc.exe) の非有限の綴り — Python の float() は読めない。
+_NONFINITE_TOKEN = re.compile(r"[-+]?(?:nan(?:\(\w*\))?|inf(?:inity)?|\d\.#[A-Za-z]+\d*)", re.IGNORECASE)
+
+
+def _token_value(token: str) -> float:
+    """数の字句を float に。MSVC の非有限の綴り (``-nan(ind)``・``1.#QNAN`` …) は NaN。読めなければ ValueError。"""
+    try:
+        return float(token)
+    except ValueError:
+        if _NONFINITE_TOKEN.fullmatch(token):
+            return math.nan
+        raise
+
+
 def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
     """``Xi`` → 値の列。点の番号が読めない行は飛ばす。
 
@@ -119,7 +133,7 @@ def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
             continue
         try:
             xi = float(tokens[0])
-            values = tuple(float(token) for token in tokens[1:])
+            values = tuple(_token_value(token) for token in tokens[1:])
         except ValueError:
             continue
         if not math.isfinite(xi):

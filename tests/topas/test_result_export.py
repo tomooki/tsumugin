@@ -860,3 +860,16 @@ def test_a_failed_claim_does_not_leave_an_empty_cif(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         result_export._claim(tmp_path, "P", tmp)
     assert not (tmp_path / "P.cif").exists()
+
+
+def test_msvc_nonfinite_rows_stay_as_nan_not_dropped(tmp_path):
+    """tc.exe (MSVC) の非有限の綴り (``-nan(ind)``・``1.#QNAN``) の行を落とさない — 落とすとその点の
+    相の寄与が「範囲外 = 0」になり、相の強度が ycalc_nonphase へ黙って移る。"""
+    from tsumugin.topas.result_export import _read_rows
+
+    path = tmp_path / "p.txt"
+    path.write_text(chr(10).join(["0 1.5", "1 -nan(ind)", "2 1.#QNAN0", "x broken"]) + chr(10),
+                    encoding="ascii")
+    rows = _read_rows(path, 1)
+    assert rows[0] == (1.5,) and math.isnan(rows[1][0]) and math.isnan(rows[2][0])
+    assert set(rows) == {0, 1, 2}

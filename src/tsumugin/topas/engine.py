@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
 import tempfile
@@ -981,10 +982,11 @@ def _drop_stale_exports(project: str, *, keep: "set[str]") -> None:
     今回は書けなかった ``fit_h<i>.txt`` や、相が変わった ``refined_<相>.cif`` は前の run のまま
     残り、新しい INP/.out の横で別の fit を名乗る。消せないものは放っておく (フィットを落とさない)。
     """
-    kept = {str(Path(path)) for path in keep}
+    # 大文字小文字だけ違う名前は同じファイル (Windows) — この run の CIF を消さない
+    kept = {os.path.normcase(str(Path(path))) for path in keep}
     for pattern in ("fit_h*.txt", "refined_*.cif"):
         for path in Path(project).glob(pattern):
-            if str(path) in kept or not is_own_output(path):
+            if os.path.normcase(str(path)) in kept or not is_own_output(path):
                 continue
             try:
                 path.unlink()
