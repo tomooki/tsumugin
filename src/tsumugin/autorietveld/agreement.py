@@ -378,11 +378,14 @@ def _verdict(
     # 装置プロファイルの非有限 (NaN) = その手順で**発散した** (TOPAS の hist_profile 等は解放したのに
     #   有限値が返らない項を NaN で返す, #294)。数として比べると z も差も NaN の偽の DISAGREE になり、
     #   比較不能にすると発散した開始点が一致の側に数えられる — 「決まっていない」として一致から外す。
-    #   **プロファイルだけ** — 格子・座標・分率の非有限は従来どおり不一致 (初期値依存の印の入力)。
-    if param_class == PROFILE and not (
-        math.isfinite(float(value_a)) and math.isfinite(float(value_b))
-    ):
+    #   構造 (格子・座標・占有率・温度因子) は**両方**非有限のときだけ — どの開始点でも同じく発散した
+    #   値 (TOPAS は発散した構造値を NaN で返す, #294) を初期値依存と呼ばない。片方だけの非有限は
+    #   従来どおり不一致 (一方の開始点だけが発散した = 初期値依存の印の入力)。
+    finite_a, finite_b = math.isfinite(float(value_a)), math.isfinite(float(value_b))
+    if param_class == PROFILE and not (finite_a and finite_b):
         return make(UNDETERMINED, None, None, "片方が発散した (非有限の値)")
+    if not finite_a and not finite_b:
+        return make(UNDETERMINED, None, None, "両方が発散した (非有限の値)")
     delta = float(value_a) - float(value_b)
     floor_ok = metric is not None and metric <= floor
 

@@ -521,6 +521,30 @@ def test_a_run_with_no_accepted_stage_removes_its_stale_project_files(
     assert not (project / "fit_h0.txt").exists()
 
 
+def test_a_rerun_removes_stale_extra_histograms_and_cifs_it_did_not_write_into_the_project(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """joint → 単一の回し直しの fit_h1.txt と、CIF を export_cif_dir へ書いた run の成果物内 CIF を消す。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    for name in ("refined_PbSO4.cif", "refined_PbSO4-1.cif", "fit_h1.txt", "user_notes.txt"):
+        (project / name).write_text("previous run", encoding="ascii")
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="pbso4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+        export_cif_dir=str(tmp_path / "cifs"),
+    )
+    assert not (project / "fit_h1.txt").exists()
+    assert (project / "fit_h0.txt").exists()
+    assert not (project / "refined_PbSO4.cif").exists()
+    assert not (project / "refined_PbSO4-1.cif").exists()
+    assert (project / "user_notes.txt").exists()
+    assert result.exported_cifs
+
+
 def test_a_diverged_scale_does_not_block_the_structure_cif(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):

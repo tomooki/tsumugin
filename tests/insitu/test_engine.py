@@ -74,6 +74,21 @@ def test_warm_start_propagates_previous_cells():
     assert seen_initial[2]["alpha"][0] == pytest.approx(14.81)
 
 
+def test_a_diverged_cell_is_not_used_as_the_next_seed():
+    """発散した軸を NaN で返した相 (TOPAS, #294) は種を据え置く — 次フレームへ NaN を渡さない。"""
+    alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
+    seen_initial = []
+    cells = [(14.8, 6.8, 8.0, 90, 90, 90), (float("nan"), 6.8, 8.0, 90, 90, 90), (14.9, 6.8, 8.0, 90, 90, 90)]
+
+    def runner(frame, phases, initial_cells):
+        seen_initial.append(initial_cells)
+        return _result(9.0, {"alpha": cells[len(seen_initial) - 1]}, {"alpha": 1.0})
+
+    run_sequential_rietveld(_frames(3), [alpha], runner=runner,
+                            config=SequentialConfig(warm_start=True))
+    assert seen_initial[2] == {"alpha": (14.8, 6.8, 8.0, 90.0, 90.0, 90.0)}
+
+
 def test_warm_start_disabled_passes_none():
     alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
     seen = []

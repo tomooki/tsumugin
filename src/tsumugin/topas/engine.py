@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 import shutil
@@ -570,6 +571,14 @@ def run_topas_rietveld(
             seeded_phases = []
             for phase in doc.phases:
                 seed = initial_cells.get(phase.phase_name)
+                if seed is not None and not all(math.isfinite(float(v)) for v in seed):
+                    # 【発散した格子を種にしない】: 前フレームの結果は発散した軸を NaN で返す (#294)。
+                    #   INP に ``a nan`` を書くと全段が失敗し、系列の残りが崩れる — CIF の格子から始める
+                    unsupported_warnings.append(
+                        f"相 {phase.phase_name} の出発格子の種が有限でない ({tuple(seed)}) — "
+                        "入力 CIF の格子から始めます"
+                    )
+                    seed = None
                 if seed is None:
                     seeded_phases.append(phase)
                     continue
@@ -932,13 +941,21 @@ def run_topas_rietveld(
         #   — 新しい INP/.out の横で別の fit を名乗らせない。名前で決まる自分のファイルだけで、利用者の
         #   フォルダを glob で掃除はしない (前の run の ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
         if out_project:
-            if not fit_pattern_paths:
-                for index in range(len(histograms)):
-                    unlink_quietly(Path(out_project) / f"fit_h{index}.txt")
-            if best_stage is None and not export_cif_dir:
+            written = {Path(path).name.lower() for path in (*fit_pattern_paths, *exported_cifs.values())}
+            # 計算パターンの名前 ``fit_h<数>.txt`` はこの書き手だけの形 — ヒストグラムの数が減った
+            #   回し直し (joint → 単一) の ``fit_h1.txt`` も消す
+            for stale_fit in Path(out_project).glob("fit_h*.txt"):
+                if re.fullmatch(r"fit_h\d+\.txt", stale_fit.name) and stale_fit.name.lower() not in written:
+                    unlink_quietly(stale_fit)
+            if best_stage is None or export_cif_dir:
+                # 成果物の中へ CIF を書かなかった run: この run の相の名前 (相どうしの衝突の ``-1`` …
+                #   は相の数まで) の前の run の CIF を消す
                 for spec in phases:
-                    stale = candidate_paths(out_project, f"refined_{spec.phase_name}", ".cif")
-                    unlink_quietly(next(iter(stale)))
+                    for stale_cif in itertools.islice(
+                        candidate_paths(out_project, f"refined_{spec.phase_name}", ".cif"),
+                        len(phases),
+                    ):
+                        unlink_quietly(stale_cif)
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —

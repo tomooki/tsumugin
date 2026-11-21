@@ -469,7 +469,7 @@ def export_refined_cifs(
             #   変えないので CIF を止めない
             lost = sorted(
                 n for n in diverged_names
-                if _owner_phase(n, phases) == name and not _SCALE_NAME.search(n)
+                if _owner_phase(n, phases) == name
             )
             if lost:
                 raise ValueError(f"発散した精密化値があるので精密化後の構造を書きません: {lost}")
@@ -545,11 +545,8 @@ def export_refined_cifs(
     return exported
 
 
-_SCALE_NAME = re.compile(r"_scale(?:_h\d+)?$")
-
-
 #: 相の slug の後ろに来る、サイト以外の構造パラメータの印 (`inp` の名前の付け方)。
-_PHASE_LEVEL_PARTS = frozenset({"occ", "occeq", "occsum", "beq", "pos", "scale"})
+_PHASE_LEVEL_PARTS = frozenset({"occ", "occeq", "occsum", "beq", "pos"})
 
 
 def _owner_phase(parameter: str, phases: "Mapping[str, TopasPhase]") -> "str | None":

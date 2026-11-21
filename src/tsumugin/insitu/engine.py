@@ -487,8 +487,15 @@ def _run_sequential_rietveld(
         )
 
         # ウォームスタート用に直前セルを更新 (失敗フレームは据え置き)
+        #   発散した軸を NaN で返した相 (TOPAS, #294) は据え置く — 次のフレームの種にしない
         if not refine_failed and cells:
-            prev_cells = {**(prev_cells or {}), **cells}
+            prev_cells = {
+                **(prev_cells or {}),
+                **{
+                    name: cell for name, cell in cells.items()
+                    if all(math.isfinite(float(v)) for v in cell)
+                },
+            }
         # 分率ウォームスタート用に直前状態を更新 (失敗フレームは据え置き)。追加トライアル前の
         # cur_names_before/pre_addition_fractions を記録する (核形成安全弁, Issue #82)。
         if not refine_failed:

@@ -1802,6 +1802,19 @@ def test_initial_cells_seed_the_first_stage(topas_like_driver):
     assert "a Minor_a 8.48\n" in first, "種を渡していない相の格子が変わった"
 
 
+def test_a_non_finite_seed_cell_starts_from_the_cif_and_warns(topas_like_driver):
+    """前フレームが発散した軸を NaN で返しても (#294)、INP に ``nan`` を書かない — CIF の格子から。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld(
+        [_histogram()], _two_phases(),
+        recipe=(RefinementStage(label="S0", flags={"cell": True}),),
+        initial_cells={"PbSO4": (float("nan"), 5.41, 6.97, 90.0, 90.0, 90.0)},
+    )
+    assert "nan" not in seen[0].lower()
+    assert "a PbSO4_a 8.48\n" in seen[0]
+    assert any("出発格子の種が有限でない" in w for w in result.validity.warnings)
+
+
 def test_initial_cells_leave_symmetry_tied_axes_as_references():
     """対称で従属する軸 (``b =Get(a);``) は参照式のまま — 値を書くと結束が切れる。"""
     from tsumugin.topas.inp import Param, TopasPhase
