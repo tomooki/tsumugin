@@ -35,7 +35,13 @@ from .cif_normalize import (
 )
 from .lattice import direct_metric_from_cell
 
-__all__ = ["SnapReport", "gsas_space_group_symops", "snap_cif_special_positions", "snap_for_gsas"]
+__all__ = [
+    "SnapReport",
+    "check_gsas_cif",
+    "gsas_space_group_symops",
+    "snap_cif_special_positions",
+    "snap_for_gsas",
+]
 
 _AXIS_TAGS = ("_atom_site_fract_x", "_atom_site_fract_y", "_atom_site_fract_z")
 _NOISE = 1e-12
@@ -115,9 +121,81 @@ def snap_for_gsas(path: str | Path, out_dir: str | Path, *, phase_name: str) -> 
     `engine.run_auto_rietveld` (ledger に記録)・`backends.gsasii` の structure_ref 分岐と
     `cell_refine.refine_structure_cell` (``warnings`` に記録) が使う。``add_phase`` には
     ``report.path`` を渡す。
+
+    原点の選択が 2 通りある群で GSAS-II が別の構造を作ると実測で分かっている CIF は止める
+    (`check_gsas_cif`; #293)。
     """
+    check_gsas_cif(path)
     return snap_cif_special_positions(
         path, out_dir, phase_name=phase_name, space_group_symops=gsas_space_group_symops
+    )
+
+
+def check_gsas_cif(path: "str | Path") -> None:
+    """原点の選択が 2 通りある群で、GSAS-II が**別の構造を作ると実測で確かめた** CIF を止める (#293)。
+
+    GSAS-II は常に原点 2 で読み、群は ``_symmetry_Int_Tables_number`` があればその番号から、
+    無ければ H-M 名から作る。止めるのは次の場合だけ (2026-11-22 実測; それ以外は GSAS に任せる —
+    GSAS が作った群の事後確認は #302):
+
+    - 原点 1 と明示 (``:1``・ICSD の ``S``・``(origin choice 1)``) されているのに対称操作ループが
+      無い → GSAS は印を見ず原点 1 の座標を原点 2 として読む (Si が 8a でなく 16c)
+    - 原点 1 のループがあっても GSAS がずらせない: Pn-3 (GSAS の表の綴り違い) と、番号の無い
+      ``F d -3 m S`` (群名 ``F d -3 m s`` のまま)
+    - 番号が無く、詰めた記号に印が付いている (``Fd-3m:2``・``Fd-3m:1``) → 黙って P 1
+
+    記号だけ・ループ無し (``F d -3 m``) は止めない: GSAS は原点 2 と読み、CIF から原点 1 の座標か
+    を区別できない (TOPAS 経路は原点 1 と読むので `to_topas_spacegroup` が止める)。
+
+    読めない CIF は止めない (GSAS 自身のエラーに任せる)。
+
+    :raises OriginChoiceError: 上のいずれか
+    """
+    from ..errors import OriginChoiceError
+    from ..origin_choice import resolve_origin_choice, suffix_origin, two_origin_standard
+
+    src = Path(path)
+    try:
+        structure = read_structure_cif(src)
+        lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
+    except (OSError, ValueError):
+        return
+    hm = structure.spacegroup_hm
+    standard = two_origin_standard(hm)
+    if standard is None:
+        return
+    number = _scalar(lines, ("_symmetry_Int_Tables_number",))
+    try:
+        by_number = number is not None and int(number) > 0  # GSAS は int() で読む
+    except ValueError:
+        by_number = False
+    marked = suffix_origin(hm)
+    base = hm.split(":")[0].strip()
+    if marked is not None and not by_number and " " not in base and "(" not in hm:
+        raise OriginChoiceError(
+            f"H-M 記号 {hm!r} (原点の印付きの詰めた綴り) を GSAS-II は読めず、黙って P 1 に落とします"
+            f" (実測)。記号を空白で区切って (例 'F d -3 m :2') 書くか、_symmetry_Int_Tables_number を"
+            f"添えてください。"
+        )
+    try:
+        origin = resolve_origin_choice(hm, structure.it_number, structure.symops)
+    except OriginChoiceError:
+        return  # 設定を決められない — GSAS は原点 2 と読む (誤りと確かめられない)
+    if origin.choice != 1:
+        return
+    icsd_s = re.search(r"\sS\s*$", hm.split("(")[0]) is not None
+    if not structure.symops:
+        why = "対称操作ループが無く、GSAS-II は原点の印を見ないので"
+    elif standard == "Pn-3":
+        why = "GSAS-II は Pn-3 の原点 1 を原点 2 へずらせず"
+    elif icsd_s and not by_number:
+        why = "GSAS-II は末尾の S を群名の一部と読み原点 1 をずらさず"
+    else:
+        return
+    raise OriginChoiceError(
+        f"空間群 {standard} は原点 1 の設定ですが、{why}、原点 1 の座標をそのまま原点 2 の座標と"
+        f"して扱い警告なしに別の構造になります (実測)。座標を原点 2 へ変換して H-M 記号に ' :2' を"
+        f"付けてください (Pn-3 以外は、反転を含む完全な対称操作ループを添えても GSAS が原点 2 へずらします)。"
     )
 
 
