@@ -474,6 +474,53 @@ def test_a_coordinate_that_diverged_and_was_frozen_is_nan_and_the_old_cif_is_rem
     assert not (project / "refined_PbSO4.cif").exists(), "前の run の CIF が残った"
 
 
+def test_values_that_depend_on_a_diverged_group_tie_or_reference_are_nan():
+    """発散した名前に**依存する**値も NaN: 混合占有の組の全員・結束した座標の従属軸・参照の格子軸。"""
+    from tsumugin.site_symmetry import CoordTie
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase, TopasSite
+
+    phase = TopasPhase(
+        phase_name="P", space_group="Pm-3m",
+        cell={"a": Param(5.0), "b": Param.reference("Get(a)"), "c": Param.reference("Get(a)")},
+        sites=(
+            TopasSite("A1", "Fe", Param(0.1), Param(0.1), Param(0.3),
+                      coord_ties=(CoordTie("y", "x", 1.0, 0.0),)),
+            TopasSite("A2", "Al", Param(0.1), Param(0.1), Param(0.3)),
+        ),
+        mixed_occupancy_groups=(("A1", "A2"),),
+    )
+    doc = TopasDocument(histograms=(TopasHistogram(data_path="d.xye"),), phases=(phase,))
+    cells = {"P": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    coords = {"P": {"A1": (0.1, 0.1, 0.3), "A2": (0.1, 0.1, 0.3)}}
+    occupancy = {"P": {"A1": 0.6, "A2": 0.4}}
+    uiso = {"P": {"A1": 0.01, "A2": 0.01}}
+    eng._blank_diverged_structure(
+        doc, {"P_a", "P_occ_g0", "P_A1_x"}, cells, coords, occupancy, uiso
+    )
+    assert all(math.isnan(v) for v in cells["P"][:3]) and cells["P"][3] == 90.0
+    assert all(math.isnan(v) for v in occupancy["P"].values()), "組の全員が発散した変数で決まる"
+    assert math.isnan(coords["P"]["A1"][0]) and math.isnan(coords["P"]["A1"][1]), "従属軸 y = x"
+    assert coords["P"]["A1"][2] == 0.3 and coords["P"]["A2"] == (0.1, 0.1, 0.3)
+    assert uiso == {"P": {"A1": 0.01, "A2": 0.01}}
+
+
+def test_a_run_with_no_accepted_stage_removes_its_stale_project_files(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """受理した段が無い run は、同じ成果物の前の run の refined_<相>.cif / fit_h<i>.txt を消す。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    for name in ("refined_PbSO4.cif", "fit_h0.txt"):
+        (project / name).write_text("previous run", encoding="ascii")
+    fake_tc([(None, {})])
+    eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert not (project / "refined_PbSO4.cif").exists()
+    assert not (project / "fit_h0.txt").exists()
+
+
 def test_a_diverged_scale_does_not_block_the_structure_cif(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):

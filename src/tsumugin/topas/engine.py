@@ -56,7 +56,9 @@ from ..gpxstore import (
     GpxContext,
     ManifestEntry,
     active_context,
+    candidate_paths,
     plan_output,
+    unlink_quietly,
     would_save,
 )
 from ..gpxstore import record_artifact as _record_artifact
@@ -83,6 +85,8 @@ from .inp import (
     PhaseHistogramTerms,
     TopasDocument,
     TopasPhase,
+    _group_prm_plan,
+    _shared_prm_plan,
     _site_slugs,
     _slug,
     scale_param_name,
@@ -922,11 +926,19 @@ def run_topas_rietveld(
             if cif_dir
             else {}
         )
-        # ⚠ 同じ ``keep_project`` へ回し直したとき、今回書かなかったファイル (前の run の
-        #   ``stage<N>.*``・ヒストグラムが減った分の ``fit_h<i>.txt`` 等) は残る — 成果物の複製が
-        #   上書きだけをする既存の振る舞い (`_save_project_artifact`)。利用者が名指ししたフォルダの
-        #   ファイルを推測で消すことはしない。結果の欄 (`fit_pattern_paths` / `exported_cifs`) は
-        #   常にこの run のファイルだけを指す。
+        # 【この run の名前の古いファイルを残さない】: 同じ ``keep_project`` へ回し直して、この run が
+        #   計算パターン・CIF を書けなかった (受理した段が無い・まとめに失敗した) とき、この run の
+        #   ヒストグラム・相の名前 (``fit_h<i>.txt`` / ``refined_<相>.cif``) の前の run のファイルを消す
+        #   — 新しい INP/.out の横で別の fit を名乗らせない。名前で決まる自分のファイルだけで、利用者の
+        #   フォルダを glob で掃除はしない (前の run の ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
+        if out_project:
+            if not fit_pattern_paths:
+                for index in range(len(histograms)):
+                    unlink_quietly(Path(out_project) / f"fit_h{index}.txt")
+            if best_stage is None and not export_cif_dir:
+                for spec in phases:
+                    stale = candidate_paths(out_project, f"refined_{spec.phase_name}", ".cif")
+                    unlink_quietly(next(iter(stale)))
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —
@@ -1059,30 +1071,54 @@ def _blank_diverged_structure(
     atom_occupancy: "dict[str, dict[str, float]]",
     atom_uiso: "dict[str, dict[str, float]]",
 ) -> None:
-    """発散した (非有限を返した) 構造パラメータの結果の値を NaN にする (その場で書き換える)。
+    """発散した (非有限を返した) 構造パラメータに**依存する**結果の値を NaN にする (その場で書き換える)。
 
-    名前は描画と同じ付け方 (`inp._site_slugs`: ``<相>_<サイト>_<x|y|z|occ|beq>``・``<相>_<軸>``)。
+    どの名前がどの値を決めるかは描画と同じ表から引く (名前の付け方を写さない):
+
+    - 個別の名前 ``<相>_<軸>`` / ``<相>_<サイト>_<x|y|z|occ|beq>`` (`inp._site_slugs`)
+    - 組・持ち上げの式 (`inp._group_prm_plan` / ``_shared_prm_plan``: 混合占有・等値・和・beq の組・
+      位置の組・joint の共有 prm) — 式が発散した名前を含む値
+    - サイト対称の結束 (``coord_ties``) の従属軸 (主軸が発散したら) と、参照の格子軸 (``b =Get(a);``)
     """
     if not diverged:
         return
+    _, shared = _shared_prm_plan(doc.phases, share=len(doc.histograms) > 1)
+    _, grouped = _group_prm_plan(doc.phases)
+    expressions = {**shared, **grouped}
+
+    def lost(phase_name: str, key: str, own_name: str) -> bool:
+        if own_name in diverged:
+            return True
+        expr = expressions.get((phase_name, key))
+        return expr is not None and bool(set(re.findall(r"[A-Za-z_]\w*", expr)) & diverged)
+
     for phase in doc.phases:
         name, stem = phase.phase_name, _slug(phase.phase_name)
         if name in refined_cells:
-            cell = list(refined_cells[name])
-            for k, axis in enumerate(_CELL_ORDER):
-                if f"{stem}_{axis}" in diverged:
-                    cell[k] = math.nan
-            refined_cells[name] = tuple(cell)
-        for label, site_slug in _site_slugs(phase).items():
-            base = f"{stem}_{site_slug}"
+            gone = {axis for axis in _CELL_ORDER if lost(name, f"cell.{axis}", f"{stem}_{axis}")}
+            for axis, param in phase.cell.items():
+                if _reference_source(param) in gone:
+                    gone.add(axis)  # ``b =Get(a);`` — 参照先が発散したら参照元も
+            refined_cells[name] = tuple(
+                math.nan if axis in gone else value
+                for axis, value in zip(_CELL_ORDER, refined_cells[name])
+            )
+        slugs = _site_slugs(phase)
+        for site in phase.sites:
+            label, base = site.label, f"{stem}_{slugs[site.label]}"
             if label in atom_coords.get(name, {}):
+                gone = {
+                    axis for axis in _COORD_AXES
+                    if lost(name, f"site.{label}.{axis}", f"{base}_{axis}")
+                }
+                gone |= {tie.dependent for tie in site.coord_ties if tie.lead in gone}
                 atom_coords[name][label] = tuple(  # type: ignore[assignment]
-                    math.nan if f"{base}_{axis}" in diverged else value
+                    math.nan if axis in gone else value
                     for axis, value in zip(_COORD_AXES, atom_coords[name][label])
                 )
-            if f"{base}_occ" in diverged and label in atom_occupancy.get(name, {}):
+            if label in atom_occupancy.get(name, {}) and lost(name, f"occ.{label}", f"{base}_occ"):
                 atom_occupancy[name][label] = math.nan
-            if f"{base}_beq" in diverged and label in atom_uiso.get(name, {}):
+            if label in atom_uiso.get(name, {}) and lost(name, f"beq.{label}", f"{base}_beq"):
                 atom_uiso[name][label] = math.nan
 
 
