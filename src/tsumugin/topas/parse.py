@@ -116,7 +116,13 @@ def parse_records(text: str) -> TopasRecords:
                 continue
             value = _to_float(rest[width])
             if value is None:
-                continue  # 値が非有限 (発散) か壊れている — 記録として落とす (欠け = 値が無い)
+                if not is_nonfinite_token(rest[width]):
+                    continue  # 壊れた字句 — 記録として落とす
+                # 【発散した値は NaN として残す】 (#294): 落とすと「欠け (値が無い)」と見分けが付かず、
+                #   読み手ごとに発散の印 (NaN) を付け直すことになる (占有率・重量分率・s₀ の取りこぼし)。
+                #   esd は無い
+                keyed.setdefault(name, {})["/".join(rest[:width])] = (math.nan, None)
+                continue
             esd = _to_float(rest[width + 1]) if has_esd and len(rest) > width + 1 else None
             keyed.setdefault(name, {})["/".join(rest[:width])] = (value, esd)
             continue

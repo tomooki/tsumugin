@@ -1898,3 +1898,57 @@ def test_a_huge_su_is_written_not_fatal():
 
     token = _su_token(0.25, 1.2e29, min_decimals=5)
     assert token is not None and token.startswith("0.25000(")
+
+
+def test_values_that_diverge_in_the_last_run_stay_as_nan_not_missing():
+    """最後の run で発散した値 (記録の値が ``-nan(ind)``) は NaN として残る — 欠け (キー無し) と
+    見分けが付き、読み手ごとに発散の印を付け直さない (占有率・beq・重量分率・s₀)。"""
+    from tsumugin.topas.cell_layers import cell_displacements_from_records
+    from tsumugin.topas.parse import parse_records
+
+    tab, nl = chr(9), chr(10)
+    text = nl.join(tab.join(row) for row in (
+        ("occ", "P", "O1", "-nan(ind)", "0.01"),
+        ("beq", "P", "O1", "1.#QNAN0", "0.02"),
+        ("wt_frac", "P", "-nan(ind)", "0.0"),
+        ("cell_displacement", "h0", "-nan(ind)", "0.0"),
+    )) + nl
+    records = parse_records(text)
+    occupancy, occupancy_esd = eng._atom_scalar_maps(records, "occ")
+    beq, _ = eng._atom_scalar_maps(records, "beq")
+    assert math.isnan(occupancy["P"]["O1"]) and occupancy_esd["P"]["O1"] is None
+    assert math.isnan(beq["P"]["O1"])
+    assert math.isnan(records.keyed["wt_frac"]["P"][0])
+    from types import SimpleNamespace
+
+    layered = SimpleNamespace(cell_layers=SimpleNamespace(entry_displacement_mm=0.1))
+    values, esds = cell_displacements_from_records(records.keyed, 1, [layered])
+    assert math.isnan(values[0]) and esds[0] is None
+
+
+def test_a_nonfinite_scale_record_leaves_every_fraction_undetermined(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """式の尺度 (名前が .out の発散に出ない) の記録が非有限でも、全相の分率を NaN — 空 (未算出) にしない。"""
+    fake_tc([(30.0, {})])
+    run_tc = eng.run_tc
+    tab = chr(9)
+
+    def nan_minor_scale(inp_text, *, workdir, **kwargs):
+        run = run_tc(inp_text, workdir=workdir, **kwargs)
+        run.results_text = "".join(
+            (tab.join(["scale_val", "Minor", "-nan(ind)", "0.0"]) + chr(10))
+            if line.startswith("scale_val") and "Minor" in line else line
+            for line in run.results_text.splitlines(keepends=True)
+        )
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", nan_minor_scale)
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="Major"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="Minor")],
+        recipe=_STRUCTURE_STAGES[:1],
+    )
+    assert set(result.phase_fractions) == {"Major", "Minor"}
+    assert all(math.isnan(v) for v in result.phase_fractions.values())

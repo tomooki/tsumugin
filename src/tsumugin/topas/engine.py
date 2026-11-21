@@ -804,10 +804,13 @@ def run_topas_rietveld(
         # 名前で分からない欠け (式の尺度 — 相間拘束の従属側 — の値が非有限で記録ごと落ちた) も同じ:
         #   受理した run の記録があるのに相の尺度が欠けたら、残りで割り直さない
         #   (この fit の相の一部にだけ記録がある — 全く無いのは記録を出していない run)
+        #   記録が非有限 (発散した値は NaN で残る — `parse_records`) なのも同じ
         model_phases = {phase.phase_name for phase in doc.phases}
-        if set(scale_values) & model_phases and not model_phases <= set(scale_values):
+        undetermined = {name for name, value in scale_values.items() if not math.isfinite(value)}
+        if (set(scale_values) & model_phases and not model_phases <= set(scale_values)) or undetermined:
             lost_scales = lost_scales or sorted(
-                _fraction_scale_name(doc, name) for name in model_phases - set(scale_values)
+                _fraction_scale_name(doc, name)
+                for name in (model_phases - set(scale_values)) | (undetermined & model_phases)
             )
         if lost_scales:
             phase_fractions = {phase.phase_name: math.nan for phase in doc.phases}
@@ -1261,7 +1264,8 @@ def _cells_from_this_fit(
         name = phase.phase_name
         independent = [axis for axis, param in phase.cell.items() if not param.is_reference]
         if name in refined_cells and independent and all(
-            f"{name}/{axis}" in cells for axis in independent
+            f"{name}/{axis}" in cells and math.isfinite(cells[f"{name}/{axis}"][0])
+            for axis in independent
         ):
             out[name] = refined_cells[name]
     return out
