@@ -296,7 +296,9 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
     - su は**十進で四捨五入**する (``round()`` の偶数丸めも、2 進の ``floor(x+0.5)`` も、ちょうど
       半分の su を小さく書く — 不確かさを過小に報告しない)。丸めで 20 以上になったら 1 桁減らす
       (``0.0195`` → ``(20)`` でなく ``(2)``; ``(10)`` は 2 桁の規則のとおり残す)
-    - ``min_decimals``: 値の小数の最小桁数 — 座標は **常に** 5 桁以上 (この PR 以前の ``.5f`` と同じ)。
+    - ``min_decimals``: 値の小数の最小桁数 — 書き手は**常に**値ごとの従来の桁 (格子 6・座標 5・占有率 4・
+      Uiso 5 — この PR 以前の固定書式) 以上で書く。su の桁に丸めると、決まりの悪い値が別の数に化ける
+      (占有率 0.04(30) が ``0.0(3)`` = 0 で原子が消える・格子が ``8.48(5)`` に)。座標では特に:
       su の桁に丸めると一般位置の座標が特殊位置の値 (``0.3334(3)``・``0.250(2)``・``0.1250(3)``・
       ``0.5(3)``) に化け、GSAS-II の SytSym が特殊位置と読んで多重度が変わる。「特殊位置の近くか」の
       判定は格子 (n/12・n/8 …) と許容差の選び方で必ず取りこぼすので、判定せずに桁を保つ。su は同じ
@@ -357,7 +359,7 @@ def write_gsas_cif(
     cell_values = (structure.a, structure.b, structure.c, structure.alpha, structure.beta, structure.gamma)
     lines = [f"data_{re.sub(r'[^A-Za-z0-9_]', '_', phase_name)}"]
     lines += [
-        f"_cell_{tag} {_su_token(value, su) or f'{value:.6f}'}"
+        f"_cell_{tag} {_su_token(value, su, min_decimals=6) or f'{value:.6f}'}"
         for tag, value, su in zip(cell_tags, cell_values, cell_su)
     ]
     lines.append(f'_symmetry_space_group_name_H-M "{sg}"')
@@ -389,8 +391,8 @@ def write_gsas_cif(
             or _coord_token(value, None if at.coord_error is None else at.coord_error[k])
             for k, value in enumerate((at.x, at.y, at.z))
         )
-        occ = _su_token(at.occ, su[3]) or f"{at.occ:.4f}"
-        uiso = _su_token(at.uiso, su[4]) or f"{at.uiso:.5f}"
+        occ = _su_token(at.occ, su[3], min_decimals=4) or f"{at.occ:.4f}"
+        uiso = _su_token(at.uiso, su[4], min_decimals=5) or f"{at.uiso:.5f}"
         lines.append(f"{at.label} {at.type_symbol} {x} {y} {z} {occ} {uiso}")
     out = Path(out_path)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")

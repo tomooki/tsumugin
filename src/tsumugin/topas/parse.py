@@ -26,6 +26,7 @@ __all__ = [
     "limit_hits_from_out",
     "named_refined_esds_from_out",
     "named_refined_values_from_out",
+    "nonfinite_refined_count",
     "parse_out_metrics",
     "parse_records",
     "refined_values_from_out",
@@ -236,6 +237,20 @@ def diverged_names_from_out(out_text: str) -> frozenset[str]:
     return frozenset(
         name for name, token in _NAMED_NONFINITE.findall(text) if is_nonfinite_token(token)
     )
+
+
+#: 精密化の印 (バッククォート) の付いた字句。値の位置の字句だけを取る (名前・括弧・区切りを含まない)。
+_BACKTICKED_TOKEN = re.compile(r"(?<![^\s,(@])([^\s,`{}@]+)`")
+
+
+def nonfinite_refined_count(out_text: str) -> int:
+    """精密化したのに非有限で書かれた値の**個数** (名前の無い ``bkg @ … -nan(ind)``` も数える)。
+
+    解放した母数の数 (`engine._metrics` の ``n_params``) は有限の値 (`refined_values_from_out`) と
+    これの和 — 発散した母数を数えないと発散した fit の BIC の罰が小さくなる。
+    """
+    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    return sum(1 for token in _BACKTICKED_TOKEN.findall(text) if is_nonfinite_token(token))
 
 
 def background_values_from_out(out_text: str) -> "list[tuple[float, ...] | None]":

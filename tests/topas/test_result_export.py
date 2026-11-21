@@ -435,6 +435,46 @@ def test_a_phase_with_a_diverged_structure_value_gets_no_refined_cif(
     )
 
 
+def test_a_diverged_scale_does_not_block_the_structure_cif(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """尺度の発散は構造を変えない — 格子・座標が有限なら CIF は書く (警告は出す)。"""
+    calls: list[str] = []
+
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        calls.append(inp_text)
+        out_text = _fake_out(inp_text, 30.0 - len(calls), {"PbSO4_scale_h0": 0.0002})
+        if len(calls) == 2:
+            out_text = out_text.replace("PbSO4_scale_h0 0.0002`_0.001", "PbSO4_scale_h0 -nan(ind)`")
+
+        class R:
+            pass
+
+        run = R()
+        run.out_text, run.results_text, run.stdout = out_text, _fake_results(out_text, 20.0), ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES)
+    assert "PbSO4" in result.exported_cifs
+    assert any("PbSO4_scale_h0" in w for w in result.validity.warnings)
+
+
+def test_a_phase_tc_wrote_no_file_for_is_warned_in_validity_too(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """相の寄与を 0 としてまとめた (強度が ycalc_nonphase に入る) ことを、図を読む人に見える所へ。"""
+    fake_tc([(30.0, {})])
+    monkeypatch.setattr(eng, "run_tc", _without_outputs(eng.run_tc, pattern="ycalc_*_p1.txt"))
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="Major"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="Minor")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    assert any("計算パターン" in w and "Minor" in w for w in result.validity.warnings)
+
+
 def test_a_po_block_that_diverges_on_first_expansion_is_warned(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):
@@ -593,11 +633,15 @@ def test_exported_cif_carries_the_standard_uncertainties(
     result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES)
     text = Path(result.exported_cifs["PbSO4"]).read_text(encoding="utf-8")
     # 偽 .out の esd は 0.001 → 先頭が 1 なので 2 桁の su
-    assert "_cell_length_a 8.4821(10)" in text
+    assert "_cell_length_a 8.482100(1000)" in text  # 格子は従来の 6 桁以上 (su は同じ単位)
     pb = next(line for line in text.splitlines() if line.startswith("Pb "))
     assert "0.18790(100)" in pb  # 座標は常に 5 桁以上 (su は同じ単位)
     # 読み手は括弧を捨てて読む (往復できる)
     assert read_structure_cif(result.exported_cifs["PbSO4"]).a == pytest.approx(8.4821)
+    # 決まりの悪い値も従来の桁で書く (占有率 0.04(30) を 0.0(3) = 原子なしにしない)
+    from tsumugin.autorietveld.cif_normalize import _su_token
+
+    assert _su_token(0.04, 0.3, min_decimals=4) == "0.0400(3000)"
 
 
 def test_su_notation_follows_the_crystallographic_rule():
@@ -629,9 +673,10 @@ def test_a_diverged_parameter_still_counts_as_a_varied_parameter():
         "r_p 1 r_wp 5 r_exp 4 gof 1.2\n"
         " prm ze0 -nan(ind)` min -1\n a P_a 8.48`_0.0001\n"
         " TCHZ_Peak_Type(pku0_P, 1.#QNAN0`, pkv0_P, 0.01`_0.001)\n"
+        " bkg @  1.0`_0.1 -nan(ind)` 1.#QNAN0`\n"  # 名前の無い発散した係数も数える
     )
     _, _, n_params = eng._metrics(out, "")
-    assert n_params == 4
+    assert n_params == 7
 
 
 def test_msvc_non_finite_values_do_not_become_parameters():

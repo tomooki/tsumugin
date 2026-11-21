@@ -421,15 +421,15 @@ def export_refined_cifs(
     occupancy_esd: "Mapping[str, Mapping[str, float | None]] | None" = None,
     uiso_esd: "Mapping[str, Mapping[str, float | None]] | None" = None,
     ledger: object | None = None,
-    stem_prefix: str = "",
-    overwrite: bool = False,
+    in_project: bool = False,
     diverged_names: "frozenset[str] | set[str]" = frozenset(),
 ) -> dict[str, str]:
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
 
     :param diverged_names: 発散した (非有限を返した) パラメータ名。相の名前で始まるものがあれば
         その相の CIF は書かない (発散した座標・格子などを出発値のまま「精密化後」と名乗らない)
-    :param overwrite: True = 名前を相で決めて上書きする (成果物の中; 回し直しで古い CIF を残さない)。
+    :param in_project: True = 成果物の中へ書く — 名前は ``refined_<相>.cif`` で上書きする (回し直しで
+        古い CIF を残さない)。False = ``export_cif_dir`` — ``<相>.cif`` で既存を上書きせず ``-1`` …。
         False = 既存ファイルを上書きせず ``-1`` … を付ける (``export_cif_dir``; GSAS と同じ)
 
     空間群・元素は入力 CIF のまま (P1 に展開しない)。**対称操作は TOPAS が精密化に使ったもの**
@@ -457,12 +457,17 @@ def export_refined_cifs(
         fail(None, repr(exc))
         return exported
     phases = {phase.phase_name: phase for phase in doc.phases}
-    used: set[str] = set()  # この run が書いた名前 (小文字; overwrite のとき相どうしで衝突させない)
+    used: set[str] = set()  # この run が書いた名前 (小文字; in_project のとき相どうしで衝突させない)
     for spec in specs:
         name = spec.phase_name
         try:
             phase = phases[name]
-            lost = sorted(n for n in diverged_names if _owner_phase(n, phases) == name)
+            # 構造の値 (格子・座標・占有率・温度因子) だけ — 尺度 (``<相>_scale_h<i>``) の発散は構造を
+            #   変えないので CIF を止めない
+            lost = sorted(
+                n for n in diverged_names
+                if _owner_phase(n, phases) == name and not _SCALE_NAME.search(n)
+            )
             if lost:
                 raise ValueError(f"発散した精密化値があるので精密化後の構造を書きません: {lost}")
             source = read_structure_cif(spec.structure_path)
@@ -505,7 +510,8 @@ def export_refined_cifs(
                     atom_esd=_atom_esds(name, phase, coord_esd, occupancy_esd, uiso_esd),
                 )
 
-            if overwrite:
+            stem = f"refined_{name}" if in_project else name
+            if in_project:
                 # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
                 #   (古い run の同じ相の CIF が新しい INP/.out の横に残らない)。ただし**この run の
                 #   別の相**と同じ名前に畳まれたら (`sanitize_label` の切り詰め・大文字小文字だけの
@@ -513,17 +519,20 @@ def export_refined_cifs(
                 #   一時ファイルに書いてから置き換える (`gpxstore.publish_to` — 書きかけを残さない)。
                 path = publish_to(write, next(
                     candidate
-                    for candidate in candidate_paths(out_dir, f"{stem_prefix}{name}", ".cif")
+                    for candidate in candidate_paths(out_dir, stem, ".cif")
                     if candidate.name.lower() not in used
                 ))
                 used.add(path.name.lower())
             else:
                 # 書き終えてから名前を原子的に確保して移す (並行する fit と上書きし合わない; GSAS と共有)
-                path = publish_written(write, out_dir, f"{stem_prefix}{name}", ".cif")
+                path = publish_written(write, out_dir, stem, ".cif")
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")  # 一時ファイルの後始末は gpxstore 側
     return exported
+
+
+_SCALE_NAME = re.compile(r"_scale(?:_h\d+)?$")
 
 
 def _owner_phase(parameter: str, phases: "Mapping[str, TopasPhase]") -> "str | None":

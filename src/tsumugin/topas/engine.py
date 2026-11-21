@@ -87,6 +87,7 @@ from .parse import (
     diverged_names_from_out,
     limit_hits_from_out,
     named_refined_esds_from_out,
+    nonfinite_refined_count,
     spherical_harmonics_blocks_from_out,
     parse_out_metrics,
     parse_records,
@@ -317,7 +318,7 @@ def _metrics(run_out: str, results_text: str) -> "tuple[float, float, int]":
     #   do_errors 無しなら ``value```)。同じ印を持つ MVW の報告値と末尾の相関行列は
     #   `refined_values_from_out` が除く。発散した (非有限を返した) 名前付きの値も解放した母数なので
     #   数える (有限の値しか読まない側から抜けると、発散した fit の BIC の罰が小さくなる)。
-    n_params = len(refined_values_from_out(run_out)) + len(diverged_names_from_out(run_out))
+    n_params = len(refined_values_from_out(run_out)) + nonfinite_refined_count(run_out)
     return float(rwp), float(gof), int(n_params)
 
 
@@ -832,8 +833,13 @@ def run_topas_rietveld(
                         "m12_fit_pattern_error",
                         {"stage": best_stage, "error": f"{type(exc).__name__}: {exc}"[:200]},
                     )
-            if pattern_notes and ledger is not None:
-                ledger.append("m12_fit_pattern_note", {"stage": best_stage, "notes": pattern_notes})
+            if pattern_notes:
+                # 相の寄与を 0 としてまとめた (その相の強度は ycalc_nonphase に入る) — 図を読む人に見える所へ
+                unsupported_warnings.extend(f"計算パターン: {note}" for note in pattern_notes)
+                if ledger is not None:
+                    ledger.append(
+                        "m12_fit_pattern_note", {"stage": best_stage, "notes": pattern_notes}
+                    )
         elif want_patterns:
             # 受理した段が無い: 生の出力を成果物に残さない (まとめた・まとめに失敗した場合は
             #   `collect_pattern_outputs` 自身が消している)。
@@ -890,8 +896,7 @@ def run_topas_rietveld(
                 occupancy_esd=atom_occupancy_esd,
                 uiso_esd=atom_uiso_esd,
                 ledger=ledger,
-                stem_prefix="" if export_cif_dir else "refined_",
-                overwrite=not export_cif_dir,
+                in_project=not export_cif_dir,
                 diverged_names=open_diverged,
             )
             if cif_dir
@@ -1049,7 +1054,8 @@ def _diverged_value_warnings(
     if not found:
         return ()
     return (
-        "解放したのに TOPAS が有限の値を返さなかった (発散した) 量があります (結果では null): "
+        "TOPAS が有限の値を返さなかった (発散した) 量があります (結果では null; 後の段で凍結した"
+        "ものを含む): "
         + ", ".join(sorted(set(found)))
         + "。系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation)"
         " へ渡さないこと — null は"
