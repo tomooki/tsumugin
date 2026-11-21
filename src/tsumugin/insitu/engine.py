@@ -1051,6 +1051,35 @@ def check_series_cell_layers(cell_layers: "CellLayerStack | None") -> None:
         )
 
 
+def check_series_layer_phases(
+    cell_layers: "CellLayerStack | None", series_phase_names: "Sequence[str] | None"
+) -> None:
+    """系列の層の相を系列全体の相名に対して検める (#289)。
+
+    系列ではフレームごとに層をそのフレームの相集合へ絞る (`CellLayerStack.restricted_to`) ため、
+    層に書いた相がフレームにいないことは誤りではなくなる。その代わり綴り違いがフレームごとには
+    見えなくなるので、系列で使いうる全相名に対して 1 度だけ検める (無言の no-op を作らない)。
+
+    :raises ValueError: ``cell_layers`` があるのに ``series_phase_names`` が無い
+    :raises TopasInputError: 層の相が ``series_phase_names`` に無い
+    """
+    if cell_layers is None:
+        return
+    if series_phase_names is None or isinstance(series_phase_names, str):
+        raise ValueError(
+            "cell_layers を系列に配るときは series_phase_names (系列で使いうる全相名のリスト) が必要です — "
+            "層の相はフレームの相集合へ絞って使うので、綴り違いを系列全体の相名に対してしか検出できません"
+        )
+    from ..errors import TopasInputError
+
+    unknown = sorted(set(cell_layers.phase_layers) - set(series_phase_names))
+    if unknown:
+        raise TopasInputError(
+            f"cell_layers の層に系列のどの相にも無い相 {unknown} があります (綴り違いの無言 no-op を避けるため"
+            f"止めます; 系列の相は {sorted(set(series_phase_names))})"
+        )
+
+
 def make_runner(
     *,
     backend: "str | None" = None,
@@ -1066,6 +1095,7 @@ def make_runner(
     background_peaks: "Sequence[BackgroundPeak]" = (),
     fixed_zero_deg: "float | None" = None,
     cell_layers: "CellLayerStack | None" = None,
+    series_phase_names: "Sequence[str] | None" = None,
 ) -> Runner:
     """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ + 系列で固定する量。
 
@@ -1088,11 +1118,17 @@ def make_runner(
       相の固定値 (選択配向・結晶子サイズ) は ``phases`` の `PhaseSpec` が運ぶ。**GSAS は未実装**なので
       ``backend="gsasii"`` で非空を渡すと**作る時点で拒否する** (フレームごとに止まらせない)
     - 電池セルの層 (``cell_layers``) も系列で固定する量: s₀ と µ をアンカーで決めた固定値にしたスタック
-      だけを受ける (`check_series_cell_layers`)。GSAS は未実装なので同じく作る時点で拒否する
+      だけを受ける (`check_series_cell_layers`)。GSAS は未実装なので同じく作る時点で拒否する。
+      **相の出入りする系列** (#289): 電極層には系列の全相を書いてよく、各フレームではそのフレームの
+      相集合にいる相だけを層に残す (`CellLayerStack.restricted_to`)。層の相の綴り違いはフレームごとには
+      検出できない (「このフレームにいないだけ」と区別できない) ので、``series_phase_names`` (系列で
+      使いうる全相名) に対して**作る時点で**検める。``cell_layers`` を渡すときは必須
 
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
     :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
-    :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など)
+    :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など) /
+        ``cell_layers`` があるのに ``series_phase_names`` が無い
+    :raises TopasInputError: 層の相が ``series_phase_names`` に無い (綴り違い)
     """
     from ..autorietveld.backends import normalize_backend, resolve_backend, resolve_recipe_builder
     from ..autorietveld.stagepolicy import check_freeze_threshold
@@ -1122,6 +1158,7 @@ def make_runner(
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
     check_series_cell_layers(cell_layers)
+    check_series_layer_phases(cell_layers, series_phase_names)
 
     import tempfile
 
@@ -1132,8 +1169,11 @@ def make_runner(
         initial_fractions: "dict[str, float] | None" = None,
     ) -> AutoRietveldResult:
         with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
+            frame_fixed = fixed if cell_layers is None else {
+                **fixed, "cell_layers": cell_layers.restricted_to(p.phase_name for p in phases),
+            }
             hist = _frame_histogram(
-                frame, tmp, instrument_path, radiation, geometry, two_theta_limits, **fixed
+                frame, tmp, instrument_path, radiation, geometry, two_theta_limits, **frame_fixed
             )
             recipe_ = (
                 recipe

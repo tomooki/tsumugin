@@ -33,6 +33,7 @@ import numpy as np
 
 from ..autorietveld.cell_layers import (
     DISPLACEMENT_LIMIT_MM,
+    REFLECTION_DISPLACEMENT_LIMIT_MM,
     CellLayerStack,
     PhaseAbsorption,
     ResolvedMu,
@@ -94,7 +95,7 @@ def check_cell_layer_specs(
     """層の指定を**データを読む前に**検める (設計 §4.3)。該当を 1 度に全部名指す。
 
     :raises TopasInputError: 相が層に属さない / 2 層に属する / 層に存在しない相 / 吸収層との併用 /
-        TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項
+        TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項 / 反射で s₀ が ±2 mm の箱の外 (#295)
     """
     names = set(phase_names)
     problems: list[str] = []
@@ -130,6 +131,15 @@ def check_cell_layer_specs(
                     f"{where}: 中性子では µ を構造から解けません (X 線の断面積で解くため)。層 {missing} に "
                     "mu_cm を直接与えてください"
                 )
+        if spec.geometry is Geometry.BRAGG_BRENTANO and abs(
+            stack.entry_displacement_mm
+        ) > REFLECTION_DISPLACEMENT_LIMIT_MM:
+            problems.append(
+                f"{where}: 反射の entry_displacement_mm は ±{REFLECTION_DISPLACEMENT_LIMIT_MM} mm の範囲である"
+                f"必要があります: {stack.entry_displacement_mm!r} (反射の -2(s/R)cosθ は 1 次式で、これを超える"
+                "試料高さのずれは取り付けの誤りです; 透過の箱は ±"
+                f"{DISPLACEMENT_LIMIT_MM} mm)"
+            )
         if spec.geometry is Geometry.BRAGG_BRENTANO and "profile" in stack.terms_for(False):
             problems.append(
                 f"{where}: 反射の profile 項 (薄層の深さ方向の広がり) は v1 未実装です。terms から profile を"
@@ -370,9 +380,11 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
+        # 箱は光学系ごと (#295): 透過は厳密式との差が箱の端でも 1e-3° 未満、反射は 1 次式なので狭いまま。
+        box = DISPLACEMENT_LIMIT_MM if transmission else REFLECTION_DISPLACEMENT_LIMIT_MM
         shared.append(Param(
             stack.entry_displacement_mm, refine=False, name=cell_displacement_name(index),
-            minimum=-DISPLACEMENT_LIMIT_MM, maximum=DISPLACEMENT_LIMIT_MM,
+            minimum=-box, maximum=box,
         ))
         if not stack.refine_displacement:
             fixed.add(cell_displacement_name(index))

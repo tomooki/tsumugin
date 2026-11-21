@@ -305,3 +305,61 @@ def test_anchored_sequential_instrument_backend_reaches_topas(monkeypatch):
     assert "error" not in out, out
     assert calls
     assert {f["backend"] for f in out["frames"]} == {"topas"}
+
+
+# --- #289: 相の出入りする系列で cell_layers (電極層に系列の全相) ----------------------------------
+
+_SERIES_LAYERS = {
+    "radius_mm": 280, "entry_displacement_mm": 3.6, "refine_displacement": False,
+    "layers": [
+        {"name": "window", "thickness_mm": 0.015, "mu_cm": 10.0},
+        {"name": "electrode", "thickness_mm": 0.05, "phases": ["mono", "cubic"], "mu_cm": 80.0},
+    ],
+}
+
+
+def _topas_layer_calls(monkeypatch):
+    calls: list = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        from dataclasses import replace
+
+        from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+        # 実エンジンと同じ入口の検査を通す (旧実装は相集合が層の相と違うフレームで全部ここで止まった)
+        check_cell_layer_specs(histograms, [p.phase_name for p in phases])
+        calls.append((sorted(histograms[0].cell_layers.phase_layers), sorted(p.phase_name for p in phases)))
+        return replace(_stub_result(phases), backend="topas")
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    monkeypatch.setattr("tsumugin.insitu.engine._xrdml_to_xye", lambda src, dst: None)
+    return calls
+
+
+def test_anchored_sequential_cell_layers_follow_the_phase_set(monkeypatch):
+    """電極層に系列の全相を書けば、相集合の違うアンカー/区間がどれも止まらずに回る (#289)。"""
+    calls = _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(4)], [_phase("mono"), _phase("cubic")],
+        anchor_table={"0": ["mono"], "3": ["mono", "cubic"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" not in out, out
+    assert {tuple(layer) for layer, _ in calls} >= {("mono",), ("cubic", "mono")}
+    assert all(layer == frame for layer, frame in calls)
+
+
+def test_anchored_sequential_cell_layers_misspelled_phase_is_an_error_dict(monkeypatch):
+    calls = _topas_layer_calls(monkeypatch)
+    bad = {**_SERIES_LAYERS, "layers": [
+        {"name": "electrode", "thickness_mm": 0.05, "phases": ["mono", "cubik"], "mu_cm": 80.0},
+    ]}
+    out = anchored_sequential(
+        [_frame(i) for i in range(2)], [_phase("mono"), _phase("cubic")],
+        anchor_table={"0": ["mono"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": bad},
+    )
+    assert out["error_type"] == "TopasInputError" and "cubik" in out["error"], out
+    assert calls == []

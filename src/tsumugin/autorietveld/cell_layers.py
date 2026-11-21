@@ -28,7 +28,7 @@ import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -43,6 +43,7 @@ __all__ = [
     "DEFAULT_REFLECTION_TERMS",
     "DEFAULT_TERMS",
     "DISPLACEMENT_LIMIT_MM",
+    "REFLECTION_DISPLACEMENT_LIMIT_MM",
     "PhaseAbsorption",
     "ResolvedMu",
     "atomic_cross_section_cm2",
@@ -70,9 +71,18 @@ DEFAULT_TERMS: frozenset[str] = frozenset(CELL_LAYER_TERMS)
 #: 1 つの既定にすると反射では既定のままで必ず拒否される)。
 DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 
-#: 入射面の変位 s₀ の箱 [mm] (設計 §10-3, Rowles マクロの箱)。2 mm を超えるずれは「変位」ではなく
-#: セルの取り付けか層構成の誤り (`ZERO_POINT_LIMIT_DEG` と同じ論法)。
-DISPLACEMENT_LIMIT_MM = 2.0
+#: 入射面の変位 s₀ の箱 [mm] (設計 §10-3)。当初は Rowles マクロの ±2 mm だったが、透過の operando セルでは
+#: 窓の箔が回折計中心から 3.4–3.7 mm 上流にあるのが普通で (#295, 窓と電極の間に電解液のスペースがある)、
+#: 最上流の層から積み重ねを書けなかった。透過のずれの厳密式は正弦定理で sinΔ = (s/R)·sin2θ/sinω なので、
+#: 1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6 (x = s/(R sinω)) — R = 280 mm・ω = 60° の箱の端 10 mm でも
+#: 7e-4° に収まる (`tests/autorietveld/test_cell_layers.py` が固定)。箱を広げても近似は崩れない。
+DISPLACEMENT_LIMIT_MM = 10.0
+
+#: 反射の s₀ の箱 [mm]。反射の -2(s/R)cosθ は入射側の幾何も動く 1 次式で、透過のような厳密な正弦定理の
+#: 形を持たない。2 mm を超える試料高さのずれは「変位」ではなく取り付けの誤り (`ZERO_POINT_LIMIT_DEG` と
+#: 同じ論法) なので Rowles の箱のまま。光学系は `HistogramSpec` 側にあるので検査は
+#: `topas.cell_layers.check_cell_layer_specs` が行う。
+REFLECTION_DISPLACEMENT_LIMIT_MM = 2.0
 
 #: 相があって µ の与え方が未指定の層をこれより厚いと「多孔質電極なら目付量か充填率を」と警告する [mm]。
 #: 集電体の箔は 10–20 µm、電極は 40 µm 以上なので厚みで分けられる (µt で分けると Cu 箔 µt ≈ 0.44 が
@@ -385,6 +395,24 @@ class CellLayerStack:
         if self.terms is not None:
             return self.terms
         return DEFAULT_TERMS if transmission else DEFAULT_REFLECTION_TERMS
+
+    def restricted_to(self, phase_names: "Iterable[str]") -> "CellLayerStack":
+        """層の相を ``phase_names`` にいるものだけに絞ったスタック (#289)。層の並び・厚み・µ・変位は保つ。
+
+        相の出入りする operando 系列で、フレームごとの相集合へ積み重ねを合わせるのに使う (電極層に系列の
+        全相を書いておき、そのフレームにいない相の補正行を書かない)。相を失った層は組成の出どころを失う
+        ので、µ を直接指定 (系列では必須 = `insitu.engine.check_series_cell_layers`) していない層は
+        `CellLayer` の検査で止まる。
+        """
+        from dataclasses import replace
+
+        keep = set(phase_names)
+        layers = tuple(
+            replace(layer, phases=tuple(p for p in layer.phases if p in keep))
+            if any(p not in keep for p in layer.phases) else layer
+            for layer in self.layers
+        )
+        return self if layers == self.layers else replace(self, layers=layers)
 
     @property
     def phase_layers(self) -> dict[str, int]:

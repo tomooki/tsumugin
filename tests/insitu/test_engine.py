@@ -1627,3 +1627,77 @@ def test_only_the_topas_runner_declares_frame_parallelism():
     assert topas._parallel_safe is True and topas.prepare_parallel is prepare_space_groups
     assert not getattr(gsas, "_parallel_safe", False)
     assert getattr(gsas, "prepare_parallel", None) is None
+
+
+# --- #289: 相の出入りする系列で cell_layers を使う (層の相 ⊇ フレームの相集合) --------------------
+
+
+def _series_stack():
+    from tsumugin.autorietveld.cell_layers import CellLayer, CellLayerStack
+
+    return CellLayerStack(
+        layers=(
+            CellLayer("window", 0.015, mu_cm=10.0),
+            CellLayer("electrode", 0.05, phases=("mono", "cubic", "tetra"), mu_cm=80.0),
+            CellLayer("Al", 0.015, phases=("Al",), mu_cm=130.0),
+        ),
+        radius_mm=280.0, entry_displacement_mm=0.8, refine_displacement=False,
+    )
+
+
+def _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetra", "Al"), stack=None):
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    captured = _capture_topas(monkeypatch)
+    runner = make_runner(
+        backend="topas", instrument_path="sr.instprm", radiation=Radiation.XRAY_SYNCHROTRON,
+        geometry=Geometry.DEBYE_SCHERRER, cell_layers=stack or _series_stack(),
+        series_phase_names=series_phase_names,
+    )
+    return runner, captured
+
+
+@pytest.mark.parametrize("frame_phases", [("mono", "Al"), ("mono", "cubic", "Al"), ("cubic", "tetra", "Al")])
+def test_series_cell_layers_follow_each_frames_phase_set(monkeypatch, frame_phases):
+    """層の相のうち、そのフレームの相集合にいるものだけを層に残す (#289)。どのフレームでも検査を通る。"""
+    from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+    runner, captured = _series_runner(monkeypatch)
+    phases = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n) for n in frame_phases]
+    runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0), phases, None)
+
+    hist = captured["histograms"][0]
+    owned = hist.cell_layers.phase_layers
+    assert set(owned) == set(frame_phases)
+    # 層の並び・厚み・µ・変位はそのまま (相の割り当てだけが変わる)
+    assert [layer.name for layer in hist.cell_layers.layers] == ["window", "electrode", "Al"]
+    assert hist.cell_layers.entry_displacement_mm == 0.8 and not hist.cell_layers.refine_displacement
+    check_cell_layer_specs([hist], list(frame_phases))
+
+
+def test_series_cell_layers_misspelled_phase_is_refused_at_construction(monkeypatch):
+    """綴り違いは系列全体の相名に対して作る時点で止める (フレームごとに黙って捨てない)。"""
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="tetra"):
+        _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetargonal", "Al"))
+
+
+def test_series_cell_layers_require_the_series_phase_names(monkeypatch):
+    """系列の相名が無いと綴り違いを検出できない — 黙って射影せず作る時点で止める。"""
+    with pytest.raises(ValueError, match="series_phase_names"):
+        _series_runner(monkeypatch, series_phase_names=None)
+
+
+def test_series_cell_layers_phase_outside_every_layer_still_fails(monkeypatch):
+    """フレームの相がどの層にも属さないのは従来どおり止まる (射影は「層の相 ⊇ 相集合」だけを緩める)。"""
+    from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+    runner, captured = _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetra", "Al", "new"))
+    phases = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n) for n in ("mono", "Al", "new")]
+    runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0), phases, None)
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="どの層にも属していません"):
+        check_cell_layer_specs(captured["histograms"], ["mono", "Al", "new"])

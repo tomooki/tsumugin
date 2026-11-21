@@ -629,7 +629,9 @@ def repair_frames(
         if runner is not None:
             run = runner
         elif instrument is not None:
-            run = _runner_from_instrument(instrument, frame_specs, limits)
+            run = _runner_from_instrument(
+                instrument, frame_specs, limits, series_phase_names=sorted(known)
+            )
         else:
             run = _default_gsas_runner(SequentialConfig(two_theta_limits=limits))
     except (ValueError, TypeError, KeyError, IndexError) as exc:

@@ -126,7 +126,7 @@ def test_material_with_packing_fraction_is_the_one_allowed_pair():
     (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, terms=frozenset({"dispalcement"})),
      "未知の項"),
     (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, terms=frozenset()), "空"),
-    (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, entry_displacement_mm=2.5), "±2"),
+    (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, entry_displacement_mm=10.5), "±10"),
     (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, incidence_deg=0.0), "incidence"),
     (lambda: CellLayerStack((), 280.0), "空"),
 ])
@@ -362,3 +362,58 @@ def test_multiphase_layer_uses_the_order_free_mean_and_rejects_dissimilar_phases
     assert resolve_layer_mu(flipped, {"G": graphite, "L": lic6}, MO).mu_cm == pytest.approx(mu)
     with pytest.raises(ValueError, match="食い違います"):
         resolve_layer_mu(layer, {"G": graphite, "L": PhaseAbsorption(5.0, 2.2)}, MO)
+
+
+# --- #289: 系列のフレームの相集合へ射影 ----------------------------------------------------------
+
+
+def test_restricted_to_keeps_only_the_given_phases():
+    stack = CellLayerStack(
+        layers=(
+            CellLayer("electrode", 0.05, phases=("mono", "cubic"), mu_cm=80.0),
+            CellLayer("Al", 0.015, phases=("Al",), mu_cm=130.0),
+        ),
+        radius_mm=280.0,
+    )
+    only = stack.restricted_to(["cubic"])
+    assert only.layers[0].phases == ("cubic",)
+    assert only.layers[1].phases == ()
+    assert only.layers[1].mu_cm == 130.0 and only.radius_mm == 280.0
+    assert stack.restricted_to(["mono", "cubic", "Al"]) == stack
+
+
+def test_restricted_to_refuses_a_layer_left_without_a_composition():
+    """相を失った層は µ の基底を失う (相から組成を解いていた) — 黙って緻密体扱いにしない。"""
+    stack = CellLayerStack(layers=(CellLayer("electrode", 0.05, phases=("mono",)),), radius_mm=280.0)
+    with pytest.raises(ValueError, match="組成が決まりません"):
+        stack.restricted_to([])
+
+
+# --- #295: 入射面の変位の箱 ----------------------------------------------------------------------
+
+
+def test_entry_displacement_box_admits_a_window_several_mm_upstream():
+    """窓が回折計中心から 3.6 mm 上流の透過セル (#295 の実例) を最上流の層から書ける。"""
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                           entry_displacement_mm=3.6)
+    assert stack.entry_displacement_mm == 3.6
+    with pytest.raises(ValueError, match="±10.0 mm"):
+        CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                       entry_displacement_mm=10.5)
+
+
+@pytest.mark.parametrize("s_mm", [3.6, 10.0])
+def test_transmission_first_order_displacement_is_accurate_within_the_box(s_mm):
+    """透過の厳密なずれは sinΔ = (s/R)·sin2θ/sinω (正弦定理)。1 次式との差は箱の端でも 1e-3° 未満。
+
+    箱を ±2 mm から広げてよい根拠そのものを固定する (近似が崩れるなら箱を戻すか厳密式へ)。
+    """
+    import numpy as np
+
+    from tsumugin.autorietveld.cell_layers import layer_offset_deg
+
+    tt = np.linspace(2.0, 150.0, 400)
+    for omega in (90.0, 60.0):
+        first = layer_offset_deg(tt, s_mm, 280.0, transmission=True, incidence_deg=omega)
+        exact = np.degrees(np.arcsin(s_mm / 280.0 * np.sin(np.radians(tt)) / np.sin(np.radians(omega))))
+        assert np.max(np.abs(first - exact)) < 1e-3

@@ -186,7 +186,9 @@ def anchored_sequential(
         path/paths/radiation/geometry/background_coeffs/max_cyc/auto_freeze_minor_cells/recipe/
         backend)。runner 未指定時のみ使う。None かつ runner も None なら engine 既定 GSAS runner
         (実験室 X 線)。``backend: "topas"`` でアンカーも区間も TOPAS で回す (#249; ``charge_constraint``
-        も同じ意味で効く)
+        も同じ意味で効く)。``cell_layers`` (電池セルの層補正, TOPAS 専用) は電極層の ``phases`` に
+        ``phases`` の全相を書けば、相集合の違うアンカー/区間それぞれでその相集合だけに補正が掛かる (#289;
+        綴り違いは ``phases`` の全相名に対して error dict)
     :param charge_constraint: **FR-318 電気化学制約の JSON spec** (sequential_rietveld と同一形:
         ``config`` + ``targets`` [= ``alkali_budget`` 出力] + ``per_phase_content``)。有効時は
         (1) 単相アンカーで制約有無 A/B → ΔRwp 超過で不可逆容量疑いの警告 + **x₀ 校正の提案**
@@ -232,7 +234,10 @@ def anchored_sequential(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
-            runner = _runner_from_instrument(instrument, frame_specs, limits, cc_cfg)
+            runner = _runner_from_instrument(
+                instrument, frame_specs, limits, cc_cfg,
+                series_phase_names=sorted(set(catalog) | {p.phase_name for p in base}),
+            )
         identifier = (
             _identifier_from_table(anchor_table, frame_specs, catalog, anchor_confidence)
             if anchor_table is not None

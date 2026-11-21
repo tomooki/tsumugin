@@ -80,8 +80,8 @@ def test_declarations_name_every_layer_and_derive_positions_from_thickness(tmp_p
     text = doc.render()
     assert "prm !cl_h0_t_Cu 0.01" in text and "prm !cl_h0_t_NMC 0.139" in text
     assert "prm !cl_h0_mu_NMC 80.0" in text  # 直接指定はそのまま
-    # s₀ は固定で宣言する (解放は cell_displacement 段)。箱は ±2 mm (設計 §10-3)。
-    assert "prm !cl_h0_sd 0.0 min -2.0 max 2.0" in text
+    # s₀ は固定で宣言する (解放は cell_displacement 段)。箱は透過で ±10 mm (設計 §10-3, #295)。
+    assert "prm !cl_h0_sd 0.0 min -10.0 max 10.0" in text
     # 透過: 下流ほど s が小さい (s_k = s_{k-1} − t_{k-1})
     assert "prm cl_h0_sd_Cu =cl_h0_sd;" in text
     assert "prm cl_h0_sd_anode =cl_h0_sd_Cu - cl_h0_t_Cu;" in text
@@ -171,7 +171,7 @@ def test_unresolvable_multiphase_mu_is_an_input_error(tmp_path):
 def test_cell_displacement_stage_releases_the_entry_displacement(tmp_path):
     doc, _ = _apply(tmp_path)
     released = apply_stage(doc, RefinementStage("S", {"cell_displacement": True}))
-    assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()
+    assert "prm cl_h0_sd 0.0 min -10.0 max 10.0" in released.render()
     frozen = apply_stage(released, RefinementStage("F", {"freeze_others": True, "scale": True}))
     assert "prm !cl_h0_sd" in frozen.render()
     kept = apply_stage(released, RefinementStage("K", {"freeze_others": ["cell_displacement"], "scale": True}))
@@ -279,3 +279,17 @@ def test_cell_layer_name_helper_matches_the_flag_pattern():
 
     assert _CELL_DISPLACEMENT.fullmatch(cell_displacement_name(3))
     assert not _CELL_DISPLACEMENT.fullmatch("cl_h0_sd_Cu")  # 従属の層位置は解放しない
+
+
+# --- #295: 変位の箱は光学系ごと (透過 ±10 mm / 反射 ±2 mm) ----------------------------------------
+
+
+def test_reflection_keeps_the_narrow_displacement_box(tmp_path):
+    """反射の -2(s/R)cosθ は 1 次式で、2 次の誤差が透過より大きい — 反射の箱は ±2 mm のまま。"""
+    spec = _spec(_stack(entry_displacement_mm=3.6), geometry=Geometry.BRAGG_BRENTANO)
+    with pytest.raises(TopasInputError, match="±2.0 mm"):
+        check_cell_layer_specs([spec], ["Cu", "N", "Al"])
+    check_cell_layer_specs([_spec(_stack(entry_displacement_mm=3.6))], ["Cu", "N", "Al"])
+    reflection = _spec(_stack(), geometry=Geometry.BRAGG_BRENTANO)
+    released = apply_stage(_apply(tmp_path, reflection)[0], RefinementStage("S", {"cell_displacement": True}))
+    assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()

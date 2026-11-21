@@ -263,8 +263,12 @@ prm cl_h0_sd_cathode = cl_h0_sd_anode - cl_h0_t_anode - cl_h0_t_separator;
 ```
 
 - **全部に名前を付ける** — 無名の `@` は `topas.carry` が次段へ値を持ち越せない (#218)。
-- 箱は ±2 mm に決定 (Rowles マクロの箱。Bruker は ±5)。2 mm を超えるずれは「変位」ではなくセルの
-  取り付けか層構成の誤り — `ZERO_POINT_LIMIT_DEG` と同じ論法 🟡 (T7 の実データで binding するか見る)。
+- 箱は当初 ±2 mm (Rowles マクロの箱。Bruker は ±5) だったが、**#295 で透過 ±10 mm / 反射 ±2 mm に分けた**。
+  実データの透過 operando セルで窓の Al 箔が回折計中心から +3.4〜+3.7 mm 上流にあり (窓と電極の間に電解液の
+  スペースがあるセルでは普通)、最上流の層から積み重ねを書けなかった。透過のずれは正弦定理で厳密に
+  sinΔ = (s/R)·sin2θ/sinω なので、1 次式との差は x³/6 (x = s/(R sinω)) — R = 280 mm・ω = 60° の 10 mm でも
+  7e-4° (テストで固定)。反射の -2(s/R)cosθ は入射側の幾何も動く 1 次式なので狭いまま (光学系は
+  `HistogramSpec` 側にあるので反射の箱は `check_cell_layer_specs` が検める)。
 
 ### 5.2 各相の `str` (`PhaseHistogramTerms.extras`, `_phase_extras` で 1 行ずつ冪等に)
 
@@ -338,6 +342,12 @@ Cu (Fm-3m)・Mo Kα1 の合成 INP を計算のみ (`iters 0`) で回し、`Out_
 - **系列は固定した形だけを受ける** (`insitu.engine.check_series_cell_layers`): `refine_displacement=False` かつ
   全層 `mu_cm` 直接指定。§6.3 の手順 (アンカーで決めて配る) を入口で強制する。`CellLayerStack.with_fixed` が
   アンカーの結果からその形を作る。
+- **相の出入りする系列** (#289): 系列の runner はフレームごとに層の相をそのフレームの相集合へ絞る
+  (`CellLayerStack.restricted_to`)。旧実装は層の相と精密化の相の完全一致を要求したため、相集合の変わる
+  operando では電極層をどう書いても全フレームが止まった。綴り違いはフレームごとには「いないだけ」と区別
+  できないので、系列で使いうる全相名 (`make_runner(series_phase_names=)`; ② は受け取った `phases` /
+  `initial_phases` の名前) に対して作る時点で検める (`insitu.engine.check_series_layer_phases`)。
+  フレームの相がどの層にも属さない誤りは従来どおり止まる。
 - §7.1-2 の許容は 1e-8 でなく**相対 1e-4**: ピーク頂点には隣の反射の裾 (別の係数が掛かる) が相対 1e-5 ほど重なる
   (scale を 1e4 倍しても同じ値 = 丸めではない)。符号・µ・厚みの取り違えは桁で外れる (変異実証済み)。
 - §7.2 の証人の**合成版**を tc.exe で回した (`tests/topas/test_cell_layers_tc.py`): Cu 箔の格子を固定して s₀ を
@@ -516,3 +526,4 @@ T6 は他と独立に進められる。② に足したら同じ PR で ③ か�
 2. **電極の µ** (§4.4) → エンジンが相の構造・波長から解く (§4.4)。利用者は目付量か
    充填率だけを入れ、相を持たない層はプリセット、逃げ道として `mu_cm` 直接指定を残す。LLM には計算させない。
 3. **変位の箱** (§5.1) → **±2 mm** (Rowles)。T7 の実データで箱に張り付くなら見直す。
+   → **#295 で見直し済み**: 透過 ±10 mm / 反射 ±2 mm (§5.1)。
