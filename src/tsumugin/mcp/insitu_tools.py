@@ -332,12 +332,14 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 backend=str(fd.get("backend", "") or ""),
                 # 形の違う値 (手で編集した dict の [] や文字列) は空へ縮退する (隣の欄と同じ寛容さ)
                 exported_cifs=(
-                    {str(k): str(v) for k, v in fd["exported_cifs"].items()}
+                    {str(k): str(v) for k, v in fd["exported_cifs"].items() if v}
                     if isinstance(fd.get("exported_cifs"), Mapping) else {}
                 ),
                 fit_pattern_paths=(
                     tuple(str(p) for p in fd["fit_pattern_paths"])
-                    if isinstance(fd.get("fit_pattern_paths"), (list, tuple)) else ()
+                    # null が 1 本でもあれば歯抜け (索引がずれる) — 空へ縮退 ("None" という名前にしない)
+                    if isinstance(fd.get("fit_pattern_paths"), (list, tuple))
+                    and all(fd["fit_pattern_paths"]) else ()
                 ),
             )
         )

@@ -844,9 +844,11 @@ def test_msvc_spellings_of_nan_are_read_as_nan(tmp_path):
     from tsumugin.topas.result_export import _read_rows
 
     path = tmp_path / "p.txt"
-    path.write_text("0\t-nan(ind)\n1\t1.#QNAN\n2\t3.5\n3\tabc\n", encoding="ascii")
+    path.write_text(
+        "0\t-nan(ind)\n1\t1.#QNAN\n2\t3.5\n3\tabc\n4\tinfo\n5\t1.#INF\n", encoding="ascii"
+    )
     rows = _read_rows(path, 1)
-    assert sorted(rows) == [0, 1, 2]
+    assert sorted(rows) == [0, 1, 2, 5], "'inf' を含むだけの壊れた字句 (info) を NaN と読んだ"
     assert math.isnan(rows[0][0]) and math.isnan(rows[1][0]) and rows[2][0] == 3.5
 
 

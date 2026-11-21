@@ -34,7 +34,7 @@ from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
 from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import unlink_quietly
-from .parse import _NUM
+from .parse import _NUM, is_nonfinite_token
 
 __all__ = [
     "collect_pattern_outputs",
@@ -136,8 +136,8 @@ def _token_value(token: str) -> "float | None":
     try:
         return float(token)
     except ValueError:
-        lowered = token.lower()
-        return math.nan if ("nan" in lowered or "inf" in lowered) else None
+        # 綴りの規則は `parse.is_nonfinite_token` 1 か所 ("inf" を含むだけの壊れた字句は拾わない)
+        return math.nan if is_nonfinite_token(token) else None
 
 
 def collect_pattern_outputs(

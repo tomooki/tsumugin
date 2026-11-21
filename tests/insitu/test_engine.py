@@ -1589,6 +1589,12 @@ def test_frames_carry_the_refined_cifs_and_fit_patterns_and_reach_the_mcp_dict()
     odd = _result_from_dict(payload)
     assert dict(odd.frames[0].exported_cifs) == {}
     assert odd.frames[0].fit_pattern_paths == ()
+    # null を "None" という名前のパスにしない
+    payload["frames"][1]["exported_cifs"] = {"alpha": None}
+    payload["frames"][1]["fit_pattern_paths"] = [None]
+    nulls = _result_from_dict(payload)
+    assert dict(nulls.frames[1].exported_cifs) == {}
+    assert nulls.frames[1].fit_pattern_paths == ()
 
 
 def test_gsas_frames_report_the_gsas_engine():

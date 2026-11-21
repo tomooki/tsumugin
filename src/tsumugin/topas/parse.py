@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "TopasRecords",
     "background_values_from_out",
+    "is_nonfinite_token",
     "limit_hits_from_out",
     "named_refined_esds_from_out",
     "named_refined_values_from_out",
@@ -38,6 +39,18 @@ _METRIC_KEYS = ("r_p", "r_wp", "r_exp", "gof", "r_wp_dash", "r_exp_dash")
 _NUM = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
 _REFINED = re.compile(rf"({_NUM})`(?:_({_NUM}))?")
 _LIMIT = re.compile(r"_(LIMIT_(?:MIN|MAX)_[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
+
+
+#: C ランタイムが書く非有限の綴り (``nan``・``-nan(ind)``・``inf``・MSVC の ``1.#QNAN``/``1.#INF`` …)。
+#: tc.exe は MSVC の ``printf`` で書くので Python の ``float`` が読めない綴りが出る。
+_NONFINITE_TOKEN = re.compile(
+    r"[-+]?(?:nan(?:\(\w*\))?|inf(?:inity)?|\d\.#(?:QNAN|SNAN|IND|INF)\d*)", re.IGNORECASE
+)
+
+
+def is_nonfinite_token(token: str) -> bool:
+    """字句が非有限の値の綴りか (`_to_float` は None を返すが、「壊れた字句」とは区別したい読み手用)。"""
+    return _NONFINITE_TOKEN.fullmatch(token.strip()) is not None
 
 
 def _to_float(token: str) -> "float | None":
