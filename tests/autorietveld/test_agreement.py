@@ -392,6 +392,10 @@ def test_a_non_finite_cell_still_disagrees_only_profiles_become_undetermined():
     # どの開始点でも同じく発散した構造値 (TOPAS は NaN で返す) は初期値依存と呼ばない
     both = _verdict("uiso", "p.O1", float("nan"), float("nan"), 0.001, 0.001, float("nan"), 1e-3, 3.0)
     assert both.verdict == UNDETERMINED
+    # プロファイルでも両方の発散は「両方」と書く (片方だけと読ませない)
+    both_profile = _verdict("profile", "hist0.Zero", float("nan"), float("nan"), None, None,
+                            float("nan"), 0.1, 3.0)
+    assert both_profile.verdict == UNDETERMINED and "両方" in both_profile.note
     # 片方だけの発散は esd の有無によらず不一致、z は数でない値を作らない (None)
     one = _verdict("uiso", "p.O1", 0.01, float("nan"), 0.001, None, float("nan"), 1e-3, 3.0)
     assert one.verdict == DISAGREE and one.z is None and one.delta is None

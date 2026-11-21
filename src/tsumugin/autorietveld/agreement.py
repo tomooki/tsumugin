@@ -382,10 +382,10 @@ def _verdict(
     #   値 (TOPAS は発散した構造値を NaN で返す, #294) を初期値依存と呼ばない。片方だけの非有限は
     #   従来どおり不一致 (一方の開始点だけが発散した = 初期値依存の印の入力)。
     finite_a, finite_b = math.isfinite(float(value_a)), math.isfinite(float(value_b))
-    if param_class == PROFILE and not (finite_a and finite_b):
-        return make(UNDETERMINED, None, None, "片方が発散した (非有限の値)")
     if not finite_a and not finite_b:
         return make(UNDETERMINED, None, None, "両方が発散した (非有限の値)")
+    if param_class == PROFILE and not (finite_a and finite_b):
+        return make(UNDETERMINED, None, None, "片方が発散した (非有限の値)")
     if not (finite_a and finite_b):
         # esd の有無で分岐させない (NaN の差・z は比較で常に偽 — 判定と「最悪の組」を乱す)
         return make(DISAGREE, None, None, "片方だけが発散した (非有限の値)")

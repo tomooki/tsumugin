@@ -156,3 +156,19 @@ def test_search_deterministic():
                                   candidates=cands)
     assert dict(a.values) == dict(b.values)
     assert math.isfinite(a.source_rwp)
+
+
+def test_a_non_finite_candidate_is_skipped_not_fatal():
+    """非有限の候補 (注入 optimizer 等) は評価せず飛ばす — InstrumentProfile が断って探索ごと落ちない。"""
+    anchor = InstrumentProfile(values={"W": 1.0, "X": 0.5, "Y": 0.0}, source_rwp=9.0)
+    cands = [
+        {"U": 0.0, "V": 1.8, "W": float("nan"), "X": 0.41, "Y": 0.0},
+        {"U": 0.0, "V": 1.8, "W": 0.96, "X": 0.41, "Y": 0.0},
+    ]
+
+    def runner(hists, phases, *, recipe=None, **kw):
+        return _result(9.0)
+
+    out = search_instrument_profile(_standard(), _structure(), anchor=anchor,
+                                    runner=runner, candidates=cands)
+    assert out.values["W"] == 0.96

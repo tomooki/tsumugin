@@ -64,6 +64,9 @@ def _is_monotonic(
         src = fwd if idx < s else bwd
         fr = src.get(j)
         fracs.append(_new_phase_fraction(fr, new_phases) if fr is not None else 0.0)
+    # 決まっていない分率 (尺度が発散した TOPAS は NaN, #294) のフレームは飛ばして並びを見る — NaN の
+    #   比較は常に偽で、その経路を通る全ての候補が「単調でない」になっていた
+    fracs = [f for f in fracs if math.isfinite(f)]
     return all(fracs[i] <= fracs[i + 1] + 1e-9 for i in range(len(fracs) - 1))
 
 

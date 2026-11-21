@@ -604,6 +604,8 @@ def search_instrument_profile(
     best: dict[str, float] | None = None
     best_rwp = float("inf")
     for cand in candidates:
+        if not all(math.isfinite(float(v)) for v in cand.values()):
+            continue  # 非有限の候補は評価しない (`InstrumentProfile` が断る — 探索ごと落とさない)
         if profile_fwhm_min(cand, lo, hi) <= 0.0:
             continue  # 非物理 (総 FWHM 負) は除外 (REQ-102)
         hist = replace(standard, instrument_profile=InstrumentProfile(values=dict(cand)))

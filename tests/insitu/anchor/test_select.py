@@ -360,3 +360,17 @@ def test_bond_gate_rejects_a_diverged_cell_without_asking_the_checker():
     assert choice.bond_gate == "moved"
     assert choice.onset_frame == 4
     assert all(cell is None or cell[0] == cell[0] for _, cell in calls), "NaN の格子で checker を呼んだ"
+
+
+def test_an_undetermined_fraction_does_not_make_every_path_non_monotonic():
+    """尺度が発散した TOPAS のフレーム (分率 NaN, #294) を通る経路を、それだけで「単調でない」にしない。"""
+    from tsumugin.insitu.anchor.select import _is_monotonic
+
+    inner = [2, 3, 4]
+    nan = float("nan")
+    bwd = {
+        2: _frc(2, 1.0, {"alpha": 0.9, "new_delta": 0.1}, ("alpha", "new_delta"), {}),
+        3: _frc(3, 1.0, {"alpha": nan, "new_delta": nan}, ("alpha", "new_delta"), {}),
+        4: _frc(4, 1.0, {"alpha": 0.5, "new_delta": 0.5}, ("alpha", "new_delta"), {}),
+    }
+    assert _is_monotonic(inner, 0, {}, bwd, frozenset({"new_delta"})) is True

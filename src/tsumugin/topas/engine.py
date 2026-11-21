@@ -799,13 +799,7 @@ def run_topas_rietveld(
         # 【尺度が発散したら分率は全部決まらない】: 相分率は Scale の和で割った値・wt% も TOPAS が Scale
         #   から計算する — 1 相の尺度が発散 (最後の run で記録が落ちる・後で凍結した種) なら全相 NaN
         #   (残りの相だけで和 1 に割り直して「その相 100%」と言わない)
-        fraction_scales = {
-            (terms.scale.name if terms.scale is not None and terms.scale.name else None)
-            or scale_param_name(phase_name, 0)
-            for phase_name, terms in (
-                doc.histograms[0].phase_terms.items() if doc.histograms else ()
-            )
-        } | {scale_param_name(phase.phase_name, 0) for phase in doc.phases}
+        fraction_scales = {_fraction_scale_name(doc, phase.phase_name) for phase in doc.phases}
         lost_scales = sorted(fraction_scales & open_diverged)
         if lost_scales:
             phase_fractions = {phase.phase_name: math.nan for phase in doc.phases}
@@ -1036,6 +1030,13 @@ def run_topas_rietveld(
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
         )
+
+
+def _fraction_scale_name(doc: TopasDocument, phase_name: str) -> str:
+    """相分率 (``scale_val``, 先頭ヒストグラム) の分子の尺度の名前 (描画と同じ: 明示の名前が勝つ)。"""
+    terms = doc.histograms[0].phase_terms.get(phase_name) if doc.histograms else None
+    scale = terms.scale if terms is not None else None
+    return (scale.name if scale is not None and scale.name else None) or scale_param_name(phase_name, 0)
 
 
 def _blank_diverged_offsets(

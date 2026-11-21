@@ -291,9 +291,10 @@ def test_a_frozen_cell_blocks_every_weight_fraction(checks_pass):
     assert "frozen_cell:Q" in a.claims["weight_fraction:P.wt"].gate
 
 
-def test_the_window_width_comes_from_the_widest_phase_of_a_multiphase_topas_fit():
-    """多相の TOPAS は U..Y を phase_profile にしか持たない (#294) — 窓の幅は最も広い相から
-    (発散した NaN の相は使わない)。単相・GSAS はヒストグラムの値のまま。"""
+def test_the_window_width_comes_from_the_narrowest_phase_of_a_multiphase_topas_fit():
+    """多相の TOPAS は U..Y を phase_profile にしか持たない (#294) — 窓の幅は最も狭い相から
+    (広い相の幅だと鋭い相の反射の周りまで除いて検査が甘くなる; 発散した NaN の相は使わない)。
+    単相・GSAS はヒストグラムの値のまま。"""
     from types import SimpleNamespace
 
     from tsumugin.claims.requests import _window_profile
@@ -305,5 +306,5 @@ def test_the_window_width_comes_from_the_widest_phase_of_a_multiphase_topas_fit(
         "A": {"h0": narrow}, "B": {"h0": wide}, "C": {"h0": broken},
     })
     got = _window_profile(result, {"Zero": 0.01}, (10.0, 30.0, 50.0))
-    assert got["U"] == 50.0 and got["Zero"] == 0.01
+    assert got["U"] == 1.0 and got["Zero"] == 0.01
     assert _window_profile(result, {"U": 2.0, "W": 2.0}, (10.0,)) == {"U": 2.0, "W": 2.0}
