@@ -40,7 +40,7 @@ from ..autorietveld.cell_layers import (
     resolve_layer_mu,
 )
 from ..autorietveld.model import Geometry, HistogramSpec, RefinementStage
-from ..errors import TopasInputError
+from ..errors import CellLayerOrphanPhaseError, TopasInputError
 from .inp import Param, TopasDocument, TopasHistogram, TopasPhase, _fmt
 
 __all__ = [
@@ -53,6 +53,7 @@ __all__ = [
     "check_cell_layer_specs",
     "check_cell_layer_stages",
     "displacement_box_problem",
+    "layer_phase_mismatch",
     "layer_phase_problems",
 ]
 
@@ -89,10 +90,10 @@ def _marker(index: int, term: str, layer: str) -> str:
 # ---------------------------------------------------------------- 入口の検査
 
 
-def layer_phase_problems(
+def layer_phase_mismatch(
     stack: "CellLayerStack", allowed: "Iterable[str]", required: "Iterable[str] | None" = None,
-) -> list[str]:
-    """層の相と精密化する相の食い違い。
+) -> "tuple[list[str], list[str]]":
+    """層の相と精密化する相の食い違い ``(層に存在しない相, どの層にも属さない相)`` (どちらも昇順)。
 
     :param allowed: 層に書いてよい相 (層の相がこの外なら「存在しない相」= 綴り違い)
     :param required: どれかの層に属していなければならない相 (既定 = ``allowed`` 全部)
@@ -104,14 +105,20 @@ def layer_phase_problems(
     names = set(allowed)
     needed = names if required is None else set(required)
     owned = set(stack.phase_layers)
+    return sorted(owned - names), sorted(needed - owned)
+
+
+def layer_phase_problems(
+    stack: "CellLayerStack", allowed: "Iterable[str]", required: "Iterable[str] | None" = None,
+) -> list[str]:
+    """`layer_phase_mismatch` を利用者向けの文に (空 = 食い違いなし)。"""
+    names = sorted(set(allowed))
+    unknown, orphans = layer_phase_mismatch(stack, names, required)
     problems = []
-    unknown = sorted(owned - names)
     if unknown:
         problems.append(
-            f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
-            f"相は {sorted(names)})"
+            f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; 相は {names})"
         )
-    orphans = sorted(needed - owned)
     if orphans:
         problems.append(
             f"相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
@@ -135,12 +142,14 @@ def check_cell_layer_specs(
     """
     names = set(phase_names)
     problems: list[str] = []
+    orphaned = False
     for index, spec in enumerate(histograms):
         stack = spec.cell_layers
         if stack is None:
             continue
         where = f"ヒストグラム {index}"
         problems.extend(f"{where}: {p}" for p in layer_phase_problems(stack, names))
+        orphaned = orphaned or bool(layer_phase_mismatch(stack, names)[1])
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
@@ -164,7 +173,10 @@ def check_cell_layer_specs(
                 "外してください (Bruker の反射参照も使っていません)"
             )
     if problems:
-        raise TopasInputError("cell_layers の指定を受け付けられません — " + "; ".join(problems))
+        # どの層にも属さない相があれば専用の型で (逐次解析の相追加トライアルが「その候補の棄却」として
+        # 捕まえる; 自動同定で入る相は層に書けない — #289)。TopasInputError の子なので従来の捕まえ方とも互換。
+        error = CellLayerOrphanPhaseError if orphaned else TopasInputError
+        raise error("cell_layers の指定を受け付けられません — " + "; ".join(problems))
 
 
 def check_cell_layer_stages(

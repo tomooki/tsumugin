@@ -79,7 +79,8 @@ DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 #: (x = s/(R sinω))。誤差は**この比だけ**で決まるので、s₀ の箱を
 #: ±max(x_max·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``) にする (`entry_displacement_bounds`)。
 #: x_max = 10/280 (D8 の R = 280 mm で 10 mm) なら x³/6 < 5e-4° (`tests/autorietveld/test_cell_layers.py` が
-#: ω = 15–90°・R = 140/280/500 mm で固定)。光学系を知らない `CellLayerStack` 自体は |s₀| ≤ max(x_max·R, 2)
+#: ω = 15–90°・R = 140/280/500 mm で固定。ただし箱が下の 2 mm の床で決まる斜入射・小半径 — 例 R = 140 mm で
+#: ω ≲ 24° — は #295 以前と同じ箱で、そこでの誤差は保証しない: R = 140・ω = 15° の 2 mm で 1.6e-3°)。光学系を知らない `CellLayerStack` 自体は |s₀| ≤ max(x_max·R, 2)
 #: だけを検める (光学系ごとの箱は `topas.cell_layers.check_cell_layer_specs` / `apply_cell_layers` と系列の
 #: `insitu.engine.make_runner` が掛ける)。
 TRANSMISSION_DISPLACEMENT_RATIO = 10.0 / 280.0

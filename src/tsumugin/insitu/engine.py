@@ -1225,13 +1225,8 @@ def make_runner(
         initial_cells: "dict[str, Cell] | None",
         initial_fractions: "dict[str, float] | None" = None,
     ) -> AutoRietveldResult:
-        if cell_layers is not None:
-            orphans = sorted({p.phase_name for p in phases} - set(cell_layers.phase_layers))
-            if orphans:
-                raise CellLayerOrphanPhaseError(
-                    f"相 {orphans} が cell_layers のどの層にも属していません (自動同定で入る相は層に書けない; "
-                    "相追加の試行ならその候補を棄却します)"
-                )
+        # 層に無い相 (自動同定の候補など) は `run_topas_rietveld` の入口 `check_cell_layer_specs` が
+        # データを読む前に `CellLayerOrphanPhaseError` で止める (規則は `layer_phase_mismatch` の 1 か所)。
         with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
             frame_fixed = fixed if cell_layers is None else {
                 **fixed, "cell_layers": cell_layers.restricted_to(p.phase_name for p in phases),

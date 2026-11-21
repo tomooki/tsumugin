@@ -406,3 +406,17 @@ def test_anchored_sequential_out_of_range_anchor_rows_are_not_required_in_layers
     )
     assert "error" not in out, out
     assert calls
+
+
+def test_anchored_sequential_without_anchor_table_requires_only_the_base_phases(monkeypatch):
+    """anchor_table が無ければ精密化されるのは既定相集合 (base_phases) だけ — catalog の他の相は層に無くてよい。"""
+    calls = _topas_layer_calls(monkeypatch)
+    only_mono = {**_SERIES_LAYERS, "layers": [
+        {"name": "electrode", "thickness_mm": 0.05, "phases": ["mono"], "mu_cm": 80.0}]}
+    out = anchored_sequential(
+        [_frame(i) for i in range(3)], [_phase("mono"), _phase("cubic")], base_phases=[_phase("mono")],
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": only_mono},
+    )
+    assert "error" not in out, out
+    assert calls and all(layer == ["mono"] for layer, _ in calls)

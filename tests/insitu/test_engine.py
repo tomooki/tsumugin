@@ -1747,12 +1747,27 @@ def test_candidate_outside_every_cell_layer_rejects_only_that_candidate():
     assert any("dup" in w and "cell_layers" in w and "重複" not in w for w in res.warnings), res.warnings
 
 
-def test_series_runner_raises_the_orphan_error_before_running(monkeypatch):
-    """系列の runner は層に無い相を精密化の前に `CellLayerOrphanPhaseError` で止める (試行の棄却に使う型)。"""
-    from tsumugin.errors import CellLayerOrphanPhaseError
+def test_orphan_phase_is_its_own_error_type_at_the_topas_entry():
+    """どの層にも属さない相は TOPAS の入口で `CellLayerOrphanPhaseError` (試行の棄却に使う型)。
 
-    runner, captured = _series_runner(monkeypatch)
-    phases = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n) for n in ("mono", "Al", "mp-123")]
+    送出元を入口の 1 か所にしているので、`make_runner` を通らず `run_topas_rietveld` を包んだ runner でも
+    同じ型になる。綴り違いだけなら従来どおりの `TopasInputError` (候補の棄却にしない)。
+    """
+    from tsumugin.errors import CellLayerOrphanPhaseError, TopasInputError
+    from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+    hist = _series_hist()
     with pytest.raises(CellLayerOrphanPhaseError, match="mp-123"):
-        runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0), phases, None)
-    assert "histograms" not in captured
+        check_cell_layer_specs([hist], ["mono", "cubic", "tetra", "Al", "mp-123"])
+    with pytest.raises(TopasInputError) as info:
+        check_cell_layer_specs([hist], ["mono", "cubic", "Al"])  # tetra は層にいるが相に無い (綴り違い側)
+    assert not isinstance(info.value, CellLayerOrphanPhaseError)
+
+
+def _series_hist():
+    from tsumugin.autorietveld.model import Geometry, HistogramSpec, Radiation
+
+    return HistogramSpec(
+        data_path="d.xye", instrument_path="i.instprm", radiation=Radiation.XRAY_SYNCHROTRON,
+        geometry=Geometry.DEBYE_SCHERRER, data_format="XYE", cell_layers=_series_stack(),
+    )

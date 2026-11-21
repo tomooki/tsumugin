@@ -247,7 +247,7 @@ def anchored_sequential(
             # 層に必須の相 = 実際に精密化されうる相 (anchor_table が参照する相 + base_phases)。catalog の
             # 未使用の候補相は層に無くてよい (repair_frames と同じ「許容/必須」の分け方; #289)。
             if anchor_table is None:
-                used = set(names)
+                used = {p.phase_name for p in base}  # identifier が無ければ精密化されるのは既定相集合だけ
             else:
                 # 表は上で検めた (範囲内の行の catalog に無い名前は KeyError)。範囲外フレームの行は
                 # 精密化されないので数えない。
