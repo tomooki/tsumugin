@@ -264,7 +264,7 @@ def export_refined_cifs(
     """
     from dataclasses import replace
 
-    from ..autorietveld.cif_normalize import Atom, Structure, read_structure_cif, write_gsas_cif
+    from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -312,7 +312,6 @@ def export_refined_cifs(
                 alpha=float(cell[3]), beta=float(cell[4]), gamma=float(cell[5]),
                 atoms=tuple(atoms),
             )
-            assert isinstance(structure, Structure)
             path = _unique_path(out_dir, f"{stem_prefix}{_slug(name)}")
             # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)
             tmp = path.with_name(path.name + ".partial")

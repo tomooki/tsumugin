@@ -492,6 +492,45 @@ def test_real_cif_matches_the_out_file(real_pbso4):
     )
 
 
+_M7 = _DATA / "m7" / "cwcombined"
+
+
+@pytest.mark.topas
+@pytest.mark.skipif(
+    not (_M7 / "PBSO4.CWN").is_file(), reason="M7 実データ (gitignore 対象) が無い"
+)
+def test_real_joint_writes_one_fit_pattern_per_histogram_and_keeps_the_records(tmp_path):
+    """joint (X 線 + 中性子): 第 2 ヒストグラムの ``xdd_out`` の後ろの ``Out()`` (ヒストグラム別
+    Rwp・ε) が results.txt に戻ること、ヒストグラムごとに Ycalc とプロファイルが出ること。"""
+    result = eng.run_topas_rietveld(
+        [
+            HistogramSpec(
+                data_path=str(_M7 / "PBSO4.XRA"), instrument_path=str(_M7 / "INST_XRY.PRM"),
+                radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, temperature=295.0,
+            ),
+            HistogramSpec(
+                data_path=str(_M7 / "PBSO4.CWN"), instrument_path=str(_M7 / "inst_d1a.prm"),
+                radiation=Radiation.NEUTRON_CW, geometry=Geometry.DEBYE_SCHERRER, temperature=10.0,
+            ),
+        ],
+        [PhaseSpec(structure_path=str(_DATA / "PbSO4-Wyckoff.cif"), phase_name="PbSO4")],
+        keep_project=str(tmp_path / "proj"),
+    )
+    assert len(result.histogram_rwp) == 2, "第 2 ヒストグラムの Rwp レコードが出力に吸われた"
+    assert set(result.cell_strain.get("PbSO4", {})) == {"a_h1", "b_h1", "c_h1"}
+    assert len(result.fit_pattern_paths) == 2
+    for index, path in enumerate(result.fit_pattern_paths):
+        header, rows = _read_fit(path)
+        col = {name: i for i, name in enumerate(header)}
+        num = sum(r[col["weight"]] * (r[col["yobs"]] - r[col["ycalc"]]) ** 2 for r in rows)
+        den = sum(r[col["weight"]] * r[col["yobs"]] ** 2 for r in rows)
+        assert 100.0 * math.sqrt(num / den) == pytest.approx(
+            result.histogram_rwp[index], rel=2e-3
+        ), index
+    assert len(result.hist_profile) == 2
+    assert all({"U", "V", "W"} <= set(profile) for profile in result.hist_profile)
+
+
 @pytest.mark.topas
 @_real
 def test_real_fit_pattern_reproduces_the_final_rwp(real_pbso4):
