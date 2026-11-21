@@ -875,8 +875,9 @@ def sequential_rietveld(
           ``auto_rietveld(backend="topas")`` の ``hist_cell_displacement_mm[0]``、全層 ``mu_cm`` =
           ``hist_cell_layer_mu[0][k].mu_cm`` (他の µ の指定は外す)。そうでなければ error dict。
           **相の出入りする系列**では電極層の ``phases`` に系列の全相を書く — 各フレームではその相集合に
-          いる相だけに補正が掛かる (#289)。層の相の綴りは ``initial_phases`` の全相名に対して検める
-          (無い名前は error dict)。``entry_displacement_mm`` の箱は透過 ±10 mm / 反射 ±2 mm (#295)
+          いる相だけに補正が掛かる (#289)。層の相と ``initial_phases`` の全相名は一致させる (層に無い相・
+          相に無い層の相はどちらも error dict)。``phase_id`` (自動同定) とは併用できない (自動で入る相を
+          層に書けない)。``entry_displacement_mm`` の箱は透過 |s₀|/sinω ≤ 10 mm / 反射 ±2 mm (#295)
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``
@@ -916,6 +917,14 @@ def sequential_rietveld(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
+            if pid is not None and pid.elements and instrument.get("cell_layers") is not None:
+                # 自動同定で入る相 (MP 由来の名前) は事前に層へ書けず、層の相の綴りは initial_phases
+                # に対して検めるので先回りも書けない — 系列の途中で相を試した瞬間に止まる (#289)。
+                raise ValueError(
+                    "phase_id (新相の自動同定) と instrument.cell_layers は併用できません — 自動で入る相は"
+                    "どの層にも属さず、試行の時点で系列が止まります。相が分かっているなら initial_phases に"
+                    "入れて層に書き、phase_id を外してください"
+                )
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
                 series_phase_names=[p.phase_name for p in phase_specs],

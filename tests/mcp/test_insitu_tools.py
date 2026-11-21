@@ -1302,6 +1302,24 @@ def test_sequential_rietveld_unfixed_cell_layers_are_error_dicts(monkeypatch, in
     json.dumps(out, allow_nan=False)
 
 
+def test_sequential_rietveld_cell_layers_with_phase_id_is_an_error_dict(monkeypatch):
+    """自動同定で入る相は層に書けない — 系列の途中で止まらせず、回す前に error dict (#289)。"""
+    seq = _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca", "Te", "O"]},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": _FIXED_LAYERS},
+    )
+    assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
+    assert "runner" not in seq
+    # 同定を無効 (elements 空) にすれば通る
+    ok = sequential_rietveld(
+        frames, initial, phase_id={"elements": []},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": _FIXED_LAYERS},
+    )
+    assert "error" not in ok, ok
+
+
 # ---------------------------------------------------------------------------
 # export_brml_frames: Bruker .brml の operando 系列を ② から書き出す (設計 #281 T6)
 # ---------------------------------------------------------------------------

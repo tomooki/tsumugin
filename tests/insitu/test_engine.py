@@ -1690,14 +1690,14 @@ def test_series_cell_layers_require_the_series_phase_names(monkeypatch):
         _series_runner(monkeypatch, series_phase_names=None)
 
 
-def test_series_cell_layers_phase_outside_every_layer_still_fails(monkeypatch):
-    """フレームの相がどの層にも属さないのは従来どおり止まる (射影は「層の相 ⊇ 相集合」だけを緩める)。"""
-    from tsumugin.topas.cell_layers import check_cell_layer_specs
-
-    runner, captured = _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetra", "Al", "new"))
-    phases = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n) for n in ("mono", "Al", "new")]
-    runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0), phases, None)
+def test_series_cell_layers_phase_outside_every_layer_is_refused_at_construction(monkeypatch):
+    """系列の相がどの層にも属さないのは**回す前に**止める (その相が出るフレームまで精密化を無駄にしない)。"""
     from tsumugin.errors import TopasInputError
 
     with pytest.raises(TopasInputError, match="どの層にも属していません"):
-        check_cell_layer_specs(captured["histograms"], ["mono", "Al", "new"])
+        _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetra", "Al", "new"))
+
+
+def test_series_cell_layers_bare_string_phase_names_are_named_as_such(monkeypatch):
+    with pytest.raises(ValueError, match="裸の文字列"):
+        _series_runner(monkeypatch, series_phase_names="mono")

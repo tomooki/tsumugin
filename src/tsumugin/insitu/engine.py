@@ -1060,24 +1060,42 @@ def check_series_layer_phases(
     層に書いた相がフレームにいないことは誤りではなくなる。その代わり綴り違いがフレームごとには
     見えなくなるので、系列で使いうる全相名に対して 1 度だけ検める (無言の no-op を作らない)。
 
-    :raises ValueError: ``cell_layers`` があるのに ``series_phase_names`` が無い
-    :raises TopasInputError: 層の相が ``series_phase_names`` に無い
+    逆向き (系列の相がどの層にも属さない) も同じ時点で止める — フレームの中で初めて見つかると、
+    それまでに回したアンカー/区間の精密化が無駄になる。
+
+    :raises ValueError: ``cell_layers`` があるのに ``series_phase_names`` が無い / 裸の文字列
+    :raises TopasInputError: 層の相が ``series_phase_names`` に無い / 系列の相がどの層にも属さない
     """
     if cell_layers is None:
         return
-    if series_phase_names is None or isinstance(series_phase_names, str):
+    if series_phase_names is None:
         raise ValueError(
             "cell_layers を系列に配るときは series_phase_names (系列で使いうる全相名のリスト) が必要です — "
             "層の相はフレームの相集合へ絞って使うので、綴り違いを系列全体の相名に対してしか検出できません"
         )
+    if isinstance(series_phase_names, str):
+        raise ValueError(
+            f"series_phase_names は相名のリストである必要があります (裸の文字列は 1 文字ずつに分かれます): "
+            f"{series_phase_names!r}"
+        )
     from ..errors import TopasInputError
 
-    unknown = sorted(set(cell_layers.phase_layers) - set(series_phase_names))
+    names, owned = set(series_phase_names), set(cell_layers.phase_layers)
+    problems = []
+    unknown = sorted(owned - names)
     if unknown:
-        raise TopasInputError(
-            f"cell_layers の層に系列のどの相にも無い相 {unknown} があります (綴り違いの無言 no-op を避けるため"
-            f"止めます; 系列の相は {sorted(set(series_phase_names))})"
+        problems.append(
+            f"層に系列のどの相にも無い相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
+            f"系列の相は {sorted(names)})"
         )
+    orphans = sorted(names - owned)
+    if orphans:
+        problems.append(
+            f"系列の相 {orphans} がどの層にも属していません (その相が出るフレームで止まるため、回す前に"
+            "止めます)。層の phases に入れてください"
+        )
+    if problems:
+        raise TopasInputError("cell_layers の指定を受け付けられません — " + "; ".join(problems))
 
 
 def make_runner(

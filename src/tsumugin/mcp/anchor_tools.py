@@ -188,7 +188,8 @@ def anchored_sequential(
         (実験室 X 線)。``backend: "topas"`` でアンカーも区間も TOPAS で回す (#249; ``charge_constraint``
         も同じ意味で効く)。``cell_layers`` (電池セルの層補正, TOPAS 専用) は電極層の ``phases`` に
         ``phases`` の全相を書けば、相集合の違うアンカー/区間それぞれでその相集合だけに補正が掛かる (#289;
-        綴り違いは ``phases`` の全相名に対して error dict)
+        層の相は ``phases`` ∪ ``base_phases`` の全相名と一致させる — 層に無い相・相に無い層の相はどちらも
+        回す前に error dict)
     :param charge_constraint: **FR-318 電気化学制約の JSON spec** (sequential_rietveld と同一形:
         ``config`` + ``targets`` [= ``alkali_budget`` 出力] + ``per_phase_content``)。有効時は
         (1) 単相アンカーで制約有無 A/B → ΔRwp 超過で不可逆容量疑いの警告 + **x₀ 校正の提案**

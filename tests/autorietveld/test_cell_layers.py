@@ -385,7 +385,7 @@ def test_restricted_to_keeps_only_the_given_phases():
 def test_restricted_to_refuses_a_layer_left_without_a_composition():
     """相を失った層は µ の基底を失う (相から組成を解いていた) — 黙って緻密体扱いにしない。"""
     stack = CellLayerStack(layers=(CellLayer("electrode", 0.05, phases=("mono",)),), radius_mm=280.0)
-    with pytest.raises(ValueError, match="組成が決まりません"):
+    with pytest.raises(ValueError, match="mu_cm"):
         stack.restricted_to([])
 
 
@@ -397,23 +397,42 @@ def test_entry_displacement_box_admits_a_window_several_mm_upstream():
     stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
                            entry_displacement_mm=3.6)
     assert stack.entry_displacement_mm == 3.6
-    with pytest.raises(ValueError, match="±10.0 mm"):
+    with pytest.raises(ValueError, match="±10 mm"):
         CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
                        entry_displacement_mm=10.5)
 
 
-@pytest.mark.parametrize("s_mm", [3.6, 10.0])
-def test_transmission_first_order_displacement_is_accurate_within_the_box(s_mm):
-    """透過の厳密なずれは sinΔ = (s/R)·sin2θ/sinω (正弦定理)。1 次式との差は箱の端でも 1e-3° 未満。
-
-    箱を ±2 mm から広げてよい根拠そのものを固定する (近似が崩れるなら箱を戻すか厳密式へ)。
+@pytest.mark.parametrize("omega", [90.0, 60.0, 30.0, 15.0])
+def test_transmission_first_order_displacement_is_accurate_within_the_box(omega):
+    """透過の厳密なずれは sinΔ = (s/R)·sin2θ/sinω (正弦定理)。箱の端 (|s₀| = 10 mm·sinω) で 1 次式との差は
+    ω によらず 5e-4° 未満 — 箱を ±2 mm から広げてよい根拠そのものを固定する (近似が崩れるなら箱を戻すか厳密式へ)。
     """
-    import numpy as np
+    from tsumugin.autorietveld.cell_layers import DISPLACEMENT_LIMIT_MM, layer_offset_deg
 
-    from tsumugin.autorietveld.cell_layers import layer_offset_deg
-
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                           incidence_deg=omega)
+    s_mm = stack.displacement_box_mm
+    assert s_mm == pytest.approx(DISPLACEMENT_LIMIT_MM * math.sin(math.radians(omega)))
     tt = np.linspace(2.0, 150.0, 400)
-    for omega in (90.0, 60.0):
-        first = layer_offset_deg(tt, s_mm, 280.0, transmission=True, incidence_deg=omega)
-        exact = np.degrees(np.arcsin(s_mm / 280.0 * np.sin(np.radians(tt)) / np.sin(np.radians(omega))))
-        assert np.max(np.abs(first - exact)) < 1e-3
+    first = layer_offset_deg(tt, s_mm, 280.0, transmission=True, incidence_deg=omega)
+    exact = np.degrees(np.arcsin(s_mm / 280.0 * np.sin(np.radians(tt)) / np.sin(np.radians(omega))))
+    assert np.max(np.abs(first - exact)) < 5e-4
+
+
+def test_entry_displacement_box_shrinks_with_the_incidence_angle():
+    """誤差を決めるのはビーム方向の変位 s/sinω — 斜入射では s₀ の箱が狭まる (ω = 30° なら ±5 mm)。"""
+    layers = (CellLayer("win", 0.015, mu_cm=10.0),)
+    CellLayerStack(layers=layers, radius_mm=280.0, incidence_deg=30.0, entry_displacement_mm=4.9)
+    with pytest.raises(ValueError, match="sinω"):
+        CellLayerStack(layers=layers, radius_mm=280.0, incidence_deg=30.0, entry_displacement_mm=6.0)
+
+
+def test_restricted_to_refuses_an_indirect_mu_basis_on_a_shrinking_layer():
+    """相の減る層の µ が目付量/充填率/緻密の基底だと、残った相から µ が解き直されて強度補正が動く。"""
+    stack = CellLayerStack(
+        layers=(CellLayer("electrode", 0.05, phases=("mono", "cubic"), packing_fraction=0.6),),
+        radius_mm=280.0,
+    )
+    with pytest.raises(ValueError, match="mu_cm"):
+        stack.restricted_to(["cubic"])
+    assert stack.restricted_to(["mono", "cubic"]) is stack  # 減らないなら何もしない

@@ -74,8 +74,9 @@ DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 #: 入射面の変位 s₀ の箱 [mm] (設計 §10-3)。当初は Rowles マクロの ±2 mm だったが、透過の operando セルでは
 #: 窓の箔が回折計中心から 3.4–3.7 mm 上流にあるのが普通で (#295, 窓と電極の間に電解液のスペースがある)、
 #: 最上流の層から積み重ねを書けなかった。透過のずれの厳密式は正弦定理で sinΔ = (s/R)·sin2θ/sinω なので、
-#: 1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6 (x = s/(R sinω)) — R = 280 mm・ω = 60° の箱の端 10 mm でも
-#: 7e-4° に収まる (`tests/autorietveld/test_cell_layers.py` が固定)。箱を広げても近似は崩れない。
+#: 1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6 (x = s/(R sinω))。誤差を決めるのは**ビーム方向の変位
+#: s/sinω** なので、箱はそれに掛ける (|s₀|/sinω ≤ 10 mm; ω = 90° なら |s₀| ≤ 10 mm)。R = 280 mm なら ω に
+#: よらず 5e-4° 未満 (`tests/autorietveld/test_cell_layers.py` が ω = 15–90° で固定)。
 DISPLACEMENT_LIMIT_MM = 10.0
 
 #: 反射の s₀ の箱 [mm]。反射の -2(s/R)cosθ は入射側の幾何も動く 1 次式で、透過のような厳密な正弦定理の
@@ -373,10 +374,12 @@ class CellLayerStack:
             raise ValueError(f"{s}.radius_mm は正である必要があります: {self.radius_mm!r}")
         if not 0.0 < _finite(f"{s}.incidence_deg", self.incidence_deg) <= 90.0:
             raise ValueError(f"{s}.incidence_deg は (0, 90] の範囲である必要があります: {self.incidence_deg!r}")
-        if abs(_finite(f"{s}.entry_displacement_mm", self.entry_displacement_mm)) > DISPLACEMENT_LIMIT_MM:
+        box = self.displacement_box_mm
+        if abs(_finite(f"{s}.entry_displacement_mm", self.entry_displacement_mm)) > box:
             raise ValueError(
-                f"{s}.entry_displacement_mm は ±{DISPLACEMENT_LIMIT_MM} mm の範囲である必要があります "
-                f"(精密化の箱): {self.entry_displacement_mm!r}"
+                f"{s}.entry_displacement_mm は ±{box:g} mm の範囲である必要があります "
+                f"(精密化の箱 = ビーム方向の変位 |s₀|/sinω ≤ {DISPLACEMENT_LIMIT_MM} mm; "
+                f"ω = {self.incidence_deg}°): {self.entry_displacement_mm!r}"
             )
         if not isinstance(self.refine_displacement, bool):
             raise ValueError(f"{s}.refine_displacement は真偽値である必要があります: {self.refine_displacement!r}")
@@ -390,6 +393,14 @@ class CellLayerStack:
                 raise ValueError(f"{s}.terms が空です (補正を掛けないなら cell_layers 自体を外してください)")
             object.__setattr__(self, "terms", frozenset(self.terms))
 
+    @property
+    def displacement_box_mm(self) -> float:
+        """透過の s₀ の箱 [mm] = ``DISPLACEMENT_LIMIT_MM``·sinω (1 次式の誤差はビーム方向の変位 s/sinω で決まる)。
+
+        反射の箱 (:data:`REFLECTION_DISPLACEMENT_LIMIT_MM`) は光学系を知る `check_cell_layer_specs` が掛ける。
+        """
+        return DISPLACEMENT_LIMIT_MM * math.sin(math.radians(self.incidence_deg))
+
     def terms_for(self, transmission: bool) -> frozenset[str]:
         """実際に掛ける項 (明示が無ければ光学系ごとの既定)。"""
         if self.terms is not None:
@@ -401,12 +412,24 @@ class CellLayerStack:
 
         相の出入りする operando 系列で、フレームごとの相集合へ積み重ねを合わせるのに使う (電極層に系列の
         全相を書いておき、そのフレームにいない相の補正行を書かない)。相を失った層は組成の出どころを失う
-        ので、µ を直接指定 (系列では必須 = `insitu.engine.check_series_cell_layers`) していない層は
-        `CellLayer` の検査で止まる。
+        ので、µ を直接指定 (系列では必須 = `insitu.engine.check_series_cell_layers`) していない層は止める —
+        目付量・充填率・緻密の基底は残った相だけから µ を解き直し、相集合が変わるたびに強度補正が動く
+        (相分率の変化と区別できない)。
+
+        :raises ValueError: 相の減る層の µ が直接指定 (``mu_cm``) でない
         """
         from dataclasses import replace
 
         keep = set(phase_names)
+        indirect = [
+            layer.name for layer in self.layers
+            if layer.mu_cm is None and any(p not in keep for p in layer.phases)
+        ]
+        if indirect:
+            raise ValueError(
+                f"CellLayerStack.restricted_to: 層 {indirect} の µ が直接指定 (mu_cm) でないため相を絞れません — "
+                "残った相だけから µ を解き直すと、相集合が変わるたびに強度補正が動きます"
+            )
         layers = tuple(
             replace(layer, phases=tuple(p for p in layer.phases if p in keep))
             if any(p not in keep for p in layer.phases) else layer

@@ -137,7 +137,7 @@ def check_cell_layer_specs(
             problems.append(
                 f"{where}: 反射の entry_displacement_mm は ±{REFLECTION_DISPLACEMENT_LIMIT_MM} mm の範囲である"
                 f"必要があります: {stack.entry_displacement_mm!r} (反射の -2(s/R)cosθ は 1 次式で、これを超える"
-                "試料高さのずれは取り付けの誤りです; 透過の箱は ±"
+                "試料高さのずれは取り付けの誤りです; 透過の箱は |s₀|/sinω ≤ "
                 f"{DISPLACEMENT_LIMIT_MM} mm)"
             )
         if spec.geometry is Geometry.BRAGG_BRENTANO and "profile" in stack.terms_for(False):
@@ -380,8 +380,8 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
-        # 箱は光学系ごと (#295): 透過は厳密式との差が箱の端でも 1e-3° 未満、反射は 1 次式なので狭いまま。
-        box = DISPLACEMENT_LIMIT_MM if transmission else REFLECTION_DISPLACEMENT_LIMIT_MM
+        # 箱は光学系ごと (#295): 透過は |s₀|/sinω ≤ 10 mm (1 次式との差が 5e-4° 未満)、反射は狭いまま。
+        box = stack.displacement_box_mm if transmission else REFLECTION_DISPLACEMENT_LIMIT_MM
         shared.append(Param(
             stack.entry_displacement_mm, refine=False, name=cell_displacement_name(index),
             minimum=-box, maximum=box,
