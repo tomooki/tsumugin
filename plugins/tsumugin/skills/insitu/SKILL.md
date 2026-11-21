@@ -411,7 +411,7 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 
 | 条件 (`anchor_config` のキー) | 既定 | 意味 |
 |---|---|---|
-| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm。`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない (意図したナノ相) |
+| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm。`PhaseSpec.fixed_crystallite_size_nm` で固定した相と、**2 つ以上のアンカーが揃って 5 nm 未満と見ている相** (確立したナノ相; `warnings` に 1 行) は判定しない。1 つのアンカーにだけ nm 級で入った相はゴーストと区別できないので判定する |
 | `max_cell_drift` | 0.05 | 格子長 a,b,c が**軸ごとに**区間を挟む 2 つのアンカーの値の範囲 (±5%) に入る |
 | `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の**争点の相** (両アンカーに共通でない相) の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。両アンカーが確定した相 (系列を通じた微量不純物) とアンカー自身は有意性で落とさない。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
 | `require_frame_validity` | false | `validity_passed` も課す (#210)。`check_validity` は格子を CIF 値と比べるので operando では既定 OFF |

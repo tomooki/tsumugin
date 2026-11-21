@@ -114,6 +114,11 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
     """
     anchors: list[dict] = []
     crossovers: list[dict] = []
+    # #290: アンカーフレーム自身の admissibility (m10_anchor_inadmissible) を anchors[] に載せる
+    anchor_bad = {
+        e.payload["frame"]: list(e.payload["reasons"])
+        for e in ledger.entries if e.kind == "m10_anchor_inadmissible"
+    }
     for e in ledger.entries:
         p = e.payload
         if e.kind == "m10_anchor":
@@ -126,6 +131,8 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 # FR-318 (F1): 単相アンカーの alkali_x_xrd / alkali_per_phase が
                 # `charge_constraint.per_phase_content` の出所 (§4.5 到達可能性)。
                 "alkali": _json_alkali(p.get("alkali") or {}),
+                # 非空 = アンカーの fit 自体が「収束せず」(frames[].inadmissible と同じ理由)
+                "inadmissible": anchor_bad.get(p["frame"], []),
             })
         elif e.kind == "m10_segment_choice":
             crossovers.append({

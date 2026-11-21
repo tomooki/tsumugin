@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Callable, Mapping
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
 from ..model import phase_reason
 
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from ..model import Cell, FrameRietveldResult
     from .model import AnchorConfig
 
-__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_judge"]
+__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_judge", "established_nano_phases"]
 
 _LENGTHS = ("a", "b", "c")
 
@@ -76,10 +76,30 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
     return out
 
 
+def established_nano_phases(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> frozenset[str]:
+    """**2 つ以上のアンカー**が結晶子サイズの下限未満と見ている相 (確立したナノ相)。
+
+    真のナノ相は系列を通じて複数のアンカーに現れる。1 つのアンカーにだけ nm 級で入った相は
+    ゴースト (#290 の主症状: 背景を吸う幅広い山がアンカーの相集合に紛れ込む) と区別できないので
+    確立したとみなさない。確立したナノ相はアンカー自身にも区間のフレームにもサイズの下限を課さない。
+    """
+    floor = cfg.min_crystallite_size_nm
+    counts: dict[str, int] = {}
+    for a in anchors:
+        for name, size in a.crystallite_size_nm.items():
+            if size < floor:
+                counts[name] = counts.get(name, 0) + 1
+    return frozenset(name for name, k in counts.items() if k >= 2)
+
+
 def pass_judge(
     start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
+    nano_phases: "frozenset[str]" = frozenset(),
 ) -> "Callable[[FrameRietveldResult], tuple[str, ...]]":
     """前方/後方パス (``start`` から伸ばした) のフレームを判定する関数 (経路選定 `select` の入口)。
+
+    :param nano_phases: **2 つ以上のアンカーが揃って**結晶子サイズの下限未満と見ている相 (確立した
+        ナノ相; `established_nano_phases`)。サイズの下限を課さない
 
     パスで一定の入力を 1 度だけ組む。admissibility は経路の**選択と印**だけを変え、fit そのもの
     (パスの warm-start) は変えない。
@@ -87,9 +107,7 @@ def pass_judge(
     - 相の仕様 (固定サイズの有無) は**そのパスを走らせたアンカー** (``start``) のもの
     - 格子の基準は区間を挟む両アンカー (``start`` と ``other``)
     - 有意性は区間の争点の相 (両アンカーに共通でない相; 片側区間は無し) だけ
-    - 結晶子サイズの下限は、**区間のアンカーが揃ってその相を下限未満と見ている**ときは課さない —
-      アンカーが確定した真のナノ相 (アンカー自身に ``size:`` の印が付き警告が出る) で、区間の
-      全フレームを「収束せず」にしない。アンカーで健全だった相が区間で nm 級に潰れたら落とす
+    - 結晶子サイズの下限は確立したナノ相 (``nano_phases``) には課さない
     """
     specs = {sp.phase_name: sp for sp in start.phase_specs}
     start_cells = dict(start.refined_cells)
@@ -98,19 +116,9 @@ def pass_judge(
         frozenset(start.phase_names) ^ frozenset(other.phase_names)
         if other is not None else frozenset()
     )
-    floor = cfg.min_crystallite_size_nm
-    anchors = [a for a in (start, other) if a is not None]
-    nano = frozenset(
-        name for name in start.phase_names
-        if all(
-            name in a.crystallite_size_nm and a.crystallite_size_nm[name] < floor
-            for a in anchors if name in a.phase_names
-        ) and any(name in a.crystallite_size_nm for a in anchors)
-    )
-
     def judge(fr: "FrameRietveldResult") -> tuple[str, ...]:
         return frame_inadmissibility(
-            fr, start_cells, cfg, specs, other_cells, contested, size_exempt=nano
+            fr, start_cells, cfg, specs, other_cells, contested, size_exempt=nano_phases
         )
 
     return judge
@@ -133,7 +141,7 @@ def frame_inadmissibility(
         値の範囲 ± ``max_cell_drift`` に入れば許容 (区間内の正当な伸縮は両アンカーの間にある)
     :param significance_phases: 有意性を検める相 (None = 全相)。M10 は区間の争点の相 (両アンカーに
         共通でない相) だけを渡す
-    :param size_exempt: 結晶子サイズの下限を課さない相 (アンカーが揃って下限未満と見ているナノ相)
+    :param size_exempt: 結晶子サイズの下限を課さない相 (2 つ以上のアンカーが確立したナノ相)
     :param cfg: 閾値 (`AnchorConfig.admissibility` が False なら常に空)
     :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る; None なら固定なしとみなす)
     """

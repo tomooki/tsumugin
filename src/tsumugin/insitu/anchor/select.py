@@ -111,6 +111,7 @@ def _bond_ok_frame(
 def select_crossover(
     seg: Segment, fwd: SegmentPass, bwd: SegmentPass, cfg: AnchorConfig = AnchorConfig(),
     bond_checker: "BondChecker | None" = None,
+    nano_phases: "frozenset[str]" = frozenset(),
 ) -> CrossoverChoice:
     """区間の前方/後方パスから採用経路 (crossover) を決める。
 
@@ -128,8 +129,8 @@ def select_crossover(
         return CrossoverChoice(None, float("inf"), reason="empty")
 
     # --- #290 相ごとの admissibility (比較の前に掛ける) ---
-    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg)
-    bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg)
+    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg, nano_phases)
+    bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg, nano_phases)
     # 経路選定で「使えない」= 非許容 **または精密化の失敗**。失敗は admissibility の理由には
     #   しない (refine_failed で既に可視) が、失敗した fit を収束した fit より優先してはならない。
     unfit_f = {j: bool(bad_f.get(j)) or fr_[j].refine_failed for j in inner if j in fr_}
@@ -216,8 +217,12 @@ def select_crossover(
     suf_bad_b = [0] * (m + 1)
     for k in range(m - 1, -1, -1):
         suf_bad_b[k] = suf_bad_b[k + 1] + (1 if unfit_b.get(inner[k]) else 0)
-    failed_f = [1 if fr_[j].refine_failed else 0 for j in inner]
-    failed_b = [1 if br_[j].refine_failed else 0 for j in inner]
+    pre_fail_f = [0]
+    for j in inner:
+        pre_fail_f.append(pre_fail_f[-1] + (1 if fr_[j].refine_failed else 0))
+    suf_fail_b = [0] * (m + 1)
+    for k in range(m - 1, -1, -1):
+        suf_fail_b[k] = suf_fail_b[k + 1] + (1 if br_[inner[k]].refine_failed else 0)
     cands: list[tuple[int, float, bool]] = []
     n_bad: list[int] = []
     n_fail: list[int] = []
@@ -226,7 +231,7 @@ def select_crossover(
         mono = _is_monotonic(inner, s, fr_, br_, new_phases)
         cands.append((s, tb, mono))
         n_bad.append(pre_bad_f[s] + suf_bad_b[s] if cfg.admissibility else 0)
-        n_fail.append(sum(failed_f[:s]) + sum(failed_b[s:]))
+        n_fail.append(pre_fail_f[s] + suf_fail_b[s])
     # 非許容フレームの数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
     min_bad = min(n_bad)
     allowed = [c for c in cands if n_bad[c[0]] == min_bad]
@@ -335,12 +340,12 @@ def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
 
 def _inadmissible(
     results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
-    other: "Anchor | None", cfg: AnchorConfig,
+    other: "Anchor | None", cfg: AnchorConfig, nano_phases: "frozenset[str]" = frozenset(),
 ) -> "dict[int, tuple[str, ...]]":
     """パスの各フレームの非許容理由 (空タプル = 許容)。"""
     if start is None:
         return {}
-    judge = pass_judge(start, other, cfg)
+    judge = pass_judge(start, other, cfg, nano_phases)
     return {j: judge(results[j]) for j in inner if j in results}
 
 

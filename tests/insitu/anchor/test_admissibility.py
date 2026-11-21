@@ -562,7 +562,7 @@ def test_phaseset_and_repair_ignore_unconverged_frames():
 
 
 def test_phaseset_detectors_skip_unconverged_frames():
-    """張り付きの検出器は「収束せず」を報告し直さない。凍結の検出器は「収束せず」も比べる —
+    """張り付き・凍結の検出器は「収束せず」のフレームも見る —
     admissibility は fit を変えないので、「収束せず」のフレームも次のフレームの実際の種である。"""
     from tsumugin.insitu.model import SequentialRietveldResult
     from tsumugin.insitu.phaseset import (
@@ -578,7 +578,7 @@ def test_phaseset_detectors_skip_unconverged_frames():
     bad = ("size:ghost=2nm<5nm",)
     pinned = dataclasses.replace(two(1, 0.5), inadmissible=bad)
     seq = SequentialRietveldResult(frames=(two(0, 0.3), pinned, two(2, 0.35)))
-    assert not flag_seed_pinned_frames(seq).flagged
+    assert flag_seed_pinned_frames(seq).flagged  # 「収束せず」でも張り付きは報告する (修復の手掛かり)
     frozen = dataclasses.replace(two(1, 0.3), inadmissible=bad)
     seq = SequentialRietveldResult(frames=(two(0, 0.3), frozen, two(2, 0.35)))
     assert flag_frozen_fraction_frames(seq).flagged  # frame 1 は frame 0 の値のまま = 凍結
@@ -876,9 +876,8 @@ def test_oscillation_ignores_failed_frames_too():
 
 # --- /code-review 第 7 巡 ----------------------------------------------------------------------
 
-def test_nanophase_established_by_both_anchors_does_not_sink_the_segment():
-    """両アンカーが揃って 3 nm と見ている相は区間で size を課さない (アンカー自身に印と警告が付く)。
-    アンカーで健全だった相が区間で nm 級に潰れたら落とす。"""
+def test_established_nanophase_does_not_sink_the_segment():
+    """2 つ以上のアンカーが確立したナノ相は区間で size を課さない。確立していなければ課す。"""
     def anc(frame, size):
         a = _anchor(frame, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
         return dataclasses.replace(a, crystallite_size_nm={"alpha": 80.0, "ghost": size})
@@ -886,12 +885,18 @@ def test_nanophase_established_by_both_anchors_does_not_sink_the_segment():
     nano = {j: _fr(j, 1.0, ("alpha", "ghost"), wt={"alpha": 0.7, "ghost": 0.3},
                    wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 3.0})
             for j in (2, 3)}
+    from tsumugin.insitu.anchor.admissibility import established_nano_phases
+
     seg = Segment(left=anc(1, 3.0), right=anc(4, 3.2), frame_indices=(2, 3))
-    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
+    est = established_nano_phases((seg.left, seg.right), CFG)
+    assert est == frozenset({"ghost"})
+    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG,
+                              nano_phases=est)
     assert choice.rejected == ()
-    seg = Segment(left=anc(1, 60.0), right=anc(4, 3.2), frame_indices=(2, 3))
-    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
-    assert {r["direction"] for r in choice.rejected} == {"forward", "backward"}  # アンカーが揃っていない
+    one = Segment(left=anc(1, 60.0), right=anc(4, 3.2), frame_indices=(2, 3))
+    assert established_nano_phases((one.left, one.right), CFG) == frozenset()  # 1 つだけ = ゴーストと区別不能
+    choice = select_crossover(one, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
+    assert {r["direction"] for r in choice.rejected} == {"forward", "backward"}
 
 
 def test_admissibility_off_reproduces_the_old_choice_with_failed_frames():
@@ -915,3 +920,70 @@ def test_reason_format_lives_in_the_core_model():
     assert reason_phase(phase_reason("size", "A=B", "x"), ("A=B", "A")) == "A=B"
     with pytest.raises(ValueError):
         phase_reason("bogus", "A", "x")
+
+
+
+# --- /code-review 第 8 巡 ----------------------------------------------------------------------
+
+def test_ghost_in_a_single_anchor_is_flagged_everywhere():
+    """1 つのアンカーにだけ nm 級で入った相 (ゴースト) は、そのアンカーにも区間にも size を課す。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if two else 20.0, final_gof=1.0 if two else 2.0,
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": 2.0 if n == "ghost" else 80.0} for n in names},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=_identifier, save_gpx=False)
+    assert res.frames[4].inadmissible  # ゴーストを入れたアンカー
+    assert all(res.frames[j].phase_names == ("alpha",) for j in (1, 2, 3))  # 区間はゴーストを採らない
+
+
+def test_nanophase_in_every_anchor_does_not_flag_the_anchors():
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0, final_gof=1.0, refined_cells={n: CELL_A for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000, phase_fractions={n: 1.0 for n in names},
+            crystallite_size_nm={n: {"h0": 3.0} for n in names},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner,
+                                  identifier=lambda f: (0.9 if int(f.axis_value) in (0, 4) else 0.1, (ALPHA,)),
+                                  save_gpx=False)
+    assert all(fr.inadmissible == () for fr in res.frames)
+    assert any("確立したナノ相" in w for w in res.warnings)
+
+
+def test_inadmissible_round_trip_accepts_the_csv_string_form():
+    from tsumugin.mcp.insitu_tools import _inadmissible_from
+
+    assert _inadmissible_from("size:C=2nm<5nm|insignificant:D=0.5%wt<=floor 1%wt") == (
+        "size:C=2nm<5nm", "insignificant:D=0.5%wt<=floor 1%wt")
+    assert _inadmissible_from(["validity_failed"]) == ("validity_failed",)
+    assert _inadmissible_from(None) == ()
+
+
+def test_phase_set_completion_says_which_frames_it_did_not_look_at():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import suggest_phase_set_completion
+
+    ghost = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
+    report = suggest_phase_set_completion(SequentialRietveldResult(frames=(_one(0, 1.0), ghost, _one(2, 1.0))))
+    assert report.is_complete and "[1]" in report.recommendation and "検査していません" in report.recommendation

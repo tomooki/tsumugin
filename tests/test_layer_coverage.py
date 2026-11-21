@@ -1791,7 +1791,7 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
         BASIS_FREE, "結晶子サイズの下限 [nm] (#290)。長さであり相分率と比較しない"
     ),
     "anchor_config.max_cell_drift": (
-        BASIS_FREE, "格子長のパス出発値からの相対ずれの上限 (#290)。格子の比であり相分率ではない"
+        BASIS_FREE, "格子長の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの上限 (#290)。格子の比であり相分率ではない"
     ),
     "anchor_config.min_weight_fraction": (
         "weight",

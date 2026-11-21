@@ -296,6 +296,16 @@ def _jsonable(v: object) -> object:
     return str(v)
 
 
+def _inadmissible_from(value: object) -> tuple[str, ...]:
+    """``frames[].inadmissible`` を理由の列へ (#290)。文字列 (CSV 列の ``|`` 区切り) も受ける —
+    1 文字ずつのタプルにしない。"""
+    if not value:
+        return ()
+    if isinstance(value, str):
+        return tuple(r for r in value.split(_SEQ_CSV_REASONS_DELIMITER) if r)
+    return tuple(str(r) for r in value)  # type: ignore[union-attr]
+
+
 def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
     """seq_result_to_dict の逆写像 (parametric_fit が受け取る系列結果)。最小フィールドのみ復元。
 
@@ -331,7 +341,7 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 refine_failed=bool(fd.get("refine_failed", False)),
                 # #290: 「収束せず」を往復で落とさない — 落とすと parametric_fit がゴースト相の
                 #   分率から転移を出版値として導出する
-                inadmissible=tuple(str(r) for r in (fd.get("inadmissible") or ())),
+                inadmissible=_inadmissible_from(fd.get("inadmissible")),
                 crystallite_size_nm={
                     k: float(v)
                     for k, v in (fd.get("crystallite_size_nm") or {}).items()

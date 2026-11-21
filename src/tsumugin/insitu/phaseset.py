@@ -184,8 +184,9 @@ def flag_seed_pinned_frames(
     """
     pinned: list[SeedPinnedFrame] = []
     for f in result.frames:
-        # 失敗/「収束せず」(#290) のフレームは既に可視 (張り付きとして二重に報告しない)
-        if not f.usable:
+        # 失敗フレームは refine_failed で既に可視 (張り付きとして二重に報告しない)。「収束せず」(#290)
+        #   は報告する — その印は相集合の問題を指し、seed 張り付き (修復の手掛かり) を言わないため
+        if f.refine_failed:
             continue
         if not is_seed_pinned(f.phase_fractions, tol=tol):
             continue
@@ -359,10 +360,17 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
             frames_with_missing.append((f.frame_index, missing))
 
     is_complete = not frames_with_missing
+    excluded = [f.frame_index for f in result.frames if not f.usable]
+    excluded_note = (
+        f" (フレーム {excluded} は精密化の失敗か「収束せず」(#290) のため検査していません —"
+        " frames[].refine_failed / inadmissible を見てください)"
+        if excluded else ""
+    )
 
     if is_complete:
         recommendation = (
-            "全フレームが同じ相集合を使用しています。追加の再フィットは不要です。"
+            ("使える全フレームが" if excluded else "全フレームが")
+            + "同じ相集合を使用しています。追加の再フィットは不要です。" + excluded_note
         )
     else:
         n_affected = len(frames_with_missing)
@@ -371,7 +379,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
             "計量が近い相は互いの強度を吸収し合い、除外相の強度が残存相に肩代わりされても"
             "Rwp は良好なまま変化しないため検出できません (Issue #84 実測: K2Mn[Fe(CN)6] で"
             "Rwp ~8% のまま tetra 分率が非物理的に振動)。該当フレームを union の全相で再フィットし、"
-            "分率の変化を比較することを推奨します。"
+            "分率の変化を比較することを推奨します。" + excluded_note
         )
 
     return PhaseSetCompletionReport(

@@ -24,7 +24,7 @@ from ..model import (
 )
 import dataclasses
 
-from .admissibility import frame_inadmissibility
+from .admissibility import established_nano_phases, frame_inadmissibility
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig, CrossoverChoice
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
@@ -56,6 +56,7 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
 
 def _anchor_inadmissibility(
     anchor: Anchor, frame: FrameRietveldResult, cfg: AnchorConfig,
+    nano_phases: "frozenset[str]" = frozenset(),
 ) -> tuple[str, ...]:
     """アンカーフレーム自身の admissibility (#290)。結晶子サイズ (と opt-in の validity) だけ。
 
@@ -65,7 +66,9 @@ def _anchor_inadmissibility(
     判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
     specs = {sp.phase_name: sp for sp in anchor.phase_specs}
-    return frame_inadmissibility(frame, {}, cfg, specs, significance_phases=frozenset())
+    return frame_inadmissibility(
+        frame, {}, cfg, specs, significance_phases=frozenset(), size_exempt=nano_phases
+    )
 
 
 def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
@@ -235,8 +238,17 @@ def _run_anchored_sequential(
     # frame_index → FrameRietveldResult (アンカー + 採用内側フレーム)
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
     # #290: アンカーフレーム自身も検める (ゴーストがアンカーの相集合に入ると区間側では見えない)
+    # 2 つ以上のアンカーが下限未満と見ている相 = 確立したナノ相 (アンカーにも区間にも size を課さない)。
+    #   1 つのアンカーにだけ nm 級で入った相はゴーストと区別できないので課す。
+    nano = established_nano_phases(anchors, cfg) if cfg.admissibility else frozenset()
+    if nano:
+        warnings.append(
+            f"admissibility (#290): 相 {sorted(nano)} は 2 つ以上のアンカーで結晶子サイズが"
+            f" {cfg.min_crystallite_size_nm:g} nm 未満のため、確立したナノ相として size の下限を"
+            "課しません。意図したナノ相なら PhaseSpec.fixed_crystallite_size_nm で固定してください"
+        )
     for a in anchors:
-        reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg)
+        reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg, nano)
         if not reasons:
             continue
         assembled[a.frame_index] = dataclasses.replace(
@@ -262,15 +274,15 @@ def _run_anchored_sequential(
     for seg in segments:
         (fwd, fwd_warnings), (bwd, bwd_warnings) = next(passes), next(passes)
         warnings.extend((*fwd_warnings, *bwd_warnings))
-        choice = select_crossover(seg, fwd, bwd, cfg)
+        choice = select_crossover(seg, fwd, bwd, cfg, nano_phases=nano)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
         # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
         #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
         onset = choice.onset_frame
-        if onset is not None and onset in choice.unconverged:
-            # 「収束せず」の onset は同じ区間の次の使えるフレームへ (無ければ None — appearances は
-            #   後続の使えるフレームから取る)。admissibility=False では unconverged が空 = 旧挙動
+        if cfg.admissibility and onset is not None and not path[onset].usable:
+            # 「収束せず」か失敗の onset は同じ区間の次の使えるフレームへ (無ければ None —
+            #   appearances は後続の使えるフレームから取る)。admissibility=False は旧挙動
             later = [j for j in seg.frame_indices if j > onset and path[j].usable]
             onset = later[0] if later else None
         ledger.append("m10_segment_choice", {
