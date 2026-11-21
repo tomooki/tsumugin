@@ -258,10 +258,11 @@ anchored_sequential(frames, phases,
   (省略時は無音の既定に落とさず error dict)。実データで per-frame 3 相固定が Rwp 8% のまま生成した
   「tetra が増減する」偽描像は、当時 M10 が ② 未露出 (Issue #97) で使えなかったことが原因だった。
 - **M10 でも BIC は物理的にありえない相を採りうる** (#290): 背景の合わせ残しを結晶子 1–3 nm の幅広い
-  「相」や格子の暴走した相が吸うと BIC は必ず良くなる (実系列 180 フレーム中 36)。M10 は比較の前に
-  相ごとの admissibility (結晶子 ≥ 5 nm・格子が軸ごとに区間を挟むアンカーの値の範囲 ±5%・区間の争点の相 (両アンカーに共通でない相) は > 1 wt% かつ
-  > 3 esd; `anchor_config` で変更可。`min_weight_fraction` は **wt% 基準** で Scale ではない) を掛ける。`crossovers[].rejected` に不採用の理由、
-  `frames[i].inadmissible` が非空のフレームは**「収束せず」** — 相分率を結論に使わず相集合を見直す。
+  「相」や格子の暴走した相が吸うと BIC は必ず良くなる (実系列 180 フレーム中 36)。`anchor_config:
+  {"admissibility": true}` (既定 OFF) で比較の前に相ごとの admissibility (結晶子 ≥ 5 nm・格子が軸ごとに
+  区間を挟むアンカーの値の範囲 ±5%・争点の相は > 1 wt% かつ > 3 esd; `min_weight_fraction` は **wt% 基準**
+  で Scale ではない) を掛ける。`crossovers[].rejected` に不採用の理由、`frames[i].inadmissible` が非空の
+  フレームは**「収束せず」** — 相分率を結論に使わず相集合を見直す。
 
 - **bic でも偽相が残るなら結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは
   罰するが、**増えた相の構造が物理的に有り得るか**は見ない。転移域で新相のセルが崩壊したまま僅差で

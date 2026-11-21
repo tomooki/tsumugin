@@ -1212,7 +1212,7 @@ def test_series_csv_has_the_topas_project_column():
     assert row[header.index("project_path")] == "runs/f0"
     assert row[header.index("backend")] == "topas"
     # 新しい列は**末尾** — 既存の列 (相ごと列を含む) の位置をずらさない (位置で読む下流のため)
-    assert header[-3:] == ["project_path", "backend", "inadmissible"]
+    assert header[-2:] == ["project_path", "backend"]
     assert header.index("alpha.a") == header.index("gpx_path") + 1
 
 

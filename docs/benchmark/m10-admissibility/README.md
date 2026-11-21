@@ -1,6 +1,6 @@
 # M10 admissibility の閾値の較正 (#290)
 
-`AnchorConfig` の admissibility の既定 (結晶子 ≥ 5 nm・多相なら各相 > 1 wt% かつ > 3 esd・格子 ±5%) が、
+`AnchorConfig` の admissibility (既定 OFF; ON のときの閾値: 結晶子 ≥ 5 nm・争点の相 > 1 wt% かつ > 3 esd・格子 ±5%) が、
 **ゴースト相を BIC で採る病理を止めつつ、真の少数相をどこまで残すか**を合成データで測った。
 
 ## 方法

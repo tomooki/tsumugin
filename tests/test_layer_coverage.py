@@ -855,13 +855,13 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "crystallite_size_nm": (
         "crystallite_size_nm",
-        "相名→結晶子サイズ [nm] (#290)。M10 admissibility のサイズ下限の入力 — ③ が「なぜ非許容か」を "
+        "相名→結晶子サイズ [nm] (#290; M10 のみ)。admissibility のサイズ下限の入力 — ③ が「なぜ非許容か」を "
         "数値で検算する",
     ),
     "inadmissible": (
         "inadmissible",
         "M10 admissibility (#290) で満たさなかった条件。**非空 = 「収束せず」** — ③ はそのフレームの "
-        "相集合・相分率を結論に使わない (M9 逐次は常に空)",
+        "相集合・相分率を結論に使わない (既定 OFF と M9 逐次では常に空)",
     ),
     # --- 未露出 (宣言することで「忘れた」ではなく「既知の穴」であることを示す) ---
     "n_obs": (
@@ -1785,22 +1785,22 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
         BASIS_FREE, "独立な精密化を並列に回す本数 (int, #249; TOPAS の runner だけ)。相分率ではない"
     ),
     "anchor_config.admissibility": (
-        BASIS_FREE, "相ごとの admissibility を掛けるか (bool, #290)。スイッチであり相分率ではない"
+        BASIS_FREE, "相ごとの admissibility を掛けるか (bool, #290; 既定 OFF)。スイッチであり相分率ではない"
     ),
     "anchor_config.min_crystallite_size_nm": (
         BASIS_FREE, "結晶子サイズの下限 [nm] (#290)。長さであり相分率と比較しない"
     ),
     "anchor_config.max_cell_drift": (
-        BASIS_FREE, "格子長の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの上限 (#290)。格子の比であり相分率ではない"
+        BASIS_FREE, "格子長の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの上限 (#290)。格子の比"
     ),
     "anchor_config.min_weight_fraction": (
         "weight",
         "① `insitu.anchor.admissibility.frame_inadmissibility` が `phase_weight_fractions` (**wt%**) "
-        "と比較する多相の各相の下限 (#290)。Scale ではない — 問いは「その相が試料に有意な量ある"
-        "か」で、Issue #290 の基準も wt% で書かれている。重量分率を持たない相は判定しない",
+        "と比較する争点の相の下限 (#290)。Scale ではない — 問いは「その相が試料に有意な量あるか」で、"
+        "Issue #290 の基準も wt% で書かれている。重量分率を持たない相は判定しない",
     ),
     "anchor_config.significance_sigma": (
-        BASIS_FREE, "多相の各相に要する wt > k·esd の k (#290)。esd の倍数であり閾値の分率ではない"
+        BASIS_FREE, "争点の相に要する wt > k·esd の k (#290)。esd の倍数であり閾値の分率ではない"
     ),
     "anchor_config.require_frame_validity": (
         BASIS_FREE, "フレームの validity_passed を admissibility に含めるか (bool, #210)。相分率ではない"
@@ -1895,9 +1895,7 @@ def test_dataclass_spec_inputs_are_actually_field_driven_at_the_layer2_boundary(
         defaults = cls()
         for f in dataclasses.fields(cls):
             current = getattr(defaults, f.name)
-            # 既定と異なる値を型ごとに作る (bool は反転・int は +1・float は半分・タプルはダミー元素)。
-            # float を半分にするのは、分率の閾値 (`min_weight_fraction` 等) が 1 以上を百分率の
-            # 取り違えとして拒否するため (+1 では値域外になり「届かない」と誤判定する)
+            # 既定と異なる値を型ごとに作る (bool は反転・数値は +1・タプルはダミー元素)
             if isinstance(current, bool):
                 probe: object = not current
             elif isinstance(current, tuple):
@@ -1905,7 +1903,7 @@ def test_dataclass_spec_inputs_are_actually_field_driven_at_the_layer2_boundary(
             elif isinstance(current, int):
                 probe = current + 1
             else:
-                probe = float(current) / 2.0 if current else 0.5
+                probe = float(current) + 1.0 if current is not None else 1.0
             got = getattr(cls.from_dict({f.name: probe}), f.name)  # type: ignore[attr-defined]
             expected = tuple(probe) if isinstance(current, tuple) else probe
             assert got == expected, (

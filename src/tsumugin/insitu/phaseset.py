@@ -36,10 +36,8 @@ class PhaseSetCompletionReport:
     :param union: 系列全体で 1 度でも使われた相名の和集合 (フレーム順の初出順、安定)
     :param frames_with_missing: 相集合が `union` の**真部分集合**だったフレームの
         (フレーム番号, 欠けていた相名の列) のタプル。フレーム番号昇順
-    :param is_complete: 全フレームが `union` と同じ相集合を使っていたか (`frames_with_missing` が空)。
-        **例外**: 全フレームが「収束せず」(#290) で検査できるフレームが 1 つも無いときは False
-        (`frames_with_missing` も空) — 再フィットの対象ではなく相集合/アンカーの見直しが要るので
-        「完全」とは言わない。`recommendation` がその旨を言う
+    :param is_complete: 全フレームが `union` と同じ相集合を使っていたか
+        (`frames_with_missing` が空であることと同値)
     :param recommendation: 第3層への提案文。`is_complete=False` の場合、欠落フレームを
         `union` の全相で再フィットし分率を比較するよう促す (Rwp では検出できない旨を明記)
     """
@@ -186,8 +184,7 @@ def flag_seed_pinned_frames(
     """
     pinned: list[SeedPinnedFrame] = []
     for f in result.frames:
-        # 失敗フレームは refine_failed で既に可視 (張り付きとして二重に報告しない)。「収束せず」(#290)
-        #   は報告する — その印は相集合の問題を指し、seed 張り付き (修復の手掛かり) を言わないため
+        # 失敗フレームは refine_failed で既に可視 (張り付きとして二重に報告しない)
         if f.refine_failed:
             continue
         if not is_seed_pinned(f.phase_fractions, tol=tol):
@@ -288,8 +285,6 @@ def flag_frozen_fraction_frames(
     prev: FrameRietveldResult | None = None  # 直近の **成功** フレーム (失敗フレームは種にならない)
     for f in result.frames:
         if f.refine_failed:
-            # 失敗だけを飛ばす (「収束せず」(#290) は飛ばさない — admissibility は fit を変えないので
-            #   「収束せず」のフレームも次のフレームの実際の種であり、凍結はその値と比べて初めて見える)
             continue
         if (
             prev is not None
@@ -344,10 +339,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     """
     union: list[str] = []
     seen: set[str] = set()
-    # 「収束せず」(#290) のフレームは外す — ゴースト相を含みうるので和集合に入れると全フレームに
-    #   ゴーストを足す再フィットを勧めてしまう。精密化の失敗の扱いは M9 と同じ (変えない)。
-    checked = [f for f in result.frames if f.admissible]  # 失敗の扱いは M9 のまま (`usable` ではない)
-    for f in checked:
+    for f in result.frames:
         for name in f.phase_names:
             if name not in seen:
                 seen.add(name)
@@ -355,27 +347,17 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     union_t = tuple(union)
 
     frames_with_missing: list[tuple[int, tuple[str, ...]]] = []
-    for f in checked:
+    for f in result.frames:
         present = set(f.phase_names)
         missing = tuple(name for name in union_t if name not in present)
         if missing:
             frames_with_missing.append((f.frame_index, missing))
 
-    # 検査できたフレームが無いのに「完全」とは言わない
-    is_complete = not frames_with_missing and (bool(checked) or not result.frames)
-    excluded = [f.frame_index for f in result.frames if not f.admissible]
-    excluded_note = (
-        f" (フレーム {excluded} は「収束せず」(#290) のため検査していません —"
-        " frames[].inadmissible を見て相集合/アンカーを見直してください)"
-        if excluded else ""
-    )
+    is_complete = not frames_with_missing
 
-    if not checked and result.frames:
-        recommendation = "検査できるフレームがありません。" + excluded_note
-    elif is_complete:
+    if is_complete:
         recommendation = (
-            ("検査した全フレームが" if excluded else "全フレームが")
-            + "同じ相集合を使用しています。追加の再フィットは不要です。" + excluded_note
+            "全フレームが同じ相集合を使用しています。追加の再フィットは不要です。"
         )
     else:
         n_affected = len(frames_with_missing)
@@ -384,7 +366,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
             "計量が近い相は互いの強度を吸収し合い、除外相の強度が残存相に肩代わりされても"
             "Rwp は良好なまま変化しないため検出できません (Issue #84 実測: K2Mn[Fe(CN)6] で"
             "Rwp ~8% のまま tetra 分率が非物理的に振動)。該当フレームを union の全相で再フィットし、"
-            "分率の変化を比較することを推奨します。" + excluded_note
+            "分率の変化を比較することを推奨します。"
         )
 
     return PhaseSetCompletionReport(
@@ -493,51 +475,30 @@ def flag_nonmonotonic_fraction(
     :returns: `NonMonotonicReport` (`fractions` に判定した Scale 系列を含む)
     """
     fractions = tuple(float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames)
-    # 「収束せず」(#290) のフレームの分率 (ゴースト相を含みうる) は turning point に数えない。それで
-    #   切れた**連続区間ごと**に数えて足す (除いた区間をまたいで遠いフレームを隣同士にしない)。
-    #   `fractions` はフレームと 1:1 のまま返す (③ が値をフレームへ対応付ける契約)。精密化の失敗の
-    #   扱いは M9 と同じ (変えない)。
-    runs: list[list[float]] = [[]]
-    for v, f in zip(fractions, result.frames):
-        if not f.admissible:
-            if runs[-1]:
-                runs.append([])
-        else:
-            runs[-1].append(v)
-    judged = [v for run in runs for v in run]
-    n_excluded = len(fractions) - len(judged)
 
-    if len(judged) < 3:
+    if len(fractions) < 3:
         return NonMonotonicReport(
             phase_name=phase_name,
             turning_points=0,
             flagged=False,
             fractions=fractions,
-            reason=(
-                f"判定できるフレーム (「収束せず」の {n_excluded} 枚を除く) が 3 未満のため振動判定を"
-                "行いません。" if n_excluded else "フレーム数が 3 未満のため振動判定を行いません。"
-            ),
+            reason="フレーム数が 3 未満のため振動判定を行いません。",
         )
 
-    turning_points = sum(_count_turning_points(tuple(run), min_amplitude) for run in runs if run)
+    turning_points = _count_turning_points(fractions, min_amplitude)
     flagged = turning_points > max_turning_points
-    split_note = (
-        f" ⚠ 「収束せず」(#290) の {n_excluded} 枚を除き {sum(1 for r in runs if r)} 区間に切って数えました"
-        " — 除いた所をまたぐ振動は数えていません (frames[].inadmissible を見てください)。"
-        if n_excluded else ""
-    )
 
     if flagged:
         reason = (
             f"turning point 数 {turning_points} が上限 {max_turning_points} を超えました"
             f" (振幅フィルタ {min_amplitude})。計量が近い相が互いの強度を肩代わりしている"
             "非物理的な振動の可能性があります。相集合の完全性 (除外相がないか) と"
-            "物理的妥当性を確認してください。" + split_note
+            "物理的妥当性を確認してください。"
         )
     else:
         reason = (
             f"turning point 数 {turning_points} は上限 {max_turning_points} 以内です"
-            f" (振幅フィルタ {min_amplitude})。" + split_note
+            f" (振幅フィルタ {min_amplitude})。"
         )
 
     return NonMonotonicReport(

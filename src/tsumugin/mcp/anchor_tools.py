@@ -114,11 +114,6 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
     """
     anchors: list[dict] = []
     crossovers: list[dict] = []
-    # #290: アンカーフレーム自身の admissibility (m10_anchor_inadmissible) を anchors[] に載せる
-    anchor_bad = {
-        e.payload["frame"]: list(e.payload["reasons"])
-        for e in ledger.entries if e.kind == "m10_anchor_inadmissible"
-    }
     for e in ledger.entries:
         p = e.payload
         if e.kind == "m10_anchor":
@@ -131,8 +126,6 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 # FR-318 (F1): 単相アンカーの alkali_x_xrd / alkali_per_phase が
                 # `charge_constraint.per_phase_content` の出所 (§4.5 到達可能性)。
                 "alkali": _json_alkali(p.get("alkali") or {}),
-                # 非空 = アンカーの fit 自体が「収束せず」(frames[].inadmissible と同じ理由)
-                "inadmissible": anchor_bad.get(p["frame"], []),
             })
         elif e.kind == "m10_segment_choice":
             crossovers.append({
@@ -142,18 +135,13 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 "crossover_frame": p["crossover_frame"],
                 "total_bic": finite_or_none(p["total_bic"]),
                 "onset_frame": p["onset_frame"],
-                # #290: 新相の出現として記録した onset。crossover の onset が「収束せず」(か失敗) の
-                #   とき同じ区間の次の使えるフレームへ送られるので onset_frame と違いうる。None =
-                #   区間内に使えるフレームが無い、または新相の無い (相が消えるだけの) 区間
-                "phase_onset_frame": p.get("phase_onset_frame", p["onset_frame"]),
-                "phase_onset_frames": dict(p.get("phase_onset_frames") or {}),
                 "monotonic": bool(p["monotonic"]),
                 "reason": p["reason"],
                 # FR-335: 結合ゲートの効き ("" 未適用 / kept / moved / no_valid_candidate)。
                 # "no_valid_candidate" は ③ が相集合を疑い直す手掛かりなので必ず出す。
                 "bond_gate": str(p.get("bond_gate", "")),
-                # #290 相ごとの admissibility ("" 未適用 / kept / moved / unconverged)・
-                # 不採用になった候補フレームと理由 (採られなかった側を含む)・「収束せず」のフレーム。
+                # #290 相ごとの admissibility ("" 未適用 = 既定 OFF / kept / unconverged)・
+                # 非許容だった候補フレームと理由 (採られなかった側を含む)・「収束せず」のフレーム。
                 "admissibility": str(p.get("admissibility", "")),
                 "rejected": [
                     {"frame": r["frame"], "direction": r["direction"],
@@ -161,9 +149,6 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                     for r in p.get("rejected", ())
                 ],
                 "unconverged_frames": list(p.get("unconverged_frames", ())),
-                "moved_frames": list(p.get("moved_frames", ())),
-                # unconverged のうち反対側のパスは許容だった (crossover 1 回の制約で採れなかった)
-                "forced_frames": list(p.get("forced_frames", ())),
             })
     return anchors, crossovers
 
@@ -203,15 +188,14 @@ def anchored_sequential(
         ``anchor_config.anchor_confidence_min`` 以上であること (既定 0.5 なので 1.0 で通る)
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
-        **相ごとの admissibility (#290, 既定 ON)**: ``admissibility`` (bool)・
-        ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = 格子長が軸ごとに区間を
-        挟むアンカーの値の範囲 ±5%; **分率で指定**)・``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**)・``significance_sigma`` (既定 3)・
-        ``require_frame_validity`` (既定 false, #210)。満たさない候補フレームは BIC 比較から外れ、
-        理由は ``crossovers[].rejected``、admissibility が動かしたフレームは ``moved_frames``、
-        採用経路で条件を満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」;
-        アンカーフレーム自身も検める) と ``unconverged_frames`` に出る。1 以上の閾値 (百分率の
-        取り違え) — ``min_weight_fraction`` と ``max_cell_drift`` (分率で書くもの) が 1 以上 — は
-        error dict (``min_crystallite_size_nm`` は nm、``significance_sigma`` は σ の倍数なので対象外)。
+        **相ごとの admissibility (#290, 既定 OFF)**: ``admissibility: true`` で、bic の比較の前に
+        結晶子サイズ ≥ ``min_crystallite_size_nm`` (既定 5 nm)・格子長が軸ごとに区間を挟むアンカーの
+        値の範囲 ±``max_cell_drift`` (既定 0.05)・争点の相 (両アンカーに共通でない相) の重量分率 >
+        ``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**) かつ
+        > ``significance_sigma``·esd (既定 3) を検める (``require_frame_validity`` で validity も, #210)。
+        非許容な経路は許容な経路がある限り勝たず、理由は ``crossovers[].rejected``、採用経路で条件を
+        満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」) と
+        ``crossovers[].unconverged_frames`` に出る。
         ``max_workers`` (int, 既定 1) で互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に
         回す (#249) — **TOPAS の runner だけ** (結果は逐次とビット同一)。GSAS-II では逐次で回り ``warnings``
         に 1 行出る。未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
@@ -240,7 +224,7 @@ def anchored_sequential(
         JSON 越しには渡せない。明示指定時は instrument より優先
     :returns: M9 と同型の系列結果 dict (frames/phase_names/appearances/warnings; per-frame に出版値
         重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
-        ``admissibility``・``rejected``・``unconverged_frames``・``moved_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
+        ``admissibility``・``rejected``・``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
         ``{"error", "error_type"}`` (③ は LLM なので例外は回復不能)
     """
     from ..insitu.anchor.engine import run_anchored_sequential

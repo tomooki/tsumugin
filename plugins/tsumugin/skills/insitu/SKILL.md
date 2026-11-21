@@ -26,7 +26,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 |---|---|---|
 | `assess_data_quality` | 計器 (データ品質) | 観測ファイル → 背景減算検出 + 2θ 上限提案 |
 | `sequential_rietveld` | 計器+アクチュエータ (前方単一パス) | frames + initial_phases spec (JSON) → フレーム別 Rwp/格子/相分率/残差レポート/**出版値 (重量分率±esd・格子 esd)**・変化点・自動出現相 |
-| `anchored_sequential` | 計器+アクチュエータ (M10 双方向) | frames + phases catalog + `anchor_table` {frame_index: [phase]} + instrument → アンカー起点の双方向精密化。`crossovers[].total_bic` で相集合を **Rwp でなく bic** で選定 (相数を抑制し偽相を全域に広げない)。比較の前に相ごとの admissibility (結晶子 ≥5 nm・格子 ±5%・多相の有意性) を掛け、不採用理由は `crossovers[].rejected`、「収束せず」は `frames[].inadmissible` (#290)。**転移を含む operando の既定**。出力は sequential_rietveld と同型 + `anchors`/`crossovers` |
+| `anchored_sequential` | 計器+アクチュエータ (M10 双方向) | frames + phases catalog + `anchor_table` {frame_index: [phase]} + instrument → アンカー起点の双方向精密化。`crossovers[].total_bic` で相集合を **Rwp でなく bic** で選定 (相数を抑制し偽相を全域に広げない)。**転移を含む operando の既定**。出力は sequential_rietveld と同型 + `anchors`/`crossovers` |
 | `check_phase_set` | 計器 (相集合) | 系列結果 → 相集合の完全性 + 相分率の非単調 (zigzag) フラグ + seed 張り付き + 分率凍結 |
 | `repair_frames` | 計器+アクチュエータ | 系列結果 + frames + phases (+ `target_frames` で対象明示) → 不連続/張り付きフレームの近傍 warm-start 修復。`repairs[]` に**修復後の出版値** (重量分率 ± esd・`cell_esd`) を同梱。修復試行の成果物は返り値の `gpx_dir` (`gpx_dir=`/`save_gpx=` を受ける) |
 | `identify_and_add_phase` | 計器 (相同定) | 残差/生パターン + elements + workdir (+ **`known_phases`** = そのフレームの現行相 [`initial_phases` の dict + `refined_cell`] + `wavelength`) → 物質化した PhaseSpec 候補 (CIF パス) + 根拠 + `prealign_basis`。**`known_phases` を渡して初めて**既知相を引いた残差から少数相を探し、返る CIF に異方セル補正 (#20) が入る |
@@ -402,49 +402,28 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 - 出力の `anchors` (確定アンカー) と `crossovers` (区間選定・onset・total_bic) を読み、相の出現/消失
   フレームと相数の変化が物理的に妥当かを確認する。以降の手順 4〜8 は前方パスと同じ結果 dict に適用できる。
 
-**bic は物理的にありえない相も採る → 比較の前に相ごとの admissibility が掛かる** (#290, **既定 ON**)。
-BIC は残差を雑音と仮定するので、背景の合わせ残しのような系統残差を、幅と位置が自由な追加相が吸うと
-大きな尤度利得が出る (罰則の調整では直らない — #210)。実系列 (放射光 operando 180 フレーム) では
-36 フレームで「結晶子 1–3 nm で 20–60 wt% の相」「格子が出発値から ~10% 暴走した相」「2 wt% で
-有意でない相」を含むパスが BIC で勝った。M10 は各候補フレームを比較の前に検め、非許容な経路は
-許容な経路がある限り勝てない:
+**bic は物理的にありえない相も採る → `anchor_config.admissibility: true` で相ごとの admissibility**
+(#290, **既定 OFF** — 実系列での検証を経て既定を決める)。BIC は残差を雑音と仮定するので、背景の合わせ
+残しを幅と位置が自由な追加相が吸うと大きな尤度利得が出る (罰則の調整では直らない — #210)。実系列
+(放射光 operando 180 フレーム) では 36 フレームで「結晶子 1–3 nm で 20–60 wt% の相」「格子が出発値から
+~10% 暴走した相」「2 wt% で有意でない相」を含むパスが BIC で勝った。ON にすると各候補フレームを比較の
+前に検め、非許容な経路は許容な経路がある限り勝てない (候補は (失敗の数, 非許容の数) → bic の順で選ぶ):
 
-| 条件 (`anchor_config` のキー) | 既定 | 意味 |
+| `anchor_config` のキー | 既定 | 意味 |
 |---|---|---|
-| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない)。**真の 5 nm 未満のナノ相も落ちる** — 背景を吸う幅広い山 (ゴースト) とアンカーの数では区別できないため。全アンカーで 5 nm 未満の相は `warnings` に 1 行出るので、真のナノ相なら `min_crystallite_size_nm` を下げるか (両エンジン)、TOPAS なら固定し (GSAS-II は固定を受け付けない)、根拠を報告に書く |
-| `max_cell_drift` | 0.05 | 格子長 a,b,c が**軸ごとに**区間を挟む 2 つのアンカーの値の範囲 (±5%) に入る |
-| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の**争点の相** (両アンカーに共通でない相) の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。両アンカーが確定した相 (系列を通じた微量不純物) とアンカー自身は有意性で落とさない。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
-| `require_frame_validity` | false | `validity_passed` も課す (#210)。`check_validity` は格子を CIF 値と比べるので operando では既定 OFF |
-| `admissibility` | true | false で旧挙動 (BIC だけ) |
+| `admissibility` | false | true で下の条件を掛ける。false は旧挙動とビット同一 |
+| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`fixed_crystallite_size_nm` で固定した相は判定しない)。真の 5 nm 未満のナノ相も落ちるので、その系は下限を下げ根拠を報告に書く |
+| `max_cell_drift` | 0.05 | 格子長 a,b,c が軸ごとに区間を挟むアンカーの値の範囲 ±5% に入る (**分率**で書く) |
+| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の争点の相 (両アンカーに共通でない相) が > 1 wt% かつ > 3·esd。`min_weight_fraction` は **wt% 基準 (Scale ではない)** で**分率**で書く (0.01 = 1 wt%) |
+| `require_frame_validity` | false | `validity_passed` も課す (#210) |
 
-- 読み方: `crossovers[].admissibility` = `"kept"` (影響なし) / `"moved"` (BIC 最良を棄却して経路を変えた;
-  動いたフレームは `moved_frames`) / `"unconverged"` (採用経路に条件を満たさないフレームが残った)。
-  **不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`)** — `size:<相>=…` /
-  `cell_drift:<相>.a=…` / `insignificant:<相>=…` / `validity_failed` (精密化の失敗は理由にならない —
-  `frames[].refine_failed` で見る。経路選定では失敗した fit も「使えない」と数える)。
-- **`frames[i].inadmissible` が空でないフレームは「収束せず」**。M10 は黙って BIC 最良を採らず、採った
-  結果に理由を付けて返す。**そのフレームの相集合・相分率を結論 (相図・相分率 vs 時間) に使わない**
-  (`parametric_fit` の転移推定・`check_phase_set` の相集合の完全性と振動判定 (除いた区間で切って数える)・
-  `repair_frames` の分率の不連続はこのフレームを除く。精密化の失敗の扱いはこれらで従来どおり。格子の系列は理由が**その相**に掛かるときだけ除く — 少数相が有意でないだけ
-  なら主相の格子は残る。**除かないもの**: seed 張り付き・分率凍結の検出 (fit は変えないので「収束せず」の
-  フレームも実際の fit) と Rwp による不連続の検出 — これらがそのフレームを報告しても独立の欠陥と読まない)。区間の前方/後方の両方とも非許容のほか、
-  crossover が 1 回しか許されないため許容な側を採れなかったフレーム (**`crossovers[].forced_frames`**
-  で読む — `rejected` の方向の数からは推さない: 片側区間や反対側の失敗も片方向になる) と、**アンカーフレーム自身** (相集合にゴーストが入ったアンカー; `anchors[].inadmissible` と `warnings` の `anchor@<i>`) も入る。
-  連続して出るなら相集合そのものを疑う (手順 5 の `check_phase_set`、`anchor_table` の見直し)。
-- 格子のずれは**軸ごとに**区間を挟むアンカーの値の範囲 [min, max] ± 5% から測る (区間内の正当な伸縮は両端の間にある; 異方的な変化の途中も許容)。端点区間
-  (最初/最後のアンカーの外) は片方しか無いので、そこで格子が 5% 以上正当に動く系列はアンカーを足す。
-- 閾値は**分率**で書く (`0.01` = 1 wt%)。1 以上は百分率の取り違えとして error dict になる。
-- admissibility は経路の**選択と印**だけを変え、fit そのものは変えない (前方/後方パスの warm-start は
-  旧来どおり)。新相の出現として記録した onset は `crossovers[].phase_onset_frames` (相ごと; その最小が
-  `phase_onset_frame`)。`appearances` は系列全体で最初の出現なので、先の区間で現れた相ではこれより早い。
-  `crossovers[].forced_frames` = 「収束せず」のうち反対側のパスは許容だった (crossover 1 回の制約)
-  フレーム。`write_sequential_csv` の CSV には末尾に `inadmissible` 列 (理由の `|` 区切り) が付く。
-- **真の相でも弾かれることがある**: 発散した fit (サイズが下限クランプ 1 nm・mustrain 負) は相が実在
-  しても非許容になる (合成データで実測)。そのときの対処は閾値を緩めることではなく、レシピ (サイズ/歪の
-  解放順・`bound_size_strain`) や出発値を直すこと。真に 5 nm 未満のナノ相を扱うなら
-  `fixed_crystallite_size_nm` で固定するか、`min_crystallite_size_nm` を下げて**その根拠を報告に書く**。
-- 少数相の検出限界は `min_weight_fraction` (既定 1 wt%) より下がらない — それ未満で現れ始めた相は、
-  有意になったフレームから onset と報告される。
+- 不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`; `size:<相>=…` / `cell_drift:<相>.a=…` /
+  `insignificant:<相>=…` / `validity_failed`)。`crossovers[].admissibility` = `"kept"` / `"unconverged"`。
+- **`frames[i].inadmissible` が空でないフレームは「収束せず」** (採用経路で条件を満たさない fit; アンカー
+  フレーム自身も検める)。そのフレームの相集合・相分率を結論に使わない — `parametric_fit` の転移推定
+  (`fraction_series` / `cell_series`) はこのフレームを除く。連続して出るなら相集合/アンカーを見直す。
+- admissibility は経路の**選択と印**だけを変え、fit そのものは変えない。真の相でも発散した fit (サイズが
+  1 nm クランプ・mustrain 負) は非許容になる — 対処は閾値でなくレシピ/出発値。
 
 **bic でも偽相が残るときは結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは
 罰するが、**増えた相の構造が物理的に有り得るか**は見ない。転移域で新相のセルが崩壊したまま僅差で

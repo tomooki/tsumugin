@@ -103,22 +103,17 @@ k* = argmin_k total_bic(k)            # k ∈ [L, R-1]
   frame 順で単調増加になる k を選ぶ。
 - **物理妥当性** (REQ-1013): 僅差時は crossover 近傍フレームで `check_bond_validity` pass を要求。
 
-- **相ごとの admissibility** (#290, `admissibility.py`, 既定 ON): bic の比較の**前に**、各候補フレームを
-  結晶子サイズ ≥ `min_crystallite_size_nm` (5 nm; 全相。真のナノ相も落ちる — ゴーストとアンカーの数では
-  区別できないため免除せず、全アンカーで下限未満の相は警告で固定/下限の変更を促す)・格子長のずれ ≤ `max_cell_drift` (軸ごとに区間を挟む
-  アンカーの値の範囲 ±5%)・多相なら区間の争点の相 (両アンカーに共通でない相) の wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in)
-  `validity_passed` で検める。候補 k ごとに採用経路に入る非許容フレームを数え、**最小数の k だけ**を bic
-  で比べる (0 で済む経路があれば非許容な経路は勝てない; 結合ゲートの僅差帯もこの集合に限る)。同一相集合
-  区間は許容な方向を優先 (採用方向は `CrossoverChoice.directions` に記録し `assemble_path` はそれに従う)、
-  片方向区間は印だけ付ける。アンカーフレーム自身も検める (サイズと opt-in の validity だけ)。admissibility は経路の
-  選択と印だけを変え、前方/後方パスの fit (warm-start の連鎖) は変えない。採用経路に残った非許容フレームは
-  `FrameRietveldResult.inadmissible` (= 「収束せず」) と `CrossoverChoice.unconverged` に載り、
-  候補の理由は `CrossoverChoice.rejected` → ledger `m10_segment_choice` → ② `crossovers[].rejected`。
-  「収束せず」のフレームは `cell_series`/`fraction_series` (転移推定の入力) から落ち、新相の onset に
-  ならない。
-  観測量が無い (サイズを返さない runner・重量分率の無い相・出発格子の無い相) ものは**判定しない**。
-  動機: BIC は残差を雑音と仮定するので、背景の合わせ残しを nm 級の幅広い相が吸うと罰則をいくら上げても
-  勝つ (#210 の ΔBIC は罰の 2 桁上)。物理性は選択規準の側に入れるしかない。
+- **相ごとの admissibility** (#290, `admissibility.py`, `AnchorConfig.admissibility`, **既定 OFF**): ON のとき
+  bic の比較の**前に**各候補フレームを、結晶子サイズ ≥ `min_crystallite_size_nm` (5 nm; 全相)・格子長が
+  軸ごとに区間を挟むアンカーの値の範囲 ±`max_cell_drift` (5%)・争点の相 (両アンカーに共通でない相) の
+  wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in) `validity_passed` で検める。
+  候補 k を (失敗の数, 非許容の数) の辞書式で絞ってから bic で比べる (結合ゲートの僅差帯もこの集合に限る)。
+  同一相集合区間は許容な方向を優先、片方向区間は印だけ。アンカーフレーム自身はサイズ (と validity) だけ。
+  採用経路に残った非許容フレームは `FrameRietveldResult.inadmissible` (= 「収束せず」) と
+  `CrossoverChoice.unconverged`、候補の理由は `CrossoverChoice.rejected` → ledger → ② `crossovers[].rejected`。
+  「収束せず」は `cell_series`/`fraction_series` (転移推定の入力) から落ちる。観測量が無いものは判定しない。
+  fit (warm-start の連鎖) は変えない。OFF は旧挙動とビット同一。動機: BIC は残差を雑音と仮定するので、
+  背景の合わせ残しを nm 級の幅広い相が吸うと罰則をいくら上げても勝つ (#210 の ΔBIC は罰の 2 桁上)。
 
 `assemble_path` が L..k を fwd から・k+1..R を bwd から連結し `FrameRietveldResult` 列を構成。crossover が
 相集合変化を含めば onset を `PhaseAppearance` に記録 (FR-336)。birth/death はヒステリシス (REQ-1015)。

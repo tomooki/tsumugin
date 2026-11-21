@@ -24,7 +24,7 @@ from ..model import (
     PhaseAppearance,
     SequentialRietveldResult,
 )
-from .admissibility import frame_inadmissibility, nano_at_every_anchor
+from .admissibility import frame_inadmissibility
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
@@ -52,20 +52,6 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
         backend=anchor.backend,
         crystallite_size_nm=dict(anchor.crystallite_size_nm),
     )
-
-
-def _anchor_inadmissibility(
-    anchor: Anchor, frame: FrameRietveldResult, cfg: AnchorConfig,
-) -> tuple[str, ...]:
-    """アンカーフレーム自身の admissibility (#290)。結晶子サイズ (と opt-in の validity) だけ。
-
-    アンカーは区間の出発値であり、ゴースト相がアンカーの相集合に入っていると区間ではなく
-    **アンカーフレームそのもの**に残る (区間側の検査だけでは素通りする)。格子はアンカー自身が
-    基準なので検めない。有意性も検めない — アンカーの相集合は確定 (同定 or `anchor_table`) の
-    判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
-    """
-    specs = anchor.specs_by_name
-    return frame_inadmissibility(frame, {}, cfg, specs, anchor_frame=True)
 
 
 def _failed_frame(frame: FrameSpec, i: int) -> FrameRietveldResult:
@@ -221,33 +207,26 @@ def _run_anchored_sequential(
 
     # frame_index → FrameRietveldResult (アンカー + 採用内側フレーム)
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
-    # #290: アンカーフレーム自身も検める (ゴーストがアンカーの相集合に入ると区間側では見えない)
-    # どのアンカーでも下限未満の相: 真のナノ相か系統的なゴーストかはデータから区別できないので判定は
-    #   免除しない (Issue #290 の規則どおり全相 ≥ 下限)。代わりに対処を 1 行で知らせる。
-    nano = nano_at_every_anchor(anchors, cfg) if cfg.admissibility else frozenset()
-    if nano:
-        warnings.append(
-            f"admissibility (#290): 相 {sorted(nano)} は全アンカーで結晶子サイズが"
-            f" {cfg.min_crystallite_size_nm:g} nm 未満で、それを含むフレームは「収束せず」になります。"
-            "背景を吸う幅広い山 (ゴースト) でなく**真のナノ相**なら、anchor_config.min_crystallite_size_nm"
-            " を下げるか (GSAS-II/TOPAS 共通)、TOPAS なら PhaseSpec.fixed_crystallite_size_nm で固定し"
-            " (GSAS-II はこの固定を受け付けない)、その根拠を報告に書いてください"
-        )
-    for a in anchors:
-        reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg)
-        if not reasons:
-            continue
-        assembled[a.frame_index] = dataclasses.replace(
-            assembled[a.frame_index], inadmissible=reasons
-        )
-        ledger.append("m10_anchor_inadmissible", {"frame": a.frame_index, "reasons": list(reasons)})
-        warnings.append(
-            f"anchor@{a.frame_index}: admissibility (#290) — アンカーの fit が条件を満たしません"
-            f" ({', '.join(reasons)})。「収束せず」として印を付けました (frames[].inadmissible)。"
-            "このアンカーの相集合/格子は区間の出発値なので、anchor_table (指定したとき) か相の同定"
-            " (identifier/phases の catalog) を見直してください"
-        )
-    onsets: dict[str, int] = {}  # 新相 → bic が選んだ crossover の onset
+    # #290 (admissibility ON): アンカーフレーム自身もサイズ (と opt-in の validity) を検める —
+    #   ゴーストがアンカーの相集合に入ると区間側の検査では見えない
+    if cfg.admissibility:
+        for a in anchors:
+            specs = {sp.phase_name: sp for sp in a.phase_specs}
+            reasons = frame_inadmissibility(
+                assembled[a.frame_index], {}, cfg, specs, anchor_frame=True
+            )
+            if not reasons:
+                continue
+            assembled[a.frame_index] = dataclasses.replace(
+                assembled[a.frame_index], inadmissible=reasons
+            )
+            ledger.append("m10_anchor_inadmissible", {"frame": a.frame_index, "reasons": list(reasons)})
+            warnings.append(
+                f"anchor@{a.frame_index}: admissibility (#290) — アンカーの fit が条件を満たしません"
+                f" ({', '.join(reasons)})。「収束せず」として印を付けました (frames[].inadmissible)。"
+                "アンカーの相集合は区間の出発値なので、anchor_table か相の同定を見直してください"
+            )
+    onsets: dict[str, int] = {}  # 新相 → onset フレーム (crossover 由来)
 
     def run_pass(task: "tuple[object, str]") -> "tuple[dict, list[str]]":
         seg_, direction = task
@@ -264,54 +243,30 @@ def _run_anchored_sequential(
         choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
-        # 新相の出現として記録する onset は選定が決める (`CrossoverChoice.phase_onset_frame`; 規則は
-        #   select の 1 か所)。admissibility=False では crossover の onset と同じ (旧挙動)。
-        onset = choice.phase_onset_frame
-        phase_onsets = dict(choice.phase_onset_frames)
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
             "right": seg.right.frame_index if seg.right else None,
             "inner": list(seg.frame_indices), "reason": choice.reason,
             "crossover_frame": choice.crossover_frame, "total_bic": choice.total_bic,
             "onset_frame": choice.onset_frame, "monotonic": choice.monotonic,
-            # 新相の出現として記録した onset (相ごとと、その最小)。crossover の onset が「収束せず」なら
-            #   次の使えるフレームへ送られるので onset_frame と別に残す。appearances は系列全体の最初の
-            #   出現なので、先の区間で現れた相ではこれより早いことがある
-            "phase_onset_frame": onset,
-            "phase_onset_frames": phase_onsets,
             "bond_gate": choice.bond_gate,
-            # #290: 相ごとの admissibility — 採られなかった側を含む非許容フレームと理由、
-            #   採用経路に残った「収束せず」のフレーム。③ が「なぜその相集合を採らなかったか」を
-            #   検算する根拠なので、選定の記録と同じ行に残す。
-            "admissibility": choice.admissibility,
-            "rejected": [
-                {"frame": r["frame"], "direction": r["direction"], "reasons": list(r["reasons"])}
-                for r in choice.rejected
-            ],
-            "unconverged_frames": sorted(choice.unconverged),
-            "moved_frames": list(choice.moved_frames),
-            "forced_frames": list(choice.forced_frames),
+            # #290 (ON のときだけ — OFF の台帳は旧版と同じ): 非許容だった候補フレームと理由
+            #   (採られなかった側を含む) と、採用経路に残った「収束せず」のフレーム
+            **({
+                "admissibility": choice.admissibility,
+                "rejected": [
+                    {"frame": r["frame"], "direction": r["direction"], "reasons": list(r["reasons"])}
+                    for r in choice.rejected
+                ],
+                "unconverged_frames": sorted(choice.unconverged),
+            } if cfg.admissibility else {}),
         })
-        span = f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]"
-        if choice.moved_frames:
-            warnings.append(
-                f"{span}: admissibility (#290) が BIC/Rwp 最良の経路を棄却し、フレーム"
-                f" {list(choice.moved_frames)} の採用方向を変えました (結晶子サイズ/格子のずれ/"
-                "有意性)。理由は crossovers[].rejected"
-            )
         if choice.unconverged:
-            neither, forced = list(choice.nofit_frames), sorted(choice.forced_frames)
-            detail = []
-            if neither:
-                detail.append(f"条件を満たす fit が無い: {neither}")
-            if forced:
-                detail.append(
-                    f"crossover が 1 回しか許されないため許容な側を採れなかった: {forced}"
-                )
             warnings.append(
-                f"{span}: admissibility (#290) — 採用経路のフレーム {sorted(choice.unconverged)} は"
-                f"条件を満たさず「収束せず」です ({'; '.join(detail)}; frames[].inadmissible)。"
-                "相集合・相分率を結論に使わず、相集合/アンカーを見直してください"
+                f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: admissibility (#290) —"
+                f" 採用経路のフレーム {sorted(choice.unconverged)} は条件を満たさず「収束せず」です"
+                " (frames[].inadmissible; 理由は crossovers[].rejected)。相集合・相分率を結論に使わず、"
+                "相集合/アンカーを見直してください"
             )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い
         if choice.bond_gate == "moved":
@@ -327,26 +282,19 @@ def _run_anchored_sequential(
                 "(FR-335) の僅差帯で結合妥当な経路が 1 つもありません。bic 最良を保持しましたが、"
                 "**採用経路の構造は物理的に疑わしい** — 相集合そのものを見直してください"
             )
-        if seg.right is not None:
+        if choice.onset_frame is not None and seg.right is not None:
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
             ):
-                # bic が選んだ crossover の onset (admissibility で送る前)。admissibility=False は
-                #   旧挙動どおり出現をこれにし、True では evidence.onset_from_crossover の比較にだけ使う
-                #   (送った onset は相ごとに ledger/② の phase_onset_frames)
-                if choice.onset_frame is not None:
-                    onsets[p] = min(onsets.get(p, choice.onset_frame), choice.onset_frame)
+                onsets[p] = min(onsets.get(p, choice.onset_frame), choice.onset_frame)
 
     # frame 順に組み立て (欠測は失敗フレーム)
     frame_results = tuple(
         assembled[i] if i in assembled else _failed_frame(frames[i], i) for i in range(n)
     )
 
-    # 新相 appearances: admissibility 下は使えるフレームで初めて分率 > 0 のフレーム (crossover の onset は
-    #   evidence.onset_from_crossover にだけ使う)。admissibility=False は旧挙動 (crossover の onset を優先)
-    appearances = _collect_appearances(
-        frame_results, anchors, base_names, onsets, skip_unusable=cfg.admissibility,
-    )
+    # 新相 appearances: 最終経路で非 base 相が初めて現れるフレーム (crossover onset を優先)
+    appearances = _collect_appearances(frame_results, anchors, base_names, onsets)
 
     all_names: list[str] = []
     for fr in frame_results:
@@ -369,49 +317,23 @@ def _run_anchored_sequential(
 def _collect_appearances(
     frame_results: "tuple[FrameRietveldResult, ...]", anchors: "tuple[Anchor, ...]",
     base_names: "frozenset[str]", onsets: "dict[str, int]",
-    skip_unusable: bool = True,
 ) -> "list[PhaseAppearance]":
-    """非 base 相ごとに、最終経路で初めて有意分率で現れるフレームを onset として記録する。
-
-    ``skip_unusable`` (= admissibility, #290): 出現は**使える (失敗でも「収束せず」でもない) フレームで
-    その相の分率 > 0 の最初**。判定はフレーム単位 — 根拠の相分率は相間で正規化されるので別の相の
-    違反でも汚れる。``evidence.onset_from_crossover`` = 出現が **bic の選んだ crossover の onset**
-    (``onsets``; admissibility で送る前) と一致したか — 送られた onset は一致しない。使えるフレームに一度も現れない相も黙って
-    落とさず、最初に分率 > 0 のフレームで ``evidence.unconverged=True`` を付けて記録する。
-    ``skip_unusable=False`` は旧挙動 (crossover の onset を優先)。
-    """
+    """非 base 相ごとに、最終経路で初めて有意分率で現れるフレームを onset として記録する。"""
     appearances: list[PhaseAppearance] = []
     seen: set[str] = set()
-
-    def _record(nm: str, fr: FrameRietveldResult, onset: int, evidence: dict) -> None:
-        seen.add(nm)
-        onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr
-        appearances.append(PhaseAppearance(
-            phase_name=nm, frame_index=onset, axis_value=onset_fr.axis_value,
-            structure_path=_structure_path_of(anchors, nm), source="anchor",
-            rwp_before=onset_fr.rwp, rwp_after=onset_fr.rwp, evidence=evidence,
-        ))
-
     for fr in frame_results:
-        if skip_unusable and not fr.usable:
-            continue
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue
-            if skip_unusable:
-                _record(nm, fr, fr.frame_index,
-                        {"onset_from_crossover": onsets.get(nm) == fr.frame_index})
-            else:
-                _record(nm, fr, onsets.get(nm, fr.frame_index), {"onset_from_crossover": nm in onsets})
-    if skip_unusable:
-        # 使えるフレームに一度も現れなかった相 (例: 区間の全フレームとアンカーが「収束せず」)
-        for fr in frame_results:
-            for nm in fr.phase_names:
-                if nm in base_names or nm in seen or fr.refine_failed:
-                    continue
-                if float(fr.phase_fractions.get(nm, 0.0)) > 0.0:
-                    _record(nm, fr, fr.frame_index, {"onset_from_crossover": False, "unconverged": True})
-        appearances.sort(key=lambda a: a.frame_index)  # フレーム順 (2 周目の分を混ぜた後も)
+            seen.add(nm)
+            onset = onsets.get(nm, fr.frame_index)
+            onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr
+            appearances.append(PhaseAppearance(
+                phase_name=nm, frame_index=onset, axis_value=onset_fr.axis_value,
+                structure_path=_structure_path_of(anchors, nm), source="anchor",
+                rwp_before=onset_fr.rwp, rwp_after=onset_fr.rwp,
+                evidence={"onset_from_crossover": nm in onsets},
+            ))
     return appearances

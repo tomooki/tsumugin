@@ -71,7 +71,7 @@ _SEQ_CSV_COMMON_COLUMNS = [
 #: 相ごと列の**後ろ**に置く列 (#249: TOPAS の成果物と使ったエンジン)。TOPAS の fit は .gpx ではなく
 #: ディレクトリに残るので `gpx_path` 列だけだと TOPAS の系列は全行が空欄になる。末尾に足すのは、
 #: 既存の列 (相ごと列を含む) の位置をずらさないため — 位置で読む下流を壊さない。
-_SEQ_CSV_TRAILING_COLUMNS = ["project_path", "backend", "inadmissible"]
+_SEQ_CSV_TRAILING_COLUMNS = ["project_path", "backend"]
 #: 相ごと列の接尾辞。``refined_cells``/``cell_esd`` は (a,b,c,α,β,γ) の先頭 3 (a,b,c) のみを
 #: CSV へ出す (M2 Trajectory と同じ設計裁量 — 角度 σ は CSV 列を肥大させないため JSON 側で見る)。
 #: M2 の ``sigma_source``/lifecycle 3 列 (birth_frame/death_frame/confidence) は含めない —
@@ -159,12 +159,7 @@ def _seq_csv_row(fd: Mapping[str, object], phase_refs: Sequence[str]) -> list[st
                 _seq_csv_num_cell(weight_esd.get(ref)),  # type: ignore[union-attr]
             ]
         )
-    for key in _SEQ_CSV_TRAILING_COLUMNS:
-        value = fd.get(key, "") or ""
-        # 列の値が列 (``inadmissible`` = #290 の理由) なら ``changepoint_reasons`` と同じ | 区切り
-        if isinstance(value, (list, tuple)):
-            value = _SEQ_CSV_REASONS_DELIMITER.join(str(r) for r in value)
-        row.append(str(value))
+    row.extend(str(fd.get(key, "") or "") for key in _SEQ_CSV_TRAILING_COLUMNS)
     return row
 
 
@@ -259,9 +254,9 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   系列の途中でエンジンが混ざっていないかの検算に使う。
                 "project_path": str(f.project_path),
                 "backend": str(f.backend),
-                # 【#290 admissibility】: 相名→結晶子サイズ [nm] と、M10 で前方/後方のどちらも
-                #   条件を満たさなかった理由。**inadmissible が非空 = 「収束せず」** — 相集合・相分率を
-                #   結論に使わない。M9 逐次は検査しないので常に空 (キーは常に存在)。
+                # 【#290 admissibility】: 相名→結晶子サイズ [nm] (M10 のみ) と、M10 で採用した fit が
+                #   満たさなかった条件。**inadmissible が非空 = 「収束せず」** — 相集合・相分率を結論に
+                #   使わない。admissibility OFF (既定) と M9 逐次では空 (キーは常に存在)。
                 "crystallite_size_nm": {
                     k: finite_or_none(v) for k, v in f.crystallite_size_nm.items()
                 },
@@ -295,19 +290,6 @@ def _jsonable(v: object) -> object:
     if isinstance(v, (str, int, bool)) or v is None:
         return v
     return str(v)
-
-
-def _inadmissible_from(value: object) -> tuple[str, ...]:
-    """``frames[].inadmissible`` (理由の列; ``seq_result_to_dict`` は常に列で出す) を往復で戻す (#290)。
-
-    入力は**理由の列**。文字列は理由 1 つとして受ける (1 文字ずつのタプルにしない)。CSV の ``|`` で
-    つないだ形は入力の形式ではない (CSV は人と他ツール向けの書き出しで、ここへは戻さない)。
-    """
-    if not value:
-        return ()
-    if isinstance(value, str):  # 理由 1 つの文字列 (1 文字ずつのタプルにしない)
-        return (value,)
-    return tuple(str(r) for r in value)  # type: ignore[union-attr]
 
 
 def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
@@ -345,12 +327,7 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 refine_failed=bool(fd.get("refine_failed", False)),
                 # #290: 「収束せず」を往復で落とさない — 落とすと parametric_fit がゴースト相の
                 #   分率から転移を出版値として導出する
-                inadmissible=_inadmissible_from(fd.get("inadmissible")),
-                crystallite_size_nm={
-                    k: float(v)
-                    for k, v in (fd.get("crystallite_size_nm") or {}).items()
-                    if v is not None
-                },
+                inadmissible=tuple(str(r) for r in (fd.get("inadmissible") or ())),
                 phase_weight_fractions={
                     k: float(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()
@@ -1218,9 +1195,7 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     列は M9 ``SequentialRietveldResult`` が実際に持つ値のみで構成する: フレーム共通列
     (frame_index/data_path/axis_value/rwp/gof/changepoint/changepoint_reasons/refine_failed/
     **gpx_path** = そのフレームの精密化成果物, 2026-08-20 規定) +
-    相ごと 9 列 (a/b/c/a_esd/b_esd/c_esd/scale/wt_frac/wt_frac_esd) + 末尾に project_path / backend /
-    **inadmissible** (M10 の「収束せず」の理由を ``|`` でつないだもの (#290); 空でない行の相分率・格子は
-    結論に使わない。M9 逐次では常に空)。M2 Trajectory の
+    相ごと 9 列 (a/b/c/a_esd/b_esd/c_esd/scale/wt_frac/wt_frac_esd)。M2 Trajectory の
     ``sigma_source``/lifecycle 3 列 (birth_frame/death_frame/confidence) は**含めない** — M9 の
     フレーム行にはこれらに対応する列が無い (birth は ``appearances`` に別スキーマで出るが
     death/confidence は持たず、フレーム単位の行に相ライフサイクルは自然にマップしない)。無い値を

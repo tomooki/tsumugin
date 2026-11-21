@@ -50,24 +50,20 @@ class AnchorConfig:
     :param max_workers: 互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に回す本数
         (#249)。**TOPAS の runner だけが並列にできる** (他は逐次に落として警告; 結果は逐次と同じ)。
         既定 1 (逐次)。
-    :param admissibility: パス比較の**前に**相ごとの admissibility を掛けるか (#290; 既定 True)。
-        BIC は相を足せば背景の合わせ残しまで吸うので、物理的にありえない相 (nm 級の結晶子・
-        格子の暴走・有意でない少数相) を含むパスを系統的に採る。満たさないフレームは比較から外し、
-        どちらのパスも満たさないフレームは ``FrameRietveldResult.inadmissible`` で「収束せず」と
-        明示する (黙って BIC 最良を採らない)。False で旧挙動。
-    :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0)。これ未満の相を含むフレームは
-        非許容。0 で無効。``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
-    :param max_cell_drift: 格子長 (a,b,c) の、**軸ごとに**区間を挟むアンカーの精密化格子の値の範囲
-        [min, max] からの相対ずれの上限 (**分率**, 既定 0.05 = 5%)。0 で無効。片側区間 (端点) では出発アンカーだけが
-        基準になる — 端点の先で格子が正当に 5% 以上動く系列はアンカーを足すか緩める。
-    :param min_weight_fraction: 多相フレームで各相に要する**重量分率 (wt%, Scale ではない)** の下限
-        (**分率で指定**: 既定 0.01 = 1 wt%; 1 以上は百分率の取り違えとして ValueError)。
-        ``phase_weight_fractions`` を持たない相は判定しない。0 で無効。
-    :param significance_sigma: 多相フレームで各相に要する有意性 ``wt > k·esd`` の k (既定 3.0)。
-        esd が ``None`` (未決定) の相は下限だけで判定する。0 で無効。
+    :param admissibility: パス比較の**前に**相ごとの admissibility を掛けるか (#290; **既定 False**
+        — 実系列での検証を経て既定を決める)。BIC は相を足せば背景の合わせ残しまで吸うので、物理的に
+        ありえない相 (nm 級の結晶子・格子の暴走・有意でない少数相) を含むパスを系統的に採る。True で、
+        非許容なフレームを含む経路は許容な経路がある限り勝てず、どちらのパスも満たさないフレームは
+        ``FrameRietveldResult.inadmissible`` で「収束せず」と明示する。False は旧挙動とビット同一。
+    :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0; 全相)。0 で無効。
+        ``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
+    :param max_cell_drift: 格子長 (a,b,c) の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの
+        上限 (**分率**, 既定 0.05 = 5%)。0 で無効。
+    :param min_weight_fraction: 区間の争点の相 (両アンカーに共通でない相) に要する**重量分率 (wt%,
+        Scale ではない)** の下限 (**分率**, 既定 0.01 = 1 wt%)。0 で無効。
+    :param significance_sigma: 争点の相に要する ``wt > k·esd`` の k (既定 3.0)。esd が無い相は下限だけ。
     :param require_frame_validity: フレームの ``validity_passed`` も admissibility に含めるか
-        (#210; 既定 False)。`check_validity` は格子を CIF 値と比べるので、operando で正当に
-        伸縮したフレームまで落とす (``require_anchor_validity`` と同じ理由で既定は課さない)。
+        (#210; 既定 False)。`check_validity` は格子を CIF 値と比べるので operando では既定で課さない。
     """
 
     anchor_confidence_min: float = 0.5
@@ -86,7 +82,7 @@ class AnchorConfig:
     bond_tol_hi: float = 1.3
     hysteresis_frames: int = 2
     max_workers: int = 1
-    admissibility: bool = True
+    admissibility: bool = False
     min_crystallite_size_nm: float = 5.0
     max_cell_drift: float = 0.05
     min_weight_fraction: float = 0.01
@@ -94,9 +90,6 @@ class AnchorConfig:
     require_frame_validity: bool = False
 
     def __post_init__(self) -> None:
-        for name in ("admissibility", "require_frame_validity"):
-            if not isinstance(getattr(self, name), bool):  # 文字列 "false" 等を真偽に読み替えない
-                raise ValueError(f"AnchorConfig.{name} は真偽値である必要があります: {getattr(self, name)!r}")
         for name in ("min_crystallite_size_nm", "max_cell_drift", "min_weight_fraction",
                      "significance_sigma"):
             value = getattr(self, name)
@@ -104,14 +97,6 @@ class AnchorConfig:
                 raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"AnchorConfig.{name} は 0 以上の有限値である必要があります: {value!r}")
-        # 【百分率の取り違えを拒否】: 2 つとも**分率** (0.01 = 1 wt% / 0.05 = 5%)。1 以上は
-        #   百分率で書いた可能性が高く、黙って受けると全多相フレーム (or 格子判定) が無効になる。
-        for name in ("min_weight_fraction", "max_cell_drift"):
-            value = getattr(self, name)
-            if value >= 1.0:
-                raise ValueError(
-                    f"AnchorConfig.{name} は分率で指定します (例 0.01 = 1%; 百分率ではない): {value!r}"
-                )
         if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
             raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
         if self.max_workers < 1:
@@ -208,11 +193,6 @@ class Anchor:
     def phase_names(self) -> tuple[str, ...]:
         return tuple(p.phase_name for p in self.phase_specs)
 
-    @property
-    def specs_by_name(self) -> dict[str, PhaseSpec]:
-        """相名→PhaseSpec (admissibility・結合ゲートが共有する唯一の組み立て)。"""
-        return {sp.phase_name: sp for sp in self.phase_specs}
-
 
 @dataclass(frozen=True)
 class Segment:
@@ -256,29 +236,12 @@ class CrossoverChoice:
         既に結合妥当 / ``"moved"`` = 僅差帯で結合妥当な候補へ crossover を移した /
         ``"no_valid_candidate"`` = 僅差帯の全候補が結合不当だったため bic 最良を保持
         (**黙って不当経路を採らず ③ に疑う手掛かりを残す**)。
-    :param admissibility: 相ごとの admissibility (#290) の効き。``""`` = 未適用
-        (`AnchorConfig.admissibility=False`) / ``"kept"`` = 採用経路に非許容フレームが無く、経路も
-        変えていない / ``"moved"`` = 非許容フレームを避けて経路を変えた (``moved_frames``) /
-        ``"unconverged"`` = 採用経路に非許容フレームが残った (``unconverged``)。``"unconverged"``
-        でも ``moved_frames`` が非空なら経路は動いている。
+    :param admissibility: 相ごとの admissibility (#290) の効き。``""`` = 未適用 (既定 OFF) /
+        ``"kept"`` = 採用経路に非許容フレームが無い / ``"unconverged"`` = 採用経路に非許容フレームが
+        残った (``unconverged`` に列挙)。
     :param rejected: 区間で非許容だった候補フレーム (``{"frame", "direction", "reasons"}`` の列)。
         採られなかった側も含む — ③ が「なぜその相集合を採らなかったか」を検算する根拠。
-    :param unconverged: **採用経路**で条件を満たさないフレーム → 理由 (「収束せず」)。前方/後方の
-        両方とも非許容のフレームのほか、crossover が 1 回しか許されないため許容な側を採れなかった
-        フレームも入る (後者は ``forced_frames``)。
-    :param forced_frames: ``unconverged`` のうち**反対側のパスは許容だった**フレーム — crossover が
-        1 回しか許されないため採れなかった。それ以外の ``unconverged`` は許容な fit が無い
-        (両方向とも非許容、または片方向区間)。
-    :param phase_onset_frames: 新相ごとの、この区間で記録する onset (#290)。``onset_frame`` から始まる
-        後方採用のフレームのうち、使える (失敗でも「収束せず」でもない) かつ**その相の**分率 > 0 の
-        最初のもの (None = 区間に無い)。admissibility=False では全相 ``onset_frame`` (旧挙動)。
-        新相の無い区間 (相が消えるだけ) では空 — ``phase_onset_frame`` も None (``onset_frame`` は
-        crossover の位置としては残る)。
-        ``appearances`` は系列全体で最初の出現なので、先の区間で現れた相ではこれより早いことがある。
-    :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
-    :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は
-        これに従って組む (選定の判断を組立側で再導出しない)。空 (手で組んだ/旧版の選定) なら
-        `assemble_path` は旧来の規則 (同一相集合は毎フレーム Rwp 最小) で組む。
+    :param unconverged: **採用経路**で条件を満たさないフレーム → 理由 (「収束せず」)。
     """
 
     crossover_frame: int | None
@@ -288,23 +251,6 @@ class CrossoverChoice:
     reason: str = ""
     bond_gate: str = ""
     admissibility: str = ""
-    # dict を含む欄は hash に入れない (frozen dataclass の hash 可能性を保つ; 等値比較には入る)
+    # dict を含む欄は hash に入れない (frozen dataclass の hash 可能性を保つ)
     rejected: tuple[Mapping[str, object], ...] = field(default=(), hash=False)
     unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict, hash=False)
-    moved_frames: tuple[int, ...] = ()
-    directions: Mapping[int, str] = field(default_factory=dict, hash=False)
-    forced_frames: tuple[int, ...] = ()
-    phase_onset_frames: Mapping[str, int | None] = field(default_factory=dict, hash=False)
-
-    @property
-    def phase_onset_frame(self) -> int | None:
-        """``phase_onset_frames`` の最小 (区間で最初に新相が記録されたフレーム; 無ければ None)。"""
-        present = [j for j in self.phase_onset_frames.values() if j is not None]
-        return min(present) if present else None
-
-    @property
-    def nofit_frames(self) -> tuple[int, ...]:
-        """``unconverged`` のうち許容な fit が無い (両方向とも非許容、または片方向区間) フレーム。
-        残り (``forced_frames``) は反対側が許容だったが crossover 1 回の制約で採れなかったもの。"""
-        forced = set(self.forced_frames)
-        return tuple(sorted(j for j in self.unconverged if j not in forced))

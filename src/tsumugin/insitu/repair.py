@@ -190,10 +190,7 @@ def detect_discontinuities(
         if med is not None and (not math.isfinite(f.rwp) or f.rwp > med + rwp_delta):
             reasons.append("rwp_local_median")
 
-        # 「収束せず」(#290) が絡む三つ組は分率の逸脱を見ない (ゴースト相の分率で近傍平均を歪めない;
-        #   そのフレームは inadmissible で既に可視)。遠くまで近傍を広げると長い「収束せず」の区間を
-        #   またいで転移の前後を平均してしまうので広げない。精密化の失敗の扱いは M9 と同じ (変えない)
-        if 0 < i < n - 1 and f.admissible and frames[i - 1].admissible and frames[i + 1].admissible:
+        if 0 < i < n - 1:
             left, right = frames[i - 1], frames[i + 1]
             names = set(f.phase_fractions) | set(left.phase_fractions) | set(right.phase_fractions)
             for name in sorted(names):
@@ -333,12 +330,11 @@ def classify(
 def _nearest_good(
     frame_results: Sequence[FrameRietveldResult], i: int, step: int, flagged: set[int]
 ) -> FrameRietveldResult | None:
-    """i から step 方向 (+1/-1) へ辿り、フラグなし・使える (失敗でも「収束せず」でもない) 最初の
-    フレームを返す。「収束せず」(#290) は暴走した格子やゴースト相を持ちうるので修復の種にしない。"""
+    """i から step 方向 (+1/-1) へ辿り、フラグなし・精密化成功の最初のフレームを返す。"""
     j = i + step
     while 0 <= j < len(frame_results):
         fr = frame_results[j]
-        if j not in flagged and fr.usable:
+        if j not in flagged and not fr.refine_failed:
             return fr
         j += step
     return None

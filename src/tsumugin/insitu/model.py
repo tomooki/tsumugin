@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import functools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Mapping
 
@@ -483,19 +482,13 @@ class FrameRietveldResult:
     :param backend: このフレームを**実際に**精密化したエンジン (``"gsasii"`` / ``"topas"``,
         #249)。"" = 不明 (属性を持たない注入スタブ)。系列の途中でエンジンが混ざっていないかを
         ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
-    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最大)。GSAS は
-        `AutoRietveldResult.hap_size` (µm) を、TOPAS は ``crystallite_size_nm`` (``CS_L``) を換算する。
-        **M10 (`anchored_sequential`) の経路だけが埋める** — M9 逐次 (`sequential_rietveld`) では常に
-        空 (取れなかったのではなく、M9 は admissibility を掛けないので運んでいない)。M10 で相ごと
-        欠落 = 取れなかった (スタブ・失敗フレーム)。admissibility (#290) の入力。
-    :param inadmissible: M10 の相ごとの admissibility (#290) で**採用した fit が満たさなかった条件**
-        (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` / ``"insignificant:<相>=…"`` /
-        ``"validity_failed"``)。精密化の失敗はここに入らない (``refine_failed`` を見る; 両方まとめて
-        判断するなら `usable`)。**非空 = 「収束せず」** — 相集合・相分率を
-        結論に使ってはならない (`cell_series`/`fraction_series` はこのフレームを落とす)。前方/後方の
-        両方とも非許容のフレームのほか、crossover が 1 回しか許されないため許容な側を採れなかった
-        フレームとアンカーフレーム自身も入りうる。空 = 違反なし (または検査していない: M9 逐次は
-        検査しない)。
+    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最大)。**M10
+        (`anchored_sequential`) の経路だけが埋める** (M9 逐次では空)。admissibility (#290) の入力。
+    :param inadmissible: M10 の admissibility (#290, `AnchorConfig.admissibility=True` のとき) で
+        **採用した fit が満たさなかった条件** (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` /
+        ``"insignificant:<相>=…"`` / ``"validity_failed"``)。**非空 = 「収束せず」** — 相集合・
+        相分率を結論に使わない (`cell_series` / `fraction_series` はこのフレームを落とす)。
+        空 = 違反なし、または検査していない (既定 OFF・M9 逐次)。
     """
 
     frame_index: int
@@ -527,80 +520,6 @@ class FrameRietveldResult:
     backend: str = ""
     crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
     inadmissible: tuple[str, ...] = ()
-
-    @property
-    def admissible(self) -> bool:
-        """M10 の admissibility (#290) の印が無いか (精密化の失敗は問わない)。M9 と共有の消費者
-        (相集合の完全性・振動判定・分率の不連続) が「失敗の扱いは M9 のまま、#290 の印だけで変える」
-        ための名前付きの述語。両方まとめて判断するなら `usable`。"""
-        return not self.inadmissible
-
-    @property
-    def usable(self) -> bool:
-        """このフレームの fit を結論 (相分率・相集合・修復の種) に使ってよいか。
-
-        精密化の失敗 (``refine_failed``) と M10 の「収束せず」(``inadmissible``, #290) を同じ扱いに
-        する**共有の述語** — 消費者ごとに ``or f.inadmissible`` を足すと必ず漏れる。
-        """
-        return not self.refine_failed and not self.inadmissible
-
-    def phase_usable(self, phase: str) -> bool:
-        """相 ``phase`` の**格子**をこのフレームから読んでよいか。
-
-        「収束せず」の理由が**別の相**にだけ掛かるとき (例: 少数相が有意でない) は、この相の格子は
-        決まっている — フレームごと落とすと転移の近くで格子系列が欠ける。相分率は相間で正規化
-        されるのでフレーム単位 (`usable`) で判断すること。
-        """
-        if self.refine_failed:
-            return False
-        for reason in self.inadmissible:
-            owner = reason_phase(reason, self.phase_names)
-            if owner is None or owner == phase:
-                return False  # この相の違反か、フレーム全体の違反 (validity_failed 等)
-        return True
-
-
-#: admissibility (#290) の理由の書式。**書く側 (`insitu.anchor.admissibility`) と読む側
-#: (`reason_phase` → `FrameRietveldResult.phase_usable`) の契約はここだけ** (コアの型の隣に置き、
-#: M9 の消費者が M10 の実装を import しないようにする)。相に掛かる理由は ``<種類>:<相>=…``
-#: (``size`` / ``insignificant``) と ``cell_drift:<相>.<a|b|c>=…``。それ以外 (``validity_failed``) は
-#: フレーム全体に掛かる。
-PHASE_REASON_KINDS = ("size", "insignificant", "cell_drift")
-#: フレーム全体に掛かる理由 (相に帰属しない)。
-REASON_VALIDITY_FAILED = "validity_failed"
-
-
-def phase_reason(kind: str, phase: str, detail: str, axis: "str | None" = None) -> str:
-    """相に掛かる admissibility の理由を書式どおりに作る (``cell_drift`` は ``axis`` 必須)。"""
-    if kind not in PHASE_REASON_KINDS:
-        raise ValueError(f"unknown admissibility reason kind: {kind!r}")
-    if kind == "cell_drift":
-        if axis not in ("a", "b", "c"):
-            raise ValueError(f"cell_drift の軸は a/b/c: {axis!r}")
-        return f"cell_drift:{phase}.{axis}={detail}"
-    return f"{kind}:{phase}={detail}"
-
-
-@functools.lru_cache(maxsize=1024)
-def _reason_heads(phase: str) -> tuple[str, ...]:
-    """相 ``phase`` に掛かる理由の頭 (`phase_reason` と同じ書式を PHASE_REASON_KINDS から作る)。"""
-    heads: list[str] = []
-    for kind in PHASE_REASON_KINDS:
-        if kind == "cell_drift":
-            heads.extend(f"{kind}:{phase}.{ax}=" for ax in "abc")
-        else:
-            heads.append(f"{kind}:{phase}=")
-    return tuple(heads)
-
-
-def reason_phase(reason: str, phase_names: "tuple[str, ...]") -> "str | None":
-    """理由が掛かる相名 (フレーム全体の理由なら None)。相名に ``.``/``=`` を含みうる (``Fe`` と
-    ``Fe.bcc``) ので、**フレームの相名と完全に照合し最長一致**を採る。"""
-    best: "str | None" = None
-    for name in phase_names:
-        if reason.startswith(_reason_heads(name)) and (best is None or len(name) > len(best)):
-            best = name
-    return best
 
 
 @dataclass(frozen=True)
@@ -667,8 +586,8 @@ class SequentialRietveldResult:
         vals: list[float] = []
         for f in self.frames:
             cell = f.refined_cells.get(phase)
-            # 「収束せず」(#290) のうち**この相**に掛かるものだけ落とす (`phase_usable`)
-            if cell is None or f.axis_value is None or not f.phase_usable(phase):
+            # 「収束せず」(#290) は失敗フレームと同じく値を持たないものとして扱う
+            if cell is None or f.axis_value is None or f.refine_failed or f.inadmissible:
                 continue
             axes.append(float(f.axis_value))
             vals.append(float(cell[idx]))
@@ -708,7 +627,8 @@ class SequentialRietveldResult:
             missing = [
                 f.frame_index
                 for f in self.frames
-                if f.axis_value is not None and f.usable and not f.phase_weight_fractions
+                if f.axis_value is not None and not f.refine_failed and not f.inadmissible
+                and not f.phase_weight_fractions
             ]
             if missing:
                 raise FractionBasisUnavailableError(
@@ -721,9 +641,8 @@ class SequentialRietveldResult:
         axes: list[float] = []
         vals: list[float] = []
         for f in self.frames:
-            # 「収束せず」(#290) のフレームの分率はゴースト相を含みうる (相間で正規化されるので
-            #   どの相の分率も汚れる) ので転移推定に入れない
-            if f.axis_value is None or not f.usable:
+            # 「収束せず」(#290) のフレームの分率はゴースト相を含みうるので転移推定に入れない
+            if f.axis_value is None or f.refine_failed or f.inadmissible:
                 continue
             source = f.phase_fractions if basis == "scale" else f.phase_weight_fractions
             axes.append(float(f.axis_value))
