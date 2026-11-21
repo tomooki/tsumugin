@@ -49,6 +49,7 @@ __all__ = [
     "TRANSMISSION_DISPLACEMENT_RATIO",
     "atomic_cross_section_cm2",
     "cell_layer_warnings",
+    "check_phase_names",
     "layer_intensity_factor",
     "layer_offset_deg",
     "layer_profile_kernel",
@@ -310,7 +311,7 @@ class CellLayer:
     @classmethod
     def from_dict(cls, d: Mapping[str, object]) -> "CellLayer":
         s = "CellLayer"
-        phases = spec_value(d, "phases", s, (), _phase_names)
+        phases = spec_value(d, "phases", s, (), check_phase_names)
         return cls(
             name=spec_required(d, "name", s, check_str),
             thickness_mm=spec_required(d, "thickness_mm", s, check_float),
@@ -324,7 +325,8 @@ class CellLayer:
         )
 
 
-def _phase_names(name: str, value: object) -> tuple[str, ...]:
+def check_phase_names(name: str, value: object) -> tuple[str, ...]:
+    """相名のリストを検める (裸の文字列・非文字列の要素を拒否)。層の ``phases`` と系列の相名が共有する。"""
     if not isinstance(value, (list, tuple)):
         raise ValueError(f"{name} は相名のリストである必要があります (裸の文字列は不可): {value!r}")
     return tuple(check_str(f"{name}[{i}]", v) for i, v in enumerate(value))

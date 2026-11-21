@@ -1086,13 +1086,13 @@ def check_series_layer_phases(
             "cell_layers を系列に配るときは series_phase_names (系列で使いうる全相名のリスト) が必要です — "
             "層の相はフレームの相集合へ絞って使うので、綴り違いを系列全体の相名に対してしか検出できません"
         )
-    from ..autorietveld.cell_layers import _phase_names
+    from ..autorietveld.cell_layers import check_phase_names
     from ..errors import TopasInputError
     from ..topas.cell_layers import layer_phase_problems
 
     # 相名のリストの検査は層の phases と同じもの (裸の文字列・非文字列の要素を拒否)
-    allowed = _phase_names("series_phase_names", series_phase_names)
-    required = None if layered_phase_names is None else _phase_names(
+    allowed = check_phase_names("series_phase_names", series_phase_names)
+    required = None if layered_phase_names is None else check_phase_names(
         "layered_phase_names", layered_phase_names
     )
     problems = layer_phase_problems(cell_layers, allowed, required)

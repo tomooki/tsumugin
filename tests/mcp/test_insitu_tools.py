@@ -1486,3 +1486,14 @@ def test_export_brml_frames_degrades_unsupported_zip_member(tmp_path, kw):
     src.write_bytes(bytes(b))
     out = export_brml_frames(str(src), str(tmp_path / "o"))
     assert out["error_type"] == "ValueError"
+
+
+def test_sequential_rietveld_malformed_cell_layers_is_reported_before_phase_id(monkeypatch):
+    """層の spec 自体が壊れていれば、併用不可より先にその誤りを答える (理由の順序を誤導しない)。"""
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca"]},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": {**_FIXED_LAYERS, "layers": "oops"}},
+    )
+    assert out["error_type"] == "ValueError" and "phase_id" not in out["error"], out

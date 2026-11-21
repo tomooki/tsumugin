@@ -144,18 +144,16 @@ def check_cell_layer_specs(
         TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項 / s₀ が光学系ごとの箱の外 (#295)
     """
     names = set(phase_names)
-    problems: list[str] = []
-    orphan_problems = 0  # problems のうち「どの層にも属さない相」の件数
+    problems: list[str] = []  # 置き忘れ (どの層にも属さない相) 以外の問題
+    orphaned: list[str] = []  # 置き忘れ — 種類で分けて持つ (例外の型を件数でなく種類で決める)
     for index, spec in enumerate(histograms):
         stack = spec.cell_layers
         if stack is None:
             continue
         where = f"ヒストグラム {index}"
         unknown, orphans = layer_phase_mismatch(stack, names)
-        problems.extend(
-            f"{where}: {p}" for p in _format_layer_phase_mismatch(unknown, orphans, sorted(names))
-        )
-        orphan_problems += bool(orphans)
+        problems.extend(f"{where}: {p}" for p in _format_layer_phase_mismatch(unknown, [], sorted(names)))
+        orphaned.extend(f"{where}: {p}" for p in _format_layer_phase_mismatch([], orphans, sorted(names)))
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
@@ -178,13 +176,12 @@ def check_cell_layer_specs(
                 f"{where}: 反射の profile 項 (薄層の深さ方向の広がり) は v1 未実装です。terms から profile を"
                 "外してください (Bruker の反射参照も使っていません)"
             )
-    if problems:
-        # どの層にも属さない相だけなら専用の型で (逐次解析の相追加トライアルが「その候補の棄却」として
-        # 捕まえる; 自動同定で入る相は層に書けない — #289)。TopasInputError の子なので従来の捕まえ方とも互換。
-        # 置き忘れ**だけ**のときに限る — 他の問題 (綴り違い・µ・光学系) を「候補の棄却」に見せない。
-        only = 0 < orphan_problems == len(problems)
-        error = CellLayerOrphanPhaseError if only else TopasInputError
-        raise error("cell_layers の指定を受け付けられません — " + "; ".join(problems))
+    if problems or orphaned:
+        # 置き忘れ**だけ**なら専用の型で (逐次解析の相追加トライアルが「その候補の棄却」として捕まえる;
+        # 自動同定で入る相は層に書けない — #289)。他の問題 (綴り違い・µ・光学系) が混ざれば通常の型 —
+        # 入力の誤りを「候補の棄却」に見せない。TopasInputError の子なので従来の捕まえ方とも互換。
+        error = TopasInputError if problems else CellLayerOrphanPhaseError
+        raise error("cell_layers の指定を受け付けられません — " + "; ".join(orphaned + problems))
 
 
 def check_cell_layer_stages(
