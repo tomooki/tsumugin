@@ -296,9 +296,10 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
     - su は**十進で四捨五入**する (``round()`` の偶数丸めも、2 進の ``floor(x+0.5)`` も、ちょうど
       半分の su を小さく書く — 不確かさを過小に報告しない)。丸めで 20 以上になったら 1 桁減らす
       (``0.0195`` → ``(20)`` でなく ``(2)``; ``(10)`` は 2 桁の規則のとおり残す)
-    - ``min_decimals``: 座標は 5 — **ちょうど 1 桁足りない (4 桁) ときに、1/3・1/6・1/12 の近くの値
-      だけ** 5 桁にする (``0.3334(3)`` の 4 桁は GSAS-II の SytSym が 1/3 の特殊位置と読む;
-      ``0.33337(30)``)。それ以外 (桁の少ない大きな su を含む) は 1〜2 桁の su の慣習のまま
+    - ``min_decimals``: 座標は 5 — **1/3・1/6・1/12 の近くの値だけ** 5 桁にする (``0.3334(3)`` や
+      ``0.333(2)`` は GSAS-II の SytSym が 1/3 の特殊位置と読み多重度が変わる; ``0.33337(30)``・
+      ``0.33310(200)``)。多重度の正しさを su の桁の慣習 (1〜2 桁) より優先する — それ以外の値
+      (0・1/4・1/2 等の有限小数の近くを含む) は慣習のまま
     """
     from decimal import ROUND_HALF_UP, Decimal
 
@@ -315,7 +316,7 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
     if units >= 20 and digits > 0 and units_at(digits - 1) < 20:
         digits -= 1
         units = units_at(digits)
-    if digits == min_decimals - 1 and _near_third(value, digits):
+    if digits < min_decimals and _near_third(value, digits):
         # 1/3・1/6・1/12 の近くだけ桁を足す (それ以外は 1〜2 桁の su の慣習を崩さない)
         digits = min_decimals
         units = units_at(digits)

@@ -548,7 +548,8 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(0.12345, 0.003, min_decimals=5) == "0.123(3)"  # それ以外は慣習のまま
     assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.1235(2)"
     assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25(2)"  # 1/4 は有限小数 — 足さない
-    assert _su_token(0.3334, 0.02, min_decimals=5) == "0.33(2)"  # 4 桁でなければ足さない
+    # 1/3 の近くは su が大きくても 5 桁 (0.333(2) は SytSym が 1/3 と読み多重度が変わる)
+    assert _su_token(0.3331, 0.002, min_decimals=5) == "0.33310(200)"
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
     assert _su_token(0.25, None) is None
 

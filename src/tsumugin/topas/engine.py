@@ -61,7 +61,7 @@ from ..gpxstore import (
 )
 from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
-from .carry import carry_refined_values
+from .carry import PO_DIVERGED, carry_refined_values
 from .cell_layers import (
     apply_cell_layers,
     cell_displacement_reference_warnings,
@@ -671,7 +671,9 @@ def run_topas_rietveld(
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
                     # 発散した選択配向 (#294): 係数が一度も展開されていない相は結果の
                     #   preferred_orientation に載らないので、持ち越しの警告を validity にも渡す
-                    best_po_divergence = tuple(w for w in carry_warnings if "選択配向" in w)
+                    best_po_divergence = tuple(
+                        w for w in carry_warnings if w.startswith(PO_DIVERGED)
+                    )
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
