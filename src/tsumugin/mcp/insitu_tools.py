@@ -328,6 +328,11 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 # #290: 「収束せず」を往復で落とさない — 落とすと parametric_fit がゴースト相の
                 #   分率から転移を出版値として導出する
                 inadmissible=tuple(str(r) for r in (fd.get("inadmissible") or ())),
+                crystallite_size_nm={
+                    k: float(v)
+                    for k, v in (fd.get("crystallite_size_nm") or {}).items()
+                    if v is not None
+                },
                 phase_weight_fractions={
                     k: float(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()

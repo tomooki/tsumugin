@@ -184,8 +184,8 @@ def flag_seed_pinned_frames(
     """
     pinned: list[SeedPinnedFrame] = []
     for f in result.frames:
-        # 失敗フレームは refine_failed で既に可視 (張り付きとして二重に報告しない)
-        if f.refine_failed:
+        # 失敗/「収束せず」(#290) のフレームは既に可視 (張り付きとして二重に報告しない)
+        if not f.usable:
             continue
         if not is_seed_pinned(f.phase_fractions, tol=tol):
             continue
@@ -284,7 +284,7 @@ def flag_frozen_fraction_frames(
     frozen: list[FrozenFractionFrame] = []
     prev: FrameRietveldResult | None = None  # 直近の **成功** フレーム (失敗フレームは種にならない)
     for f in result.frames:
-        if f.refine_failed:
+        if not f.usable:  # 失敗と「収束せず」(#290) は比較の種にしない
             continue
         if (
             prev is not None
@@ -339,7 +339,10 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     """
     union: list[str] = []
     seen: set[str] = set()
-    for f in result.frames:
+    # 「収束せず」(#290) のフレームはゴースト相を含みうる — 和集合に入れると全フレームにゴーストを
+    #   足す再フィットを勧めてしまう。基準からも検査対象からも外す。
+    usable = [f for f in result.frames if not f.inadmissible]
+    for f in usable:
         for name in f.phase_names:
             if name not in seen:
                 seen.add(name)
@@ -347,7 +350,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     union_t = tuple(union)
 
     frames_with_missing: list[tuple[int, tuple[str, ...]]] = []
-    for f in result.frames:
+    for f in usable:
         present = set(f.phase_names)
         missing = tuple(name for name in union_t if name not in present)
         if missing:
@@ -474,7 +477,11 @@ def flag_nonmonotonic_fraction(
         (単一ドーム = 1 turning point までは正常とみなす)
     :returns: `NonMonotonicReport` (`fractions` に判定した Scale 系列を含む)
     """
-    fractions = tuple(float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames)
+    # 「収束せず」(#290) のフレームの分率 (ゴースト相) を turning point に数えない。失敗フレームの
+    #   扱い (分率 0 として入る) は従来どおり。
+    fractions = tuple(
+        float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames if not f.inadmissible
+    )
 
     if len(fractions) < 3:
         return NonMonotonicReport(

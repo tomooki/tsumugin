@@ -330,11 +330,12 @@ def classify(
 def _nearest_good(
     frame_results: Sequence[FrameRietveldResult], i: int, step: int, flagged: set[int]
 ) -> FrameRietveldResult | None:
-    """i から step 方向 (+1/-1) へ辿り、フラグなし・精密化成功の最初のフレームを返す。"""
+    """i から step 方向 (+1/-1) へ辿り、フラグなし・使える (失敗でも「収束せず」でもない) 最初の
+    フレームを返す。「収束せず」(#290) は暴走した格子やゴースト相を持ちうるので修復の種にしない。"""
     j = i + step
     while 0 <= j < len(frame_results):
         fr = frame_results[j]
-        if j not in flagged and not fr.refine_failed:
+        if j not in flagged and fr.usable:
             return fr
         j += step
     return None

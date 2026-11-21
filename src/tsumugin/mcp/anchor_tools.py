@@ -190,8 +190,8 @@ def anchored_sequential(
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
         **相ごとの admissibility (#290, 既定 ON)**: ``admissibility`` (bool)・
-        ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = 区間を挟むアンカーの
-        どちらかの格子から 5%; **分率で指定**)・``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**)・``significance_sigma`` (既定 3)・
+        ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = 格子長が軸ごとに区間を
+        挟むアンカーの値の範囲 ±5%; **分率で指定**)・``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**)・``significance_sigma`` (既定 3)・
         ``require_frame_validity`` (既定 false, #210)。満たさない候補フレームは BIC 比較から外れ、
         理由は ``crossovers[].rejected``、admissibility が動かしたフレームは ``moved_frames``、
         採用経路で条件を満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」;

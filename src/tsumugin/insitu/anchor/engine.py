@@ -67,16 +67,16 @@ def _anchor_inadmissibility(anchor: Anchor, cfg: AnchorConfig) -> tuple[str, ...
 
 
 def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
-    """採用経路の「収束せず」を (前方/後方の両方とも非許容, 許容な側を採れなかった) に分ける。
+    """採用経路の「収束せず」を (許容な fit が無い, 許容な側を採れなかった) に分ける。
 
     crossover は 1 回しか許されないので、反対側が許容でも採れないフレームがある。それを
     「どちらも満たさない」と呼ぶと、③ は許容な fit があるフレームまで疑い直すことになる。
+    分類は選定 (`select_crossover`) が記録した ``forced_frames`` に従う (反対側のパスの有無を
+    知っているのは選定だけ — ここで ``rejected`` から再導出すると片方向区間を取り違える)。
     """
-    fwd = {r["frame"] for r in choice.rejected if r["direction"] == "forward"}
-    bwd = {r["frame"] for r in choice.rejected if r["direction"] == "backward"}
-    both = fwd & bwd
-    return (sorted(j for j in choice.unconverged if j in both),
-            sorted(j for j in choice.unconverged if j not in both))
+    forced = set(choice.forced_frames)
+    return (sorted(j for j in choice.unconverged if j not in forced),
+            sorted(j for j in choice.unconverged if j in forced))
 
 
 def _failed_frame(frame: FrameSpec, i: int) -> FrameRietveldResult:
@@ -292,7 +292,7 @@ def _run_anchored_sequential(
             neither, forced = unconverged_split(choice)
             detail = []
             if neither:
-                detail.append(f"前方/後方のどちらも条件を満たさない: {neither}")
+                detail.append(f"条件を満たす fit が無い: {neither}")
             if forced:
                 detail.append(
                     f"crossover が 1 回しか許されないため許容な側を採れなかった: {forced}"

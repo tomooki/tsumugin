@@ -484,7 +484,9 @@ class FrameRietveldResult:
         ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
     :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最小)。GSAS は
         `AutoRietveldResult.hap_size` (µm) を、TOPAS は ``crystallite_size_nm`` (``CS_L``) を換算する。
-        相ごと欠落 = 取れなかった (スタブ・失敗フレーム)。M10 の admissibility (#290) の入力。
+        **M10 (`anchored_sequential`) の経路だけが埋める** — M9 逐次 (`sequential_rietveld`) では常に
+        空 (取れなかったのではなく、M9 は admissibility を掛けないので運んでいない)。M10 で相ごと
+        欠落 = 取れなかった (スタブ・失敗フレーム)。admissibility (#290) の入力。
     :param inadmissible: M10 の相ごとの admissibility (#290) で**採用した fit が満たさなかった条件**
         (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` / ``"insignificant:<相>=…"`` /
         ``"validity_failed"`` / ``"refine_failed"``)。**非空 = 「収束せず」** — 相集合・相分率を
@@ -523,6 +525,32 @@ class FrameRietveldResult:
     backend: str = ""
     crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
     inadmissible: tuple[str, ...] = ()
+
+    @property
+    def usable(self) -> bool:
+        """このフレームの fit を結論 (相分率・相集合・修復の種) に使ってよいか。
+
+        精密化の失敗 (``refine_failed``) と M10 の「収束せず」(``inadmissible``, #290) を同じ扱いに
+        する**共有の述語** — 消費者ごとに ``or f.inadmissible`` を足すと必ず漏れる。
+        """
+        return not self.refine_failed and not self.inadmissible
+
+    def phase_usable(self, phase: str) -> bool:
+        """相 ``phase`` の**格子**をこのフレームから読んでよいか。
+
+        「収束せず」の理由が**別の相**にだけ掛かるとき (例: 少数相が有意でない) は、この相の格子は
+        決まっている — フレームごと落とすと転移の近くで格子系列が欠ける。相分率は相間で正規化
+        されるのでフレーム単位 (`usable`) で判断すること。
+        """
+        if self.refine_failed:
+            return False
+        own = (f"size:{phase}=", f"cell_drift:{phase}.", f"insignificant:{phase}=")
+        for reason in self.inadmissible:
+            if reason.startswith(own) or not reason.startswith(
+                ("size:", "cell_drift:", "insignificant:")
+            ):
+                return False  # この相の違反か、フレーム全体の違反 (validity_failed 等)
+        return True
 
 
 @dataclass(frozen=True)
@@ -589,8 +617,8 @@ class SequentialRietveldResult:
         vals: list[float] = []
         for f in self.frames:
             cell = f.refined_cells.get(phase)
-            # 「収束せず」(#290) は失敗フレームと同じく値を持たないものとして扱う
-            if cell is None or f.axis_value is None or f.refine_failed or f.inadmissible:
+            # 「収束せず」(#290) のうち**この相**に掛かるものだけ落とす (`phase_usable`)
+            if cell is None or f.axis_value is None or not f.phase_usable(phase):
                 continue
             axes.append(float(f.axis_value))
             vals.append(float(cell[idx]))
@@ -630,8 +658,7 @@ class SequentialRietveldResult:
             missing = [
                 f.frame_index
                 for f in self.frames
-                if f.axis_value is not None and not f.refine_failed and not f.inadmissible
-                and not f.phase_weight_fractions
+                if f.axis_value is not None and f.usable and not f.phase_weight_fractions
             ]
             if missing:
                 raise FractionBasisUnavailableError(
@@ -644,8 +671,9 @@ class SequentialRietveldResult:
         axes: list[float] = []
         vals: list[float] = []
         for f in self.frames:
-            # 「収束せず」(#290) のフレームの分率はゴースト相を含みうるので転移推定に入れない
-            if f.axis_value is None or f.refine_failed or f.inadmissible:
+            # 「収束せず」(#290) のフレームの分率はゴースト相を含みうる (相間で正規化されるので
+            #   どの相の分率も汚れる) ので転移推定に入れない
+            if f.axis_value is None or not f.usable:
                 continue
             source = f.phase_fractions if basis == "scale" else f.phase_weight_fractions
             axes.append(float(f.axis_value))

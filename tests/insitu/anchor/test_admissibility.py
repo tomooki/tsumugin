@@ -236,6 +236,7 @@ def test_frame_with_no_admissible_path_is_unconverged_not_silently_best():
     choice = select_crossover(seg, fwd, bwd, CFG)
     assert choice.admissibility == "unconverged"
     assert set(choice.unconverged) == {3}
+    assert choice.forced_frames == ()  # 反対側も非許容 = 許容な fit が無い
     path = assemble_path(seg, fwd, bwd, choice)
     assert path[3].inadmissible and path[2].inadmissible == ()
 
@@ -265,7 +266,7 @@ def test_single_direction_flags_inadmissible_frames():
     assert path[2].inadmissible and path[1].inadmissible == ()
 
 
-def test_lattice_drift_is_measured_from_the_pass_start_anchor():
+def test_lattice_drift_is_measured_from_the_segment_anchors():
     """後方パスの格子は右アンカー、前方は左アンカーから測る (出発値)。"""
     inner = [2]
     seg = _seg(inner)
@@ -485,3 +486,96 @@ def test_unconverged_onset_frame_is_not_reported_as_the_appearance():
     assert res.frames[1].inadmissible and "ghost" in res.frames[1].phase_names
     ghost = [a for a in res.appearances if a.phase_name == "ghost"]
     assert ghost and ghost[0].frame_index == 2
+
+
+# --- /code-review 第 2 巡 ----------------------------------------------------------------------
+
+def test_anisotropic_mid_transition_frame_is_admissible():
+    """a が伸び b が縮む転移の途中: 各軸は両アンカーの間にある → 許容 (片方のアンカーとは全軸で遠い)。"""
+    left = {"alpha": (10.0, 10.0, 10.0, 90.0, 90.0, 90.0)}
+    right = {"alpha": (10.8, 9.2, 10.0, 90.0, 90.0, 90.0)}
+    fr = _fr(1, 1.0, ("alpha",), cells={"alpha": (10.0, 9.2, 10.0, 90.0, 90.0, 90.0)})
+    assert frame_inadmissibility(fr, left, CFG, other_cells=right) == ()
+    beyond = _fr(1, 1.0, ("alpha",), cells={"alpha": (11.5, 9.2, 10.0, 90.0, 90.0, 90.0)})
+    (reason,) = frame_inadmissibility(beyond, left, CFG, other_cells=right)
+    assert reason.startswith("cell_drift:alpha.a") and "[10.0000, 10.8000]" in reason
+
+
+def test_nan_weight_fraction_is_not_judged():
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.9, "ghost": float("nan")},
+             wt_esd={"alpha": 0.01, "ghost": None})
+    assert frame_inadmissibility(fr, {}, CFG) == ()
+
+
+def test_single_direction_unconverged_is_not_called_forced():
+    """片方向区間には反対側の fit が無い → 「許容な側を採れなかった」と言わない。"""
+    from tsumugin.insitu.anchor.engine import unconverged_split
+
+    left = _anchor(0, (ALPHA,), {"alpha": CELL_A})
+    seg = Segment(left=left, right=None, frame_indices=(1,), one_sided=True)
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), size={"alpha": 1.0})})
+    choice = select_crossover(seg, fwd, SegmentPass("backward", {}), CFG)
+    assert choice.forced_frames == ()
+    assert unconverged_split(choice) == ([1], [])
+
+
+def test_assemble_path_refuses_to_guess_a_direction():
+    from tsumugin.insitu.anchor.model import CrossoverChoice
+
+    seg = Segment(left=_anchor(1, (ALPHA,), {}), right=_anchor(3, (ALPHA,), {}), frame_indices=(2,))
+    fwd = SegmentPass("forward", {2: _one(2, 2.0)})
+    bwd = SegmentPass("backward", {2: _one(2, 1.0)})
+    with pytest.raises(KeyError):
+        assemble_path(seg, fwd, bwd, CrossoverChoice(None, 0.0, reason="rwp_per_frame"))
+
+
+def test_other_phase_violation_keeps_this_phase_lattice():
+    """少数相が有意でないだけなら主相の格子は決まっている — 格子系列から落とさない。分率は落とす。"""
+    from tsumugin.insitu.model import SequentialRietveldResult
+
+    flagged = dataclasses.replace(_good_two(1), inadmissible=("insignificant:ghost=0.80%wt<=floor 1.00%wt",))
+    seq = SequentialRietveldResult(frames=(_good_two(0), flagged, _good_two(2)))
+    assert seq.cell_series("alpha")[0] == (0.0, 1.0, 2.0)
+    assert seq.cell_series("ghost")[0] == (0.0, 2.0)
+    assert seq.fraction_series("alpha", basis="weight")[0] == (0.0, 2.0)
+    whole = dataclasses.replace(_good_two(1), inadmissible=("validity_failed",))
+    assert not whole.phase_usable("alpha") and not whole.usable
+
+
+def test_phaseset_and_repair_ignore_unconverged_frames():
+    """「収束せず」のゴースト相を相集合の和に入れない・修復の種にしない。"""
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import suggest_phase_set_completion
+    from tsumugin.insitu.repair import _nearest_good
+
+    ghost = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
+    seq = SequentialRietveldResult(frames=(_one(0, 1.0), ghost, _one(2, 1.0)))
+    report = suggest_phase_set_completion(seq)
+    assert report.is_complete
+    assert _nearest_good(seq.frames, 2, -1, set()).frame_index == 0
+
+
+def test_phaseset_detectors_skip_unconverged_frames():
+    """張り付き/凍結/振動の検出器は「収束せず」のフレームを数えない (失敗フレームと同じ扱い)。"""
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import (
+        flag_frozen_fraction_frames,
+        flag_nonmonotonic_fraction,
+        flag_seed_pinned_frames,
+    )
+
+    def two(j, g):
+        fr = _good_two(j)
+        return dataclasses.replace(fr, phase_fractions={"alpha": 1.0 - g, "ghost": g})
+
+    bad = ("size:ghost=2nm<5nm",)
+    pinned = dataclasses.replace(two(1, 0.5), inadmissible=bad)
+    seq = SequentialRietveldResult(frames=(two(0, 0.3), pinned, two(2, 0.35)))
+    assert not flag_seed_pinned_frames(seq).flagged
+    frozen = dataclasses.replace(two(1, 0.3), inadmissible=bad)
+    seq = SequentialRietveldResult(frames=(two(0, 0.3), frozen, two(2, 0.35)))
+    assert not flag_frozen_fraction_frames(seq).flagged
+    zig = [two(0, 0.1), dataclasses.replace(two(1, 0.6), inadmissible=bad), two(2, 0.12),
+           dataclasses.replace(two(3, 0.7), inadmissible=bad), two(4, 0.14)]
+    report = flag_nonmonotonic_fraction(SequentialRietveldResult(frames=tuple(zig)), "ghost")
+    assert report.fractions == (0.1, 0.12, 0.14) and report.turning_points == 0

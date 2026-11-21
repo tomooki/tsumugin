@@ -146,6 +146,12 @@ def select_crossover(
             for j, d in directions.items()
             if (bad_f if d == "forward" else bad_b).get(j)
         }
+        # 反対側のパスがあり、そちらは許容だった = 1 回の crossover の制約で採れなかった
+        forced = tuple(
+            j for j in inner if j in unconverged
+            and j in (br_ if directions[j] == "forward" else fr_)
+            and not (bad_b if directions[j] == "forward" else bad_f).get(j)
+        )
         if not cfg.admissibility:
             status = ""
         elif unconverged:
@@ -157,6 +163,7 @@ def select_crossover(
         return CrossoverChoice(
             total_bic=tb, reason=reason, admissibility=status, rejected=rejected,
             unconverged=unconverged, moved_frames=moved, directions=directions,
+            forced_frames=forced,
             **kw,  # type: ignore[arg-type]
         )
 
@@ -325,7 +332,8 @@ def assemble_path(
                 out[j] = src[j]
     elif choice.reason == "rwp_per_frame":
         for j in inner:
-            out[j] = fr_[j] if choice.directions.get(j, "forward") == "forward" else br_[j]
+            # 採用方向は選定が記録したもの (無ければ KeyError — 片方向へ黙って既定しない)
+            out[j] = fr_[j] if choice.directions[j] == "forward" else br_[j]
     elif choice.reason == "bic_crossover":
         s = 0 if choice.crossover_frame is None else inner.index(choice.crossover_frame) + 1
         for idx, j in enumerate(inner):

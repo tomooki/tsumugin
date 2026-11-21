@@ -12,7 +12,7 @@
 物理性を入れるしかないので、BIC の比較の**前に**フレームごとに次を検める:
 
 1. **結晶子サイズ** ≥ ``min_crystallite_size_nm`` (利用者が固定したサイズは判定しない)
-2. **格子長のずれ** ≤ ``max_cell_drift`` (区間を挟むアンカーの精密化格子の**どちらか**から — 区間内で
+2. **格子長のずれ** ≤ ``max_cell_drift`` (**軸ごとに**区間を挟むアンカーの値の範囲から — 区間内で
    正当に伸縮する格子は両端のアンカーの間にあるので、出発アンカーだけを基準にすると長い区間で健全な
    フレームまで落とす)
 3. **多相なら各相が有意**: 重量分率 > ``min_weight_fraction`` かつ > ``significance_sigma``·esd
@@ -76,8 +76,8 @@ def frame_inadmissibility(
 
     :param fr: 前方/後方パスの 1 フレームの結果
     :param start_cells: そのパスの出発値 (パスを始めたアンカーの精密化格子)
-    :param other_cells: 区間の反対側のアンカーの精密化格子 (None = 無い)。格子はどちらかのアンカーから
-        ``max_cell_drift`` 以内なら許容 (区間内の正当な伸縮は両アンカーの間にある)
+    :param other_cells: 区間の反対側のアンカーの精密化格子 (None = 無い)。格子長が軸ごとに両アンカーの
+        値の範囲 ± ``max_cell_drift`` に入れば許容 (区間内の正当な伸縮は両アンカーの間にある)
     :param cfg: 閾値 (`AnchorConfig.admissibility` が False なら常に空)
     :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る; None なら固定なしとみなす)
     """
@@ -100,16 +100,18 @@ def frame_inadmissibility(
         cell, start = fr.refined_cells.get(name), start_cells.get(name)
         other = (other_cells or {}).get(name)
         if cfg.max_cell_drift > 0 and cell is not None and start is not None:
-            drift = _drift(cell, start, cfg.max_cell_drift)
-            if drift is not None and (other is None or _drift(cell, other, cfg.max_cell_drift) is not None):
-                label, val, ref, rel = drift
+            refs = [start] if other is None else [start, other]
+            drift = _drift(cell, refs, cfg.max_cell_drift)
+            if drift is not None:
+                label, val, lo, hi = drift
+                span = f"{lo:.4f}" if lo == hi else f"[{lo:.4f}, {hi:.4f}]"
                 reasons.append(
-                    f"cell_drift:{name}.{label}={val:.4f} vs start {ref:.4f}"
-                    f" ({rel:+.1%}, tol {cfg.max_cell_drift:.0%})"
+                    f"cell_drift:{name}.{label}={val:.4f} vs anchors {span}"
+                    f" (tol {cfg.max_cell_drift:.0%})"
                 )
         # 3. 多相の有意性 (重量分率)
-        if multi and name in fr.phase_weight_fractions:
-            wt = float(fr.phase_weight_fractions[name])
+        wt = float(fr.phase_weight_fractions.get(name, math.nan))
+        if multi and math.isfinite(wt):  # 非有限 (未算出) は判定しない
             esd = fr.phase_weight_fraction_esd.get(name)
             if cfg.min_weight_fraction > 0 and not wt > cfg.min_weight_fraction:
                 reasons.append(
@@ -130,13 +132,20 @@ def frame_inadmissibility(
 
 
 def _drift(
-    cell: "Cell", ref: "Cell", tol: float,
+    cell: "Cell", refs: "list[Cell]", tol: float,
 ) -> "tuple[str, float, float, float] | None":
-    """格子長が ref から tol を超えてずれた最初の軸 (label, 値, 基準, 相対ずれ)。無ければ None。"""
-    for label, val, base in zip(_LENGTHS, cell[:3], ref[:3]):
-        if not base or not math.isfinite(float(val)):
+    """格子長が基準 (アンカー) の範囲 [min·(1−tol), max·(1+tol)] を外れた最初の軸。無ければ None。
+
+    **軸ごと**に両アンカーの間 (± tol) にあるかを見る — 異方的な変化 (a が伸び b が縮む) の途中の
+    フレームは各軸がどちらかのアンカー寄りでも、どちらか一方のアンカーとは全軸で近くない。
+    返り値は (軸, 値, 基準の下端, 基準の上端)。
+    """
+    for k, label in enumerate(_LENGTHS):
+        bases = [float(r[k]) for r in refs if r[k] and math.isfinite(float(r[k]))]
+        val = float(cell[k])
+        if not bases or not math.isfinite(val):
             continue
-        rel = (float(val) - float(base)) / float(base)
-        if abs(rel) > tol:
-            return label, float(val), float(base), rel
+        lo, hi = min(bases), max(bases)
+        if val < lo * (1.0 - tol) or val > hi * (1.0 + tol):
+            return label, val, lo, hi
     return None

@@ -104,8 +104,8 @@ k* = argmin_k total_bic(k)            # k ∈ [L, R-1]
 - **物理妥当性** (REQ-1013): 僅差時は crossover 近傍フレームで `check_bond_validity` pass を要求。
 
 - **相ごとの admissibility** (#290, `admissibility.py`, 既定 ON): bic の比較の**前に**、各候補フレームを
-  結晶子サイズ ≥ `min_crystallite_size_nm` (5 nm)・格子長のずれ ≤ `max_cell_drift` (区間を挟むアンカーの
-  どちらかから 5%)・多相なら各相 wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in)
+  結晶子サイズ ≥ `min_crystallite_size_nm` (5 nm)・格子長のずれ ≤ `max_cell_drift` (軸ごとに区間を挟む
+  アンカーの値の範囲 ±5%)・多相なら各相 wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in)
   `validity_passed` で検める。候補 k ごとに採用経路に入る非許容フレームを数え、**最小数の k だけ**を bic
   で比べる (0 で済む経路があれば非許容な経路は勝てない; 結合ゲートの僅差帯もこの集合に限る)。同一相集合
   区間は許容な方向を優先 (採用方向は `CrossoverChoice.directions` に記録し `assemble_path` はそれに従う)、

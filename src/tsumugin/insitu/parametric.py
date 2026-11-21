@@ -107,7 +107,7 @@ def pseudo_variable_series(
     vals: list[float] = []
     for f in result.frames:
         cell = f.refined_cells.get(phase)
-        if cell is None or f.axis_value is None or f.refine_failed or f.inadmissible:
+        if cell is None or f.axis_value is None or not f.phase_usable(phase):
             continue
         try:
             v = float(func(cell))

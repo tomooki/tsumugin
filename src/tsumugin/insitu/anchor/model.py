@@ -57,8 +57,8 @@ class AnchorConfig:
         明示する (黙って BIC 最良を採らない)。False で旧挙動。
     :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0)。これ未満の相を含むフレームは
         非許容。0 で無効。``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
-    :param max_cell_drift: 格子長 (a,b,c) の、区間を挟むアンカーの精密化格子 (**どちらか**) からの
-        相対ずれの上限 (**分率**, 既定 0.05 = 5%)。0 で無効。片側区間 (端点) では出発アンカーだけが
+    :param max_cell_drift: 格子長 (a,b,c) の、**軸ごとに**区間を挟むアンカーの精密化格子の値の範囲
+        [min, max] からの相対ずれの上限 (**分率**, 既定 0.05 = 5%)。0 で無効。片側区間 (端点) では出発アンカーだけが
         基準になる — 端点の先で格子が正当に 5% 以上動く系列はアンカーを足すか緩める。
     :param min_weight_fraction: 多相フレームで各相に要する**重量分率 (wt%, Scale ではない)** の下限
         (**分率で指定**: 既定 0.01 = 1 wt%; 1 以上は百分率の取り違えとして ValueError)。
@@ -257,7 +257,10 @@ class CrossoverChoice:
         採られなかった側も含む — ③ が「なぜその相集合を採らなかったか」を検算する根拠。
     :param unconverged: **採用経路**で条件を満たさないフレーム → 理由 (「収束せず」)。前方/後方の
         両方とも非許容のフレームのほか、crossover が 1 回しか許されないため許容な側を採れなかった
-        フレームも入る (どちらかは ``rejected`` に両方向が載っているかで分かる)。
+        フレームも入る (後者は ``forced_frames``)。
+    :param forced_frames: ``unconverged`` のうち**反対側のパスは許容だった**フレーム — crossover が
+        1 回しか許されないため採れなかった。それ以外の ``unconverged`` は許容な fit が無い
+        (両方向とも非許容、または片方向区間)。
     :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
     :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は
         これに従って組む (選定の判断を組立側で再導出しない)。
@@ -274,3 +277,4 @@ class CrossoverChoice:
     unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     moved_frames: tuple[int, ...] = ()
     directions: Mapping[int, str] = field(default_factory=dict)
+    forced_frames: tuple[int, ...] = ()
