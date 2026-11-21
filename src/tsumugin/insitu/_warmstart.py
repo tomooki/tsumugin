@@ -106,8 +106,6 @@ def finite_cells(cells: "Mapping[str, Sequence[float]] | None") -> "dict[str, tu
     CIF の格子から始め、ウォームスタートが黙って途切れる — 全ウォームスタート経路 (逐次・アンカー区間・
     相の確立セル・修復の近傍) がこの 1 つで落とす。
     """
-    return {
-        name: tuple(cell)
-        for name, cell in (cells or {}).items()
-        if all(math.isfinite(float(v)) for v in cell)
-    }
+    from ..autorietveld.model import is_finite_cell
+
+    return {name: tuple(cell) for name, cell in (cells or {}).items() if is_finite_cell(cell)}

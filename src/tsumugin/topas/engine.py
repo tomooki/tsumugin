@@ -42,6 +42,7 @@ from ..autorietveld.model import (
     RefinementStage,
     StageResult,
     ValidityReport,
+    is_finite_cell,
 )
 from ..autorietveld.stagepolicy import (
     StageMetrics,
@@ -57,7 +58,6 @@ from ..gpxstore import (
     ManifestEntry,
     active_context,
     plan_output,
-    sanitize_label,
     unlink_quietly,
     would_save,
 )
@@ -572,7 +572,7 @@ def run_topas_rietveld(
             seeded_phases = []
             for phase in doc.phases:
                 seed = initial_cells.get(phase.phase_name)
-                if seed is not None and not all(math.isfinite(float(v)) for v in seed):
+                if seed is not None and not is_finite_cell(seed):
                     # 【発散した格子を種にしない】: 前フレームの結果は発散した軸を NaN で返す (#294)。
                     #   INP に ``a nan`` を書くと全段が失敗し、系列の残りが崩れる — CIF の格子から始める
                     unsupported_warnings.append(
@@ -880,10 +880,6 @@ def run_topas_rietveld(
                         "m12_fit_pattern_note",
                         {"stage": stages[best_stage].label, "notes": pattern_notes},
                     )
-        elif want_patterns:
-            # 受理した段が無い: 生の出力を成果物に残さない (まとめた・まとめに失敗した場合は
-            #   `collect_pattern_outputs` 自身が消している)。
-            discard_pattern_outputs(work)
         # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
         #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
         #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。
@@ -937,28 +933,20 @@ def run_topas_rietveld(
                 uiso_esd=atom_uiso_esd,
                 ledger=ledger,
                 in_project=not export_cif_dir,
-                diverged_names=open_diverged,
                 sources=sources,
             )
             if cif_dir
             else {}
         )
-        # 【この run の名前の古いファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この
-        #   書き手の名前の形 (``fit_h<数>.txt`` / この run の相の ``refined_<相>[-<数>].cif``) のファイルの
-        #   うち、この run が書かなかったもの (受理した段が無い・まとめに失敗した・CIF を成果物の外へ
-        #   書いた・その相を断った・ヒストグラムや相どうしの衝突が減った) を消す — 新しい INP/.out の横で
-        #   別の fit を名乗らせない。名前の形が合い、**中身がこの書き手の印**で始まるものだけ
-        #   (`result_export.is_own_output`) — 利用者が置いた同名のファイルは消さない (前の run の
-        #   ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
+        # 【前の run のファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この書き手の名前の形
+        #   (``fit_h<数>.txt`` / ``refined_*.cif``) で**中身がこの書き手の印**で始まる
+        #   (`result_export.is_own_output`) ファイルのうち、この run が書かなかったもの (受理した段が無い・
+        #   まとめに失敗した・CIF を成果物の外へ書いた・その相を断った・相やヒストグラムが減った) を消す —
+        #   新しい INP/.out の横で別の fit を名乗らせない。利用者が置いた同名のファイル (印が無い) は
+        #   消さない (前の run の ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
         if out_project:
             written = {Path(path).name.lower() for path in (*fit_pattern_paths, *exported_cifs.values())}
-            own = [re.compile(r"fit_h\d+\.txt", re.IGNORECASE)] + [
-                re.compile(
-                    re.escape(sanitize_label(f"refined_{spec.phase_name}")) + r"(?:-\d+)?\.cif",
-                    re.IGNORECASE,
-                )
-                for spec in phases
-            ]
+            own = re.compile(r"fit_h\d+\.txt|refined_.*\.cif", re.IGNORECASE)
             try:
                 listing = list(Path(out_project).iterdir())
             except OSError:
@@ -966,7 +954,7 @@ def run_topas_rietveld(
             for stale in listing:
                 if (
                     stale.name.lower() not in written
-                    and any(p.fullmatch(stale.name) for p in own)
+                    and own.fullmatch(stale.name)
                     and is_own_output(stale)
                 ):
                     unlink_quietly(stale)
@@ -1068,8 +1056,9 @@ def _blank_diverged_offsets(
         for phase_name, terms in hist.phase_terms.items():
             for axis, eps in (terms.cell_strain or {}).items():
                 key = f"{axis}_h{index}"
-                if eps.name in diverged and key in cell_strain.get(phase_name, {}):
-                    cell_strain[phase_name][key] = math.nan
+                # 最後の run で発散した ε は記録ごと落ちる (値が非有限) — 欠けでなく発散 (null) として載せる
+                if eps.name in diverged:
+                    cell_strain.setdefault(phase_name, {})[key] = math.nan
                     cell_strain_esd.get(phase_name, {}).pop(key, None)
                     lost.append(f"{phase_name}.cell_strain.{key}")
         if (

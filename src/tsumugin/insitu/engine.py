@@ -658,7 +658,9 @@ def _consolidate_phase_cells(
             if ap.phase_name not in fr.phase_names or fr.refine_failed:
                 continue
             phases_j = tuple(name_to_spec[nm] for nm in fr.phase_names if nm in name_to_spec)
-            warm = {nm: fr.refined_cells[nm] for nm in fr.phase_names if nm in fr.refined_cells}
+            warm = {
+                nm: cell for nm, cell in finite_cells(fr.refined_cells).items() if nm in fr.phase_names
+            }
             warm[ap.phase_name] = est_cell
             with gpx_context(_child(series_ctx, "consolidate", j, ap.phase_name)):
                 res = runner(frames[j], phases_j, warm)
@@ -683,8 +685,8 @@ def _consolidate_phase_cells(
             if not existing:
                 continue
             trial_phases = tuple(existing + [spec])
-            warm: dict[str, Cell] = {
-                nm: fr.refined_cells[nm] for nm in fr.phase_names if nm in fr.refined_cells
+            warm: dict[str, Cell] = {  # type: ignore[no-redef]
+                nm: cell for nm, cell in finite_cells(fr.refined_cells).items() if nm in fr.phase_names
             }
             warm[ap.phase_name] = est_cell
             with gpx_context(_child(series_ctx, "backward", j, ap.phase_name)):
@@ -744,9 +746,8 @@ def _accept_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_
     bic のパラメータ罰で本当に説明力がある相のみ採る。base_result 不在時は相対 Rwp にフォールバック。
     """
     new_cell = trial.refined_cells.get(new_name)
-    new_cell_ok = new_cell is not None and min(
-        float(new_cell[0]), float(new_cell[1]), float(new_cell[2])
-    ) > 1.0
+    # 各軸を比べる (``min`` は NaN の位置で結果が変わる — 発散した軸 (TOPAS, #294) を素通さない)
+    new_cell_ok = new_cell is not None and all(float(new_cell[i]) > 1.0 for i in range(3))
     validity_ok = trial.validity.passed if pid.require_validity else True
     if not (new_frac > pid.frac_min and new_cell_ok and validity_ok):
         return False
@@ -785,7 +786,8 @@ def _try_add_phase(
     """
     exclude = [p.phase_name for p in phases] + list(known_formulas)
     # 既知相はウォームスタート (base_result の精密化格子) で、追加相は CIF 既定格子で再精密化する。
-    base_cells = {name: _cell6(c) for name, c in base_result.refined_cells.items()}
+    #   発散した格子 (TOPAS は NaN, #294) は種にも参照ピークにも使わない (CIF の格子へ)
+    base_cells = {name: _cell6(c) for name, c in finite_cells(base_result.refined_cells).items()}
 
     # 【現行相の参照ピーク列】: 現行相を精密化格子付き ReferencePhase に変換し finder へ渡す。
     #   用途は 2 つあり、**片方は `warm_start_known_phases` の対象外**:

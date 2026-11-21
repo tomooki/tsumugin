@@ -1717,3 +1717,16 @@ def test_finite_cells_drop_diverged_cells_for_every_warm_start():
         "a": (1, 2, 3, 90, 90, 90)
     }
     assert finite_cells(None) == {}
+
+
+def test_a_new_phase_with_a_diverged_axis_is_not_accepted():
+    """``min`` は NaN の位置で結果が変わる — b が発散 (NaN) した新相を「崩壊していない」と読まない。"""
+    from tsumugin.insitu.engine import _accept_new_phase
+
+    base = _result(40.0, {"alpha": (14.8, 6.8, 8.0, 90, 90, 90)}, {"alpha": 1.0},
+                   gof=4.0, n_obs=2000)
+    trial = _result(33.0, {"alpha": (14.8, 6.8, 8.0, 90, 90, 90),
+                           "new_delta": (13.3, float("nan"), 8.1, 90, 90, 90)},
+                    {"alpha": 0.9, "new_delta": 0.1}, gof=3.3, n_obs=2000)
+    pid = PhaseIdConfig(elements=("Ca", "Te", "O"), bic_acceptance=True, frac_min=0.03)
+    assert _accept_new_phase(trial, "new_delta", 40.0, 33.0, 0.1, pid, base) is False

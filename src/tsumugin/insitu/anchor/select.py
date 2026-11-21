@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Callable
 
+from ...autorietveld.model import is_finite_cell
 from ..model import FrameRietveldResult
 from .model import AnchorConfig, CrossoverChoice, Segment, SegmentPass
 
@@ -90,7 +91,7 @@ def _bond_ok_frame(
         if spec is None:
             continue
         cell = fr.refined_cells.get(name)
-        if cell is not None and not all(math.isfinite(float(v)) for v in cell):
+        if cell is not None and not is_finite_cell(cell):
             ok = False  # 発散した格子 (TOPAS は NaN, #294) のフレームをアンカーにしない (結合検査は NaN を素通す)
             break
         report = checker(

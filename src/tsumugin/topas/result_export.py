@@ -31,7 +31,7 @@ from typing import Callable, Mapping, Sequence
 
 from ..autorietveld.cif_normalize import Structure
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
-from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase, _site_slugs, _slug
+from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import unlink_quietly
 from .parse import _NUM, is_nonfinite_token
@@ -440,17 +440,18 @@ def export_refined_cifs(
     uiso_esd: "Mapping[str, Mapping[str, float | None]] | None" = None,
     ledger: object | None = None,
     in_project: bool = False,
-    diverged_names: "frozenset[str] | set[str]" = frozenset(),
     sources: "Mapping[str, tuple[Structure, tuple[str, ...]]] | None" = None,
 ) -> dict[str, str]:
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
 
-    :param diverged_names: 発散した (非有限を返した) パラメータ名。相の名前で始まるものがあれば
-        その相の CIF は書かない (発散した座標・格子などを出発値のまま「精密化後」と名乗らない)
+    発散した値は呼び出し側が NaN にしてある (`engine._blank_diverged_structure` — 描画と同じ名前の表で
+    依存を辿る)。格子・原子の値が 1 つでも有限でない相は書かない (発散した座標・格子を「精密化後」と
+    名乗らない; 名前の付け方をここで写さない)。
+
     :param sources: 相名 → (精密化に使った構造, 対称操作)。渡せば CIF を読み直さない (精密化の後に
         ファイルが書き換えられても、精密化値と別の空間群・元素を組み合わせない)
     :param in_project: True = 成果物の中へ書く — 名前は ``refined_<相>.cif`` で上書きする (回し直しで
-        古い CIF を残さない)。False = ``export_cif_dir`` — ``<相>.cif`` で既存を上書きせず ``-1`` …
+        古い CIF を残さない; 上書きするのはこの書き手の印のあるファイルだけ)。False = ``export_cif_dir`` — ``<相>.cif`` で既存を上書きせず ``-1`` …
         (GSAS と同じ)
 
     空間群・元素は入力 CIF のまま (P1 に展開しない)。**対称操作は TOPAS が精密化に使ったもの**
@@ -483,14 +484,6 @@ def export_refined_cifs(
         name = spec.phase_name
         try:
             phase = phases[name]
-            # 構造の値 (格子・座標・占有率・温度因子) だけ — 尺度 (``<相>_scale_h<i>``) の発散は構造を
-            #   変えないので CIF を止めない
-            lost = sorted(
-                n for n in diverged_names
-                if _owner_phase(n, phases) == name
-            )
-            if lost:
-                raise ValueError(f"発散した精密化値があるので精密化後の構造を書きません: {lost}")
             # 精密化に使った構造と対称操作 (`engine._build_document` が渡す)。無ければ読む (単体の呼び出し)
             source, symops = (sources or {}).get(name) or (None, None)
             if source is None:
@@ -510,8 +503,7 @@ def export_refined_cifs(
                 uiso = atom_uiso.get(name, {}).get(label)
                 if xyz is None or occ is None or uiso is None:
                     raise ValueError(f"原子 {label} の精密化後の値が揃わない")
-                # 名前の持ち主の判定 (`_owner_phase`) が取りこぼした発散でも ``nan`` を CIF に書かない
-                #   (結果の値は依存した発散を `engine._blank_diverged_structure` が NaN にしてある)
+                # 発散した値 (`engine._blank_diverged_structure` が NaN にした) を CIF に書かない
                 if not all(math.isfinite(float(v)) for v in (*xyz, occ, uiso)):
                     raise ValueError(f"原子 {label} の精密化後の値が有限でない (発散)")
                 origin = by_label.get(label)
@@ -549,10 +541,12 @@ def export_refined_cifs(
                 #   別の相**と同じ名前に畳まれたら (`sanitize_label` の切り詰め・大文字小文字だけの
                 #   違い — Windows は区別しない) ``-1`` … を付ける (別の相の CIF を上書きしない)。
                 #   一時ファイルに書いてから置き換える (`gpxstore.publish_to` — 書きかけを残さない)。
+                #   利用者が置いた同名のファイル (この書き手の印が無い) は上書きせず次の名前へ。
                 path = publish_to(write, next(
                     candidate
                     for candidate in candidate_paths(out_dir, stem, ".cif")
                     if candidate.name.lower() not in used
+                    and (not candidate.exists() or is_own_output(candidate))
                 ))
                 used.add(path.name.lower())
             else:
@@ -564,32 +558,6 @@ def export_refined_cifs(
             #   (`engine.run_topas_rietveld`) が、この run が書かなかった名前としてまとめて消す
             fail(name, f"{type(exc).__name__}: {exc}")
     return exported
-
-
-#: 相の slug の後ろに来る、サイト以外の構造パラメータの印 (`inp` の名前の付け方)。
-_PHASE_LEVEL_PARTS = frozenset({"occ", "occeq", "occsum", "beq", "pos"})
-
-
-def _owner_phase(parameter: str, phases: "Mapping[str, TopasPhase]") -> "str | None":
-    """パラメータ名 (``<相の slug>_…``) の持ち主の相。
-
-    slug が前方一致するだけでは決めない — 残りが**その相の**格子の軸・サイトの識別子・相の組の
-    印で始まる相だけが持ち主の候補 (相 ``Fe`` の原子 ``O`` の ``Fe_O_x`` を相 ``Fe_O`` の値と読まない)。
-    候補が複数なら最も長く一致する slug (``KMnHCF`` と ``KMnHCF_cub`` の ``KMnHCF_cub_a``)。
-    """
-    owners = []
-    for name, phase in phases.items():
-        prefix = f"{_slug(name)}_"
-        if not parameter.startswith(prefix):
-            continue
-        rest = parameter[len(prefix):]
-        if (
-            rest in phase.cell
-            or rest.split("_", 1)[0] in _PHASE_LEVEL_PARTS
-            or any(rest.startswith(f"{slug}_") for slug in _site_slugs(phase).values())
-        ):
-            owners.append(name)
-    return max(owners, key=lambda name: len(_slug(name)), default=None)
 
 
 def _atom_esds(

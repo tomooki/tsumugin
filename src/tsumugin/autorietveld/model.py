@@ -193,6 +193,15 @@ class InstrumentProfile:
         )
 
 
+def is_finite_cell(cell: "Sequence[float] | None") -> bool:
+    """格子 (a, b, c, α, β, γ) の全ての値が有限か (None は偽)。
+
+    TOPAS は発散した格子の軸を NaN で返す (#294)。格子を種・確立セル・アンカーに使う側はこの 1 つで
+    判定する (``min`` 等は NaN の位置で結果が変わる)。
+    """
+    return cell is not None and all(math.isfinite(float(v)) for v in cell)
+
+
 def _finite(subject: str, value: float) -> float:
     if not math.isfinite(value):
         raise ValueError(f"{subject} は有限の数である必要があります: {value!r}")

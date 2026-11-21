@@ -445,8 +445,11 @@ def test_a_phase_with_a_diverged_structure_value_gets_no_refined_cif(
     result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES, ledger=ledger)
     assert "PbSO4" not in result.exported_cifs
     assert any("PbSO4_Pb_x" in w for w in result.validity.warnings)
+    # 理由: 発散した値は NaN (有限でない) か、最後の run で記録ごと落ちて揃わない — どちらも台帳に残る
     assert any(
-        e.kind == "m12_cif_export_error" and "発散" in e.payload["error"] for e in ledger.entries
+        e.kind == "m12_cif_export_error" and e.payload["phase"] == "PbSO4"
+        and ("発散" in e.payload["error"] or "揃わない" in e.payload["error"])
+        for e in ledger.entries
     )
 
 
@@ -1024,28 +1027,6 @@ def test_rerunning_into_the_same_project_overwrites_the_cif_and_reports_only_thi
     assert second.exported_cifs["PbSO4"] == first.exported_cifs["PbSO4"]
     assert sorted(p.name for p in project.glob("refined_*")) == ["refined_PbSO4.cif"]
     assert second.fit_pattern_paths == (str(project / "fit_h0.txt"),)
-
-
-def test_a_diverged_name_belongs_to_the_phase_that_has_that_parameter():
-    """slug の前方一致だけで持ち主を決めない: 相 KMnHCF と KMnHCF_cub の ``KMnHCF_cub_a`` は後者、
-    相 Fe の原子 O の ``Fe_O_x`` は (相 Fe_O があっても) 相 Fe の値。"""
-    from tsumugin.topas.inp import Param, TopasPhase, TopasSite
-    from tsumugin.topas.result_export import _owner_phase
-
-    def phase(name, labels=()):
-        return TopasPhase(
-            phase_name=name, space_group="Pm-3m", cell={"a": Param(5.0)},
-            sites=tuple(TopasSite(label, "O", Param(0.1), Param(0.2), Param(0.3)) for label in labels),
-        )
-
-    phases = {"KMnHCF": phase("KMnHCF", ("O1",)), "KMnHCF_cub": phase("KMnHCF_cub")}
-    assert _owner_phase("KMnHCF_cub_a", phases) == "KMnHCF_cub"
-    assert _owner_phase("KMnHCF_O1_x", phases) == "KMnHCF"
-    assert _owner_phase("ze0", phases) is None
-    iron = {"Fe": phase("Fe", ("O",)), "Fe_O": phase("Fe_O", ("Fe1",))}
-    assert _owner_phase("Fe_O_x", iron) == "Fe"
-    assert _owner_phase("Fe_O_Fe1_x", iron) == "Fe_O"
-    assert _owner_phase("Fe_O_a", iron) == "Fe_O"
 
 
 def test_phases_whose_names_fold_together_do_not_overwrite_each_other(
@@ -1738,3 +1719,32 @@ def test_a_non_finite_fixed_zero_point_is_rejected_up_front():
         HistogramSpec(data_path="d.xye", instrument_path="i.prm", radiation=Radiation.XRAY_LAB,
                       geometry=Geometry.BRAGG_BRENTANO, fixed_zero_deg=float("nan"))
 
+
+def test_a_diverged_strain_whose_record_was_dropped_is_still_null():
+    """最後の run で発散した ε は記録ごと落ちる — 欠け (キー無し) でなく発散 (NaN → null) として載せる。"""
+    from types import SimpleNamespace
+
+    doc = SimpleNamespace(histograms=(
+        SimpleNamespace(phase_terms={"P": SimpleNamespace(cell_strain={"a": SimpleNamespace(name="eps_P_a_h0")})}),
+    ))
+    strain: dict = {}
+    _, _, lost = eng._blank_diverged_offsets(doc, {"eps_P_a_h0"}, strain, {}, (None,), (None,))
+    assert math.isnan(strain["P"]["a_h0"]) and lost == ["P.cell_strain.a_h0"]
+
+
+def test_a_rerun_removes_own_cifs_of_phases_it_no_longer_has_and_never_overwrites_user_cifs(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """相を減らした回し直しは前の run の refined_<消えた相>.cif (印付き) を消す。利用者の同名 CIF は上書きしない。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "refined_Gone.cif").write_text(_OWN_CIF, encoding="utf-8")
+    (project / "refined_PbSO4.cif").write_text("data_mine\n", encoding="ascii")
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert not (project / "refined_Gone.cif").exists()
+    assert (project / "refined_PbSO4.cif").read_text(encoding="ascii") == "data_mine\n"
+    assert Path(result.exported_cifs["PbSO4"]).name == "refined_PbSO4-1.cif"
