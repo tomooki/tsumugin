@@ -173,11 +173,17 @@ def snap_cif_special_positions(
             # 読み手は H-M 名が無いと 'P 1' を仮定するが、GSAS は IT 番号や Hall 記号から本当の
             # 群を作る。P1 で「動かす原子なし」と言うと無言の素通しになる。
             return skipped("CIF に対称操作も H-M 名も無い (空間群を決められない)", source)
+        lookup = structure.spacegroup_hm
         if ":" in hm:
-            # 原点選択・軸設定の接尾辞は GSAS の CIF 読みと SpcGroup の解釈がずれうる — 推測しない。
-            return skipped(f"H-M 名 {hm!r} に設定の接尾辞がある (対称操作ループが要る)", source)
+            base, _, code = hm.rpartition(":")
+            if code.strip() != "2":
+                # 原点選択・軸設定の接尾辞は GSAS の CIF 読みと SpcGroup の解釈がずれうる — 推測しない。
+                return skipped(f"H-M 名 {hm!r} に設定の接尾辞がある (対称操作ループが要る)", source)
+            # ':2' は原点 2 通りの群の原点 2 だけ。GSAS は常に原点 2 で読むので、印を外した名で引けば
+            # GSAS が作る群と同じになる (#293; 組み込みの Si 標準 'F d -3 m :2')。
+            lookup = base.strip()
         try:
-            symops = tuple(space_group_symops(structure.spacegroup_hm))
+            symops = tuple(space_group_symops(lookup))
         except Exception as exc:  # noqa: BLE001 — 理由として記録して素通しにする
             return skipped(
                 f"CIF に対称操作が無く、空間群 {structure.spacegroup_hm!r} から引けない: "
