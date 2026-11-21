@@ -617,8 +617,11 @@ def _cell_disagreements(
             continue
         for label, x, y in zip(labels, cell, other):
             if not (math.isfinite(x) and math.isfinite(y)):
-                # 発散 (TOPAS は NaN, #294) は片方でも両方でも一致でない (agreement の UNDETERMINED と同じ)
-                out.append(f"{name}.{label} {x:.6g} vs {y:.6g}")
+                # 片方だけの発散 (TOPAS は NaN, #294) は答えが割れている。両方の発散は割れていない
+                #   (どちらの候補でも同じく決まらなかった — agreement の UNDETERMINED; ここは「順序で
+                #   答えが割れる」の列なので数えない。発散は各候補の validity の警告が名指す)
+                if math.isfinite(x) != math.isfinite(y):
+                    out.append(f"{name}.{label} {x:.6g} vs {y:.6g}")
                 continue
             denom = max(abs(x), abs(y), 1e-12)
             if abs(x - y) / denom > rel_tol:
@@ -633,8 +636,11 @@ def _fraction_disagreements(
     out: list[str] = []
     for name in sorted(set(a.phase_fractions) & set(b.phase_fractions)):
         x, y = float(a.phase_fractions[name]), float(b.phase_fractions[name])
-        # 決まっていない (尺度が発散した TOPAS は NaN, #294) のは片方でも両方でも一致でない
-        if not (math.isfinite(x) and math.isfinite(y)) or abs(x - y) > abs_tol:
+        # 片方だけ決まっていない (尺度が発散した TOPAS は NaN, #294) のは割れている。両方は割れていない
+        #   (格子と同じ — 「順序で答えが割れる」の列)
+        if math.isfinite(x) != math.isfinite(y) or (
+            math.isfinite(x) and math.isfinite(y) and abs(x - y) > abs_tol
+        ):
             out.append(f"{name} {x:.3f} vs {y:.3f}")
     return tuple(out)
 

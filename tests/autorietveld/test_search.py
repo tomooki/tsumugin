@@ -774,9 +774,9 @@ def test_a_one_sided_diverged_axis_is_a_cell_disagreement():
     a = _result(9.0, cells={"ph": (10.0, 10.0, 10.0, 90.0, 90.0, 90.0)})
     b = _result(9.0, cells={"ph": (float("nan"), 10.0, 10.0, 90.0, 90.0, 90.0)})
     assert [d.split()[0] for d in _cell_disagreements(a, b, 1e-4)] == ["ph.a"]
-    # 両方発散も一致でない (agreement の UNDETERMINED と同じ — 比べられないものを一致に数えない)
+    # 両方の発散は「順序で答えが割れた」ではない (同じく決まらなかった — 発散は validity が名指す)
     both = _result(9.0, cells={"ph": (float("nan"), 10.0, 10.0, 90.0, 90.0, 90.0)})
-    assert [d.split()[0] for d in _cell_disagreements(b, both, 1e-4)] == ["ph.a"]
+    assert _cell_disagreements(b, both, 1e-4) == ()
 
 
 def test_a_one_sided_undetermined_fraction_is_a_disagreement():

@@ -873,12 +873,12 @@ def run_topas_rietveld(
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
+        pattern_notes: list[str] = []
         if want_patterns and best_stage is not None:
             # 【観測の失敗でフィットを落とさない】: ファイルが掴まれている・ディスクが一杯・tc.exe が
             #   書いていない・読めない行で例外が出ても、tc.exe が収束した精密化は捨てない (CIF の
             #   書き出しと同じ規律)。理由は ledger に残し計算パターンは空 (途中のファイルの後始末は
             #   `collect_pattern_outputs` 自身が行う)。
-            pattern_notes: list[str] = []
             try:
                 fit_patterns = collect_pattern_outputs(work, doc, best_stage, pattern_notes)
             except Exception as exc:  # noqa: BLE001
@@ -888,14 +888,6 @@ def run_topas_rietveld(
                         # 段は他の m12 の行と同じくラベルで (段番号では突き合わせられない)
                         {"stage": stages[best_stage].label,
                          "error": f"{type(exc).__name__}: {exc}"[:200]},
-                    )
-            if pattern_notes and fit_patterns:  # まとめられなかったら「寄与 0 でまとめた」は嘘になる
-                # 相の寄与を 0 としてまとめた (その相の強度は ycalc_nonphase に入る) — 図を読む人に見える所へ
-                unsupported_warnings.extend(f"計算パターン: {note}" for note in pattern_notes)
-                if ledger is not None:
-                    ledger.append(
-                        "m12_fit_pattern_note",
-                        {"stage": stages[best_stage].label, "notes": pattern_notes},
                     )
         # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
         #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
@@ -922,6 +914,15 @@ def run_topas_rietveld(
         #   歯抜けを返さない (ヒストグラム順の索引がずれる): 1 本でも保存できなければ空。
         saved_patterns = [_in_project(path, out_project) for path in fit_patterns]
         fit_pattern_paths = tuple(saved_patterns) if all(saved_patterns) else ()
+        if pattern_notes and fit_pattern_paths:
+            # 相の寄与を 0 としてまとめた (その相の強度は ycalc_nonphase に入る) — 図を読む人に見える
+            #   所へ。返す計算パターンがあるときだけ (まとめに失敗した・保存しなかったら嘘になる)
+            unsupported_warnings.extend(f"計算パターン: {note}" for note in pattern_notes)
+            if ledger is not None and best_stage is not None:
+                ledger.append(
+                    "m12_fit_pattern_note",
+                    {"stage": stages[best_stage].label, "notes": pattern_notes},
+                )
         # 【精密化後の構造を CIF で】 (#294): 結果に載せた値を、明示の置き場所 (export_cif_dir)
         #   か保存した成果物の中へ直接書く。どちらも無い解析では組まない (系列 × フレームの
         #   捨てるだけの I/O をしない)。

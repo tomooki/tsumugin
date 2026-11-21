@@ -1812,3 +1812,20 @@ def test_a_missing_scale_record_leaves_every_fraction_undetermined(
     )
     assert set(result.phase_fractions) == {"Major", "Minor"}
     assert all(math.isnan(v) for v in result.phase_fractions.values())
+
+
+def test_the_zero_contribution_note_needs_a_returned_pattern(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """保存に失敗して計算パターンを返さないなら、「寄与 0 でまとめた」と警告しない (無いファイルを指す)。"""
+    fake_tc([(30.0, {})])
+    monkeypatch.setattr(eng, "run_tc", _without_outputs(eng.run_tc, pattern="ycalc_*_p1.txt"))
+    monkeypatch.setattr(eng, "_save_project_artifact", lambda *a, **k: "")
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="Major"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="Minor")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    assert result.fit_pattern_paths == ()
+    assert not any("計算パターン" in w for w in result.validity.warnings)
