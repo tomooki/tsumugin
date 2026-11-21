@@ -292,8 +292,7 @@ def test_reflection_keeps_the_narrow_displacement_box(tmp_path):
     check_cell_layer_specs([_spec(_stack(entry_displacement_mm=3.6))], ["Cu", "N", "Al"])
     reflection = _spec(_stack(), geometry=Geometry.BRAGG_BRENTANO)
     released = apply_stage(_apply(tmp_path, reflection)[0], RefinementStage("S", {"cell_displacement": True}))
-    # 最深の層の底 (s₀ + 0.21 mm) まで ±2 mm に入れる
-    assert "prm cl_h0_sd 0.0 min -2.0 max 1.79" in released.render()
+    assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()  # 反射は s₀ に ±2 mm
 
 
 def test_apply_refuses_a_start_value_outside_the_box(tmp_path):

@@ -405,7 +405,7 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
-        # 箱は光学系ごと (#295): 透過は全層の |s| ≤ max((10/280)·R·sinω, 2) mm (1 次式との差が 5e-4° 未満)、
+        # 箱は光学系ごと (#295): 透過は相のある層の |s| ≤ max((10/280)·R·sinω, 2) mm (1 次式との差が 5e-4° 未満)、
         # 反射は ±2 mm。精密化はさらに出発値 ±2 mm に絞る (s₀ は格子と縮退するので漂わせない)。
         start, lo, hi = stack.refine_bounds(transmission)
         shared.append(Param(
@@ -459,9 +459,11 @@ def cell_displacements_from_records(
         found = rows.get(f"h{index}")
         # 受理した段が 1 つも無い (レコードが無い) なら s₀ は INP に書いた出発値のまま — 固定の s₀ を消さず、
         # 箱の内へ寄せた値 (`refine_bounds`) を報告して書いた値と食い違わせない。
-        stack = specs[index].cell_layers
-        written = stack.refine_bounds(specs[index].geometry is not Geometry.BRAGG_BRENTANO)[0]
-        values.append(written if found is None else float(found[0]))
+        if found is None:
+            stack = specs[index].cell_layers
+            values.append(stack.refine_bounds(specs[index].geometry is not Geometry.BRAGG_BRENTANO)[0])
+        else:
+            values.append(float(found[0]))
         esds.append(None if found is None or found[1] is None or found[1] <= 0 else float(found[1]))
     return tuple(values), tuple(esds)
 

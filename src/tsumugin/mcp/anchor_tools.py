@@ -234,6 +234,13 @@ def anchored_sequential(
         if charge_constraint is not None:
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
+        # anchor_table を先に検める: 層の必須相をこの表から作るので、表の綴り違いや裸の文字列の行を
+        # cell_layers の誤り (「どの層にも属していません」) として報告しないように。
+        identifier = (
+            _identifier_from_table(anchor_table, frame_specs, catalog, anchor_confidence)
+            if anchor_table is not None
+            else None
+        )
         if runner is None and instrument is not None:
             names = sorted(set(catalog) | {p.phase_name for p in base})
             # 層に必須の相 = 実際に精密化されうる相 (anchor_table が参照する相 + base_phases)。catalog の
@@ -241,16 +248,15 @@ def anchored_sequential(
             if anchor_table is None:
                 used = set(names)
             else:
-                used = {p.phase_name for p in base} | {n for row in anchor_table.values() for n in row}
+                # 表は上で検めた (catalog に無い名前は KeyError)。範囲外フレームの行は検められないので
+                # catalog と交わる名前だけを数える。
+                used = {p.phase_name for p in base} | (
+                    {n for row in anchor_table.values() for n in row} & set(catalog)
+                )
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
                 series_phase_names=names, layered_phase_names=sorted(used),
             )
-        identifier = (
-            _identifier_from_table(anchor_table, frame_specs, catalog, anchor_confidence)
-            if anchor_table is not None
-            else None
-        )
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # AttributeError も捕捉 (F-final-1 安全網): charge_constraint の深い入れ子のゴミは
         # AttributeError になる — ② は例外を送出しない。

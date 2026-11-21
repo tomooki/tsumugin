@@ -380,3 +380,15 @@ def test_anchored_sequential_cell_layers_need_not_hold_unused_catalog_phases(mon
     )
     assert "error" not in out, out
     assert calls
+
+
+def test_anchored_sequential_bad_anchor_table_is_not_reported_as_a_layer_error(monkeypatch):
+    """anchor_table の綴り違いは表の誤りとして返す (層の必須相を表から作るので、順序を誤ると層の誤りに見える)。"""
+    _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(2)], [_phase("mono"), _phase("cubic")],
+        base_phases=[_phase("mono")], anchor_table={"0": ["mnoo"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" in out and "層" not in out["error"] and "mnoo" in out["error"], out

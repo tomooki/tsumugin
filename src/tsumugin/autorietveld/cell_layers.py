@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Iterable, Mapping, Sequence
 
@@ -76,7 +76,7 @@ DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 #: DISPLACEMENT_LIMIT_MM) だったが、透過の operando セルでは窓の箔が回折計中心から 3.4–3.7 mm 上流にあるのが
 #: 普通で (#295, 窓と電極の間に電解液のスペースがある)、最上流の層から積み重ねを書けなかった。透過のずれの
 #: 厳密式は正弦定理で sinΔ = (s/R)·sin2θ/sinω なので、1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6
-#: (x = s/(R sinω))。誤差は**この比だけ**で決まるので、箱は**全層の**変位 (各層の入射面と最下流の出射面) に
+#: (x = s/(R sinω))。誤差は**この比だけ**で決まるので、箱は**相のある層 (散乱面) の**入射面と出射面に
 #: |s| ≤ max(x_max·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``) を掛ける (`entry_displacement_bounds`)。
 #: x_max = 10/280 (D8 の R = 280 mm で 10 mm) なら x³/6 < 5e-4° (`tests/autorietveld/test_cell_layers.py` が
 #: ω = 15–90°・R = 140/280/500 mm で固定)。光学系を知らない `CellLayerStack` 自体は |s₀| ≤ max(x_max·R, 2)
@@ -394,7 +394,7 @@ class CellLayerStack:
         if abs(_finite(f"{s}.entry_displacement_mm", self.entry_displacement_mm)) > outer + _BOX_TOLERANCE_MM:
             raise ValueError(
                 f"{s}.entry_displacement_mm は ±{outer:.4g} mm の範囲である必要があります (光学系ごとの箱は"
-                f"さらに狭い: 透過は全層の |s| ≤ max({TRANSMISSION_DISPLACEMENT_RATIO:.4g}·R·sinω, "
+                f"さらに狭い: 透過は相のある層の |s| ≤ max({TRANSMISSION_DISPLACEMENT_RATIO:.4g}·R·sinω, "
                 f"{REFLECTION_DISPLACEMENT_LIMIT_MM:g}) mm・反射 ±{REFLECTION_DISPLACEMENT_LIMIT_MM:g} mm): "
                 f"{self.entry_displacement_mm!r}"
             )
@@ -413,26 +413,31 @@ class CellLayerStack:
     def entry_displacement_bounds(self, transmission: bool) -> tuple[float, float]:
         """光学系ごとの s₀ の箱 ``(lo, hi)`` [mm] (#295)。TOPAS の ``min``/``max`` と入口の検査が共有する。
 
-        **全層の**変位 (各層の入射面 `layer_displacements_mm` と最下流/最深の層の出射面) が |s| ≤ box に入る
-        s₀ の範囲。透過 box = max(``TRANSMISSION_DISPLACEMENT_RATIO``·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)
+        透過: **相のある層** (散乱面) の入射面と出射面が |s| ≤ box に入る s₀ の範囲、
+        box = max(``TRANSMISSION_DISPLACEMENT_RATIO``·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)
         (1 次式の誤差は比 s/(R sinω) だけで決まり、下流ほど s₀ から離れるので最も深い散乱面まで測る)。
-        反射 box = ``REFLECTION_DISPLACEMENT_LIMIT_MM`` (深い層ほど試料面から内側へずれる)。
+        反射: s₀ に ±``REFLECTION_DISPLACEMENT_LIMIT_MM`` (#295 以前と同じ; 試料高さの取り付け誤差の箱)。
 
-        :raises ValueError: 積み重ねが厚すぎて全層が箱に収まる s₀ が無い
+        :raises ValueError: 相のある層が厚く離れすぎていて全部が箱に収まる s₀ が無い
         """
-        box = REFLECTION_DISPLACEMENT_LIMIT_MM if not transmission else max(
+        if not transmission:
+            return (-REFLECTION_DISPLACEMENT_LIMIT_MM, REFLECTION_DISPLACEMENT_LIMIT_MM)
+        box = max(
             TRANSMISSION_DISPLACEMENT_RATIO * self.radius_mm * math.sin(math.radians(self.incidence_deg)),
             REFLECTION_DISPLACEMENT_LIMIT_MM,
         )
-        # s_k − s₀ (符号の規約は `layer_displacements_mm` の 1 か所)。透過は下流ほど小さく、反射は深いほど
-        # 大きい。最下流の層の出射面 (透過) / 最深の層の底 (反射) も散乱面なので含める。
-        entries = self.layer_displacements_mm(transmission, entry=0.0)
-        last = self.layers[-1].thickness_mm
-        offsets = (*entries, entries[-1] + (-last if transmission else last))
+        # s_k − s₀ (符号の規約は `layer_displacements_mm` の 1 か所)。測るのは**散乱する層 (相のある層) の
+        # 入射面と出射面**だけ — 電解液・外装などの純吸収体は回折しないので 1 次式の誤差に関わらない。
+        entries = self.layer_displacements_mm(True, entry=0.0)
+        offsets = [
+            face
+            for layer, entry in zip(self.layers, entries) if layer.phases
+            for face in (entry, entry - layer.thickness_mm)
+        ] or [0.0]
         lo, hi = -box - min(offsets), box - max(offsets)
         if lo > hi:
             raise ValueError(
-                f"CellLayerStack: 積み重ねが厚すぎて ({max(offsets) - min(offsets):g} mm) 全層の変位が箱 "
+                f"CellLayerStack: 相のある層が厚く離れすぎていて ({max(offsets) - min(offsets):g} mm) 全部が箱 "
                 f"±{box:.4g} mm (R = {self.radius_mm:g} mm, ω = {self.incidence_deg:g}°) に収まりません"
             )
         return (lo, hi)
@@ -457,7 +462,7 @@ class CellLayerStack:
         if lo - _BOX_TOLERANCE_MM <= s0 <= hi + _BOX_TOLERANCE_MM:
             return ""
         optics = (
-            f"透過 (R = {self.radius_mm:g} mm, ω = {self.incidence_deg:g}°; 全層の変位 |s| ≤ "
+            f"透過 (R = {self.radius_mm:g} mm, ω = {self.incidence_deg:g}°; 相のある層の変位 |s| ≤ "
             f"max({TRANSMISSION_DISPLACEMENT_RATIO:.4g}·R·sinω, {REFLECTION_DISPLACEMENT_LIMIT_MM:g}) mm)"
             if transmission else
             "反射 (-2(s/R)cosθ は 1 次式で、これを超える試料高さのずれは取り付けの誤り)"
@@ -481,8 +486,6 @@ class CellLayerStack:
 
         :raises ValueError: 相の減る層の µ が直接指定 (``mu_cm``) でない
         """
-        from dataclasses import replace
-
         keep = set(phase_names)
         indirect = [
             layer.name for layer in self.layers
@@ -526,8 +529,6 @@ class CellLayerStack:
         µ を差し替える層は他の µ の指定 (目付量・充填率・プリセット・充填物・添加物) を外す —
         フレームごとに解き直すと、リチウム化で組成が変わるたびに強度補正が動き相分率の変化と区別できない。
         """
-        from dataclasses import replace
-
         layers = tuple(
             replace(
                 layer, mu_cm=float(mu_cm[layer.name]), areal_loading_mg_cm2=None,

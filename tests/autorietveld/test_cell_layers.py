@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -415,7 +416,7 @@ def test_transmission_first_order_displacement_is_accurate_within_the_box(omega,
     from tsumugin.autorietveld.cell_layers import layer_offset_deg
 
     stack = CellLayerStack(
-        layers=(CellLayer("win", 0.3, mu_cm=10.0), CellLayer("el", 0.3, mu_cm=10.0)),
+        layers=(CellLayer("win", 0.3, phases=("W",), mu_cm=10.0), CellLayer("el", 0.3, phases=("E",), mu_cm=10.0)),
         radius_mm=radius, incidence_deg=omega,
     )
     from tsumugin.autorietveld.cell_layers import REFLECTION_DISPLACEMENT_LIMIT_MM, TRANSMISSION_DISPLACEMENT_RATIO
@@ -433,14 +434,16 @@ def test_transmission_first_order_displacement_is_accurate_within_the_box(omega,
 
 
 def test_entry_displacement_bounds_follow_the_optics():
-    layers = (CellLayer("win", 0.015, mu_cm=10.0), CellLayer("el", 0.5, mu_cm=10.0))
+    layers = (CellLayer("win", 0.015, phases=("Al",), mu_cm=10.0), CellLayer("gap", 1.0, mu_cm=1.0),
+              CellLayer("el", 0.5, phases=("E",), mu_cm=10.0))
     stack = CellLayerStack(layers=layers, radius_mm=280.0)
-    # 透過: 最下流の出射面 (s₀ − 0.515) まで箱に入れるので負側が狭い
-    assert stack.entry_displacement_bounds(True) == pytest.approx((-9.485, 10.0))
-    # 反射: 深い層ほど試料面から内側へずれる — 最深の層の底 (s₀ + 0.515) まで ±2 mm に入れる
-    assert stack.entry_displacement_bounds(False) == pytest.approx((-2.0, 1.485))
+    # 透過: 相のある層の入射面と出射面 (電極の出射面 = s₀ − 1.515) まで箱に入れるので負側が狭い
+    assert stack.entry_displacement_bounds(True) == pytest.approx((-8.485, 10.0))
+    # 純吸収体の層 (電解液のすき間) は回折しないので測らない: 電極を外すと窓の出射面だけ
+    assert replace(stack, layers=layers[:2]).entry_displacement_bounds(True) == pytest.approx((-9.985, 10.0))
+    assert stack.entry_displacement_bounds(False) == (-2.0, 2.0)  # 反射は #295 以前と同じく s₀ に ±2 mm
     oblique = replace(stack, incidence_deg=30.0)
-    assert oblique.entry_displacement_bounds(True) == pytest.approx((-4.485, 5.0))
+    assert oblique.entry_displacement_bounds(True) == pytest.approx((-3.485, 5.0))
     assert replace(oblique, entry_displacement_mm=5.0).entry_displacement_problem(True) == ""  # 端は通す
     assert "箱" in replace(oblique, entry_displacement_mm=6.0).entry_displacement_problem(True)
     assert "反射" in replace(stack, entry_displacement_mm=3.6).entry_displacement_problem(False)
@@ -457,18 +460,19 @@ def test_refinement_moves_at_most_the_window_from_the_start():
     assert stack.refine_bounds(True) == pytest.approx((3.6, 1.6, 5.6))
     assert replace(stack, entry_displacement_mm=9.0).refine_bounds(True)[1:] == pytest.approx((7.0, 10.0))
     assert replace(stack, entry_displacement_mm=0.0).refine_bounds(True) == pytest.approx((0.0, -2.0, 2.0))
-    assert replace(stack, entry_displacement_mm=1.5).refine_bounds(False) == pytest.approx((1.5, -0.5, 1.985))
+    assert replace(stack, entry_displacement_mm=1.5).refine_bounds(False) == pytest.approx((1.5, -0.5, 2.0))
 
 
 def test_a_stack_too_thick_for_the_box_is_reported():
-    """全層の変位が箱に収まる s₀ が無い積み重ねは理由付きで止める。"""
+    """相のある層が厚く離れていて全部が箱に収まる s₀ が無い積み重ねは理由付きで止める。"""
     thick = CellLayerStack(
-        layers=(CellLayer("win", 3.0, mu_cm=1.0), CellLayer("gap", 3.0, mu_cm=1.0), CellLayer("el", 0.05, mu_cm=1.0)),
-        radius_mm=280.0, incidence_deg=15.0,  # box = max(10·sin15°, 2) = 2.59 mm < 層厚 6.05 mm / 2
+        layers=(CellLayer("win", 3.0, phases=("W",), mu_cm=1.0), CellLayer("gap", 3.0, mu_cm=1.0),
+                CellLayer("el", 0.05, phases=("E",), mu_cm=1.0)),
+        radius_mm=280.0, incidence_deg=15.0,  # box = max(10·sin15°, 2) = 2.59 mm < 6.05 mm / 2
     )
-    with pytest.raises(ValueError, match="厚すぎ"):
+    with pytest.raises(ValueError, match="離れすぎ"):
         thick.entry_displacement_bounds(True)
-    window = replace(thick, layers=thick.layers[1:])  # 3.05 mm: s₀ = 0 では最下流が -3.05 mm で箱の外
+    window = replace(thick, layers=thick.layers[1:])  # 散乱面は el の 2 面 (-3.0, -3.05): s₀ = 0 は箱の外
     lo, hi = window.entry_displacement_bounds(True)
     assert lo == pytest.approx(3.05 - 2.5882, abs=1e-3) and window.entry_displacement_problem(True) != ""
 
@@ -515,4 +519,6 @@ def test_documented_box_rule_matches_the_constants():
         "src/tsumugin/mcp/insitu_tools.py",
         "src/tsumugin/mcp/rietveld_tools.py",
     ):
-        assert rule in (root / rel).read_text(encoding="utf-8"), rel
+        text = (root / rel).read_text(encoding="utf-8")
+        assert rule in text, rel
+        assert re.search(r"反射[^。\n]{0,4}±2 mm", text), rel  # 反射の箱 (s₀ に ±REFLECTION_...)
