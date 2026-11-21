@@ -1583,6 +1583,12 @@ def test_frames_carry_the_refined_cifs_and_fit_patterns_and_reach_the_mcp_dict()
     back = _result_from_dict(payload)
     assert dict(back.frames[1].exported_cifs) == cifs
     assert back.frames[1].fit_pattern_paths == fits
+    # 形の違う値 (手で編集した dict) は空へ縮退し、系列の読み込み全体を落とさない
+    payload["frames"][0]["exported_cifs"] = []
+    payload["frames"][0]["fit_pattern_paths"] = "fit_h0.txt"
+    odd = _result_from_dict(payload)
+    assert dict(odd.frames[0].exported_cifs) == {}
+    assert odd.frames[0].fit_pattern_paths == ()
 
 
 def test_gsas_frames_report_the_gsas_engine():

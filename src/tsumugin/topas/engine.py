@@ -87,13 +87,14 @@ from .result_export import (
     discard_pattern_outputs,
     export_refined_cifs,
     profile_maps,
+    purge_pattern_outputs,
+    source_symops,
     with_pattern_outputs,
 )
 from .structure import (
     BEQ_PER_UISO,
     check_phase_spec_supported,
     structure_to_topas_phase,
-    to_topas_spacegroup,
 )
 
 __all__ = ["run_topas_rietveld"]
@@ -168,7 +169,6 @@ def _build_document(
     from ..autorietveld.cif_normalize import read_structure_cif
 
     from ..site_symmetry import orbit_size
-    from .symmetry import ensure_symops
 
     topas_phases = []
     for spec in phases:
@@ -176,8 +176,8 @@ def _build_document(
         # 【対称操作の確保】: CIF が対称操作を持たないと座標を一切解放できない
         #   (判定できないものは触らない方針)。TOPAS は空間群を sgcom6 で展開して
         #   Sg/<sg>.sg に一般位置を書くので、そこから補完する (権威的な供給元)。
-        sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
-        symops = ensure_symops(sg, structure.symops)
+        #   書き出す CIF (#294) と同じ供給元 (`result_export.source_symops`)。
+        sg, symops = source_symops(structure)
         _check_po_harmonic_family(spec, sg, symops)
         phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
         # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
@@ -598,6 +598,21 @@ def run_topas_rietveld(
         #   「rwp・gof・n_params がビット同一で revert も立たない」段 = 無言 no-op の検出に要る。
         prev_rwp, prev_gof, prev_nvar = float("inf"), float("inf"), 0
 
+        # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
+        #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
+        #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。段の前に引くのは、
+        #   保存しない解析で計算パターンを書かせないため (#294: 系列 × 段 × 相の捨てるだけの I/O)。
+        #   入力の誤りはここまでに送出済み (段のループの中の失敗は rwp=inf に縮退する)。
+        plan = plan_output(
+            [h.data_path for h in histograms],
+            keep=keep_project,
+            gpx_dir=gpx_dir,
+            save=save_gpx,
+            ext="",
+            context=active_context(),
+        )
+        want_patterns = bool(plan.path)
+
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
         patterns_kept = False  # 最後に受理した段の Ycalc を退避できたか
@@ -615,7 +630,8 @@ def run_topas_rietveld(
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
                 # 【計算パターンの出力行は描画用の文書にだけ足す】 (#294): 持ち越しの対象の
                 #   文書 (`doc`) には入れない — 段を重ねるたびに行が増えないように。
-                inp_text, unplaced = with_pattern_outputs(doc).render_with_report()
+                rendered = with_pattern_outputs(doc) if want_patterns else doc
+                inp_text, unplaced = rendered.render_with_report()
                 run = run_tc(inp_text, workdir=work, basename=f"stage{index}", timeout=timeout)
                 rwp, gof, n_params = _metrics(run.out_text, run.results_text)
                 hits = limit_hits_from_out(run.out_text)
@@ -644,13 +660,17 @@ def run_topas_rietveld(
                     best_results = run.results_text
                     best_out = run.out_text
                     # 受理した段の Ycalc を退避する (revert した段・失敗した段の出力は下で捨てる)。
-                    patterns_kept = _pattern_io(accept_pattern_outputs, work, ledger=ledger)
+                    if want_patterns:
+                        patterns_kept = bool(
+                            _pattern_io(accept_pattern_outputs, work, ledger=ledger)
+                        )
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
-            _pattern_io(discard_pattern_outputs, work, ledger=ledger)
+            if want_patterns:
+                _pattern_io(discard_pattern_outputs, work, ledger=ledger)
             if decision.is_noop:
                 # 【無言 no-op】: 段を適用したのに rwp/gof/母数がビット同一 = 何も精密化して
                 #   いない。**revert はしない** (検出のみ) — 効かない理由 (解放先が無い /
@@ -777,36 +797,11 @@ def run_topas_rietveld(
         )
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
-        # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
-        #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
-        #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。
-        plan = plan_output(
-            [h.data_path for h in histograms],
-            keep=keep_project,
-            gpx_dir=gpx_dir,
-            save=save_gpx,
-            ext="",
-            context=active_context(),
-        )
-        # 【精密化後の構造と計算パターン】 (#294): 明示の置き場所 (export_cif_dir) が無ければ
-        #   作業ディレクトリへ書き、成果物の複製に乗せる。成果物を保存しない解析では書かない
-        #   (消える一時ディレクトリへ書いても結果には載らない — 系列 × フレームの無駄な I/O)。
+        # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
+        #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
-        if plan.path and patterns_kept:
+        if want_patterns and patterns_kept:
             fit_patterns = _pattern_io(collect_pattern_outputs, work, doc, ledger=ledger) or ()
-        exported_cifs: dict[str, str] = {}
-        if export_cif_dir or plan.path:
-            exported_cifs = export_refined_cifs(
-                export_cif_dir or work,
-                phases,
-                doc,
-                refined_cells=refined_cells,
-                atom_coords=atom_coords,
-                atom_occupancy=atom_occupancy,
-                atom_uiso=atom_uiso,
-                ledger=ledger,
-                stem_prefix="" if export_cif_dir else "refined_",
-            )
         out_project = _save_project_artifact(
             work,
             plan,
@@ -818,17 +813,31 @@ def run_topas_rietveld(
             context=active_context(),
         )
         # 作業ディレクトリ (消える) を指すパスは返さない: 保存した先の同名ファイルへ付け替える。
-        if not export_cif_dir:
-            exported_cifs = {
-                name: saved for name, path in exported_cifs.items()
-                if (saved := _in_project(path, out_project))
-            }
+        #   歯抜けを返さない (ヒストグラム順の索引がずれる): 1 本でも保存できなければ空。
         saved_patterns = [_in_project(path, out_project) for path in fit_patterns]
-        # 歯抜けを返さない (ヒストグラム順の索引がずれる): 1 本でも保存できなければ空。
         fit_pattern_paths = tuple(saved_patterns) if all(saved_patterns) else ()
+        # 【精密化後の構造を CIF で】 (#294): 結果に載せた値を、明示の置き場所 (export_cif_dir)
+        #   か保存した成果物の中へ直接書く。どちらも無い解析では組まない (系列 × フレームの
+        #   捨てるだけの I/O をしない)。
+        cif_dir = export_cif_dir or out_project
+        exported_cifs = (
+            export_refined_cifs(
+                cif_dir,
+                phases,
+                doc,
+                refined_cells=refined_cells,
+                atom_coords=atom_coords,
+                atom_occupancy=atom_occupancy,
+                atom_uiso=atom_uiso,
+                ledger=ledger,
+                stem_prefix="" if export_cif_dir else "refined_",
+            )
+            if cif_dir
+            else {}
+        )
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
-        _, preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
+        preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
         hist_profile, hist_profile_refined, hist_profile_esd, phase_profile = profile_maps(
             doc, best_out
         )
@@ -905,8 +914,11 @@ def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
 
     ウイルス対策・索引付けがファイルを掴んでいる・ディスクが一杯、で ``OSError`` が出ても、
     tc.exe が収束した精密化を捨てない (CIF の書き出しと同じ規律)。失敗は ledger
-    ``m12_fit_pattern_error`` に残し、``None`` を返す (退避の失敗なら最後の計算パターンを
-    名乗れないので呼び出し側は空にする)。
+    ``m12_fit_pattern_error`` に残し、``None`` を返す (呼び出し側は計算パターンを空にする)。
+
+    失敗の後は計算パターンのファイルを**全て消す** (`result_export.purge_pattern_outputs`) —
+    途中まで退避した・書いたファイルが成果物の複製に乗り、別々の段のファイルが混ざって残るより、
+    無いと言う方が安全。後の段の退避が成功すれば、その段の組から作り直せる。
     """
     try:
         result = step(*args)
@@ -916,6 +928,7 @@ def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
                 "m12_fit_pattern_error",
                 {"step": step.__name__, "error": f"{type(exc).__name__}: {exc}"[:200]},
             )
+        purge_pattern_outputs(args[0])
         return None
     return True if result is None else result
 
@@ -925,21 +938,19 @@ _PO_EXPANDED_LINE = re.compile(
 )
 
 
-def _series_fixed_values(doc: TopasDocument) -> "tuple[tuple[dict[str, float], ...], dict, dict]":
-    """系列で固定する量の値 (#249): ``(hist_profile, preferred_orientation, crystallite_size_nm)``。
+def _series_fixed_values(doc: TopasDocument) -> "tuple[dict, dict]":
+    """系列で固定する量の値 (#249): ``(preferred_orientation, crystallite_size_nm)``。
 
-    代表フレームの結果をそのまま系列の固定値へ渡せるよう、入力 (`HistogramSpec.fixed_zero_deg` /
-    `PhaseSpec.fixed_preferred_orientation` / `fixed_crystallite_size_nm`) と同じ単位・形で返す。
-    値は**採用した文書** (持ち越し済み) から読む — 解放されたものは精密化値、固定したものは固定値。
+    代表フレームの結果をそのまま系列の固定値へ渡せるよう、入力 (`PhaseSpec.fixed_preferred_orientation`
+    / `fixed_crystallite_size_nm`) と同じ単位・形で返す。値は**採用した文書** (持ち越し済み) から
+    読む — 解放されたものは精密化値、固定したものは固定値。ゼロ点 (`HistogramSpec.fixed_zero_deg`)
+    は `result_export.profile_maps` が ``hist_profile[i]["Zero"]`` に載せる (TCHZ・軸発散と同じ読み手)。
 
-    - ゼロ点 [°2θ]: ``prm ze<i>`` (持ち越し値が優先) か固定の ``th2_offset = 値;``。TOF は載せない
-      (読み手は `result_export.profile_maps` 1 か所 — TCHZ・軸発散も同じ hist_profile に並ぶ)
     - 選択配向: 係数展開形の行 (`topas.carry` が精密化値で書き換えたもの)。短い形 (係数が一度も
       持ち越されていない) は載せない — 値が無いものを 0 と報告しない
     - 結晶子サイズ [nm]: ``CS_L`` の値 (持ち越し値が優先)
     """
     carried = doc.carried_values
-    profiles = profile_maps(doc, "")[0]
     orientation: dict[str, dict[str, dict[str, object]]] = {}
     size: dict[str, dict[str, float]] = {}
     for index, hist in enumerate(doc.histograms):
@@ -969,7 +980,7 @@ def _series_fixed_values(doc: TopasDocument) -> "tuple[tuple[dict[str, float], .
                 per_hist.setdefault(f"h{index}", {
                     "order": phase.fixed_preferred_orientation[0], "coefficients": {},
                 })
-    return tuple(profiles), orientation, size
+    return orientation, size
 
 
 def _uiso_all_frozen(doc: TopasDocument, stage: RefinementStage) -> bool:

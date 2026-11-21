@@ -129,7 +129,7 @@ def test_series_fixed_orientation_of_a_cubic_phase_drops_the_origin():
         "PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm { k00 !po_P_h0_c00 1.00000 "
         "k41 po_P_h0_c41 -0.10307 k61 po_P_h0_c61 -0.98243 } )",
     ))
-    _, orientation, _ = _series_fixed_values(doc)
+    orientation, _ = _series_fixed_values(doc)
     po = orientation["P"]["h0"]
     assert po == {"order": 6, "coefficients": {"k41": -0.10307, "k61": -0.98243}}
     assert FixedPreferredOrientation.from_dict(po).coefficients == po["coefficients"]
@@ -143,5 +143,5 @@ def test_a_fixed_orientation_without_coefficients_is_still_reported_as_fixed():
 
     doc = _doc()
     doc = doc.with_updates(phases=(replace(doc.phases[0], fixed_preferred_orientation=(2, ())),))
-    _, orientation, _ = _series_fixed_values(doc)
+    orientation, _ = _series_fixed_values(doc)
     assert orientation["P"]["h0"] == {"order": 2, "coefficients": {}}

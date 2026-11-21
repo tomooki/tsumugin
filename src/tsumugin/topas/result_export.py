@@ -38,6 +38,8 @@ __all__ = [
     "collect_pattern_outputs",
     "discard_pattern_outputs",
     "export_refined_cifs",
+    "purge_pattern_outputs",
+    "source_symops",
     "profile_maps",
     "with_pattern_outputs",
 ]
@@ -110,6 +112,23 @@ def accept_pattern_outputs(workdir: Path) -> None:
         path.unlink()
     for path in work.glob(f"{_RAW_PREFIX}*.txt"):
         path.replace(work / f"{_KEPT_PREFIX}{path.name}")
+
+
+def purge_pattern_outputs(workdir: Path) -> None:
+    """計算パターンのファイルを全て消す (ファイル操作が途中で失敗したときの後始末)。
+
+    途中まで退避した・途中まで書いたファイルを成果物の複製に乗せない (別々の段のファイルが
+    ``fit_pattern_paths`` 空の結果の横に並ぶ)。**前に受理した段の完全な組も消える** — 失敗の後で
+    どの組が完全か判定するより、無いと言う方が安全 (失敗は ledger に残る)。消せないファイルは
+    放っておく (後始末の失敗でフィットを落とさない)。
+    """
+    work = Path(workdir)
+    for pattern in (f"{_RAW_PREFIX}*.txt", f"{_KEPT_PREFIX}*.txt", _FIT_NAME.format(index="*")):
+        for path in work.glob(pattern):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
@@ -246,15 +265,22 @@ def profile_maps(
                     esds.get(name) if free else None,
                 )
         phase_entries = {
-            name: _tchz_entries(terms.peak_type or "", carried, esds)
-            for name, terms in hist.phase_terms.items()
+            phase.phase_name: _tchz_entries(
+                (hist.phase_terms.get(phase.phase_name) or PhaseHistogramTerms()).peak_type or "",
+                carried,
+                esds,
+            )
+            for phase in doc.phases
         }
-        phase_entries = {name: found for name, found in phase_entries.items() if found}
         for name, found in phase_entries.items():
-            per_phase.setdefault(name, {})[f"h{index}"] = {k: v for k, (v, _, _) in found.items()}
+            if found:
+                per_phase.setdefault(name, {})[f"h{index}"] = {
+                    k: v for k, (v, _, _) in found.items()
+                }
         distinct = {tuple(sorted(found.items())) for found in phase_entries.values()}
-        if len(distinct) == 1:
+        if len(distinct) == 1 and all(phase_entries.values()):
             # 【全相で同じときだけヒストグラムの値と名乗る】: 単相、または解放していない (種のまま)。
+            #   TCHZ を持たない相が 1 つでもあれば名乗らない (残りの相の値をヒストグラムの値にしない)。
             entries.update(next(iter(phase_entries.values())))
         profiles.append({k: v for k, (v, _, _) in entries.items()})
         refined_rows.append({k: free for k, (_, free, _) in entries.items()})
@@ -265,19 +291,17 @@ def profile_maps(
 # ---------------------------------------------------------------- 精密化後の構造 (CIF)
 
 
-def _unique_path(directory: Path, stem: str) -> Path:
-    """既存ファイルを上書きしない名前 — GSAS 経路 (`autorietveld.engine._unique_path`) と同じ
-    名前の付け方 (`gpxstore.sanitize_label` + ``-1``, ``-2``…)。同じ相を両エンジンで書き出すと
-    同じ名前になる (あちらは GSAS 込みのモジュールなので import せず写す)。"""
-    from ..gpxstore import sanitize_label
+def source_symops(structure: object) -> "tuple[str, tuple[str, ...]]":
+    """相の ``(TOPAS の空間群記号, 対称操作)`` — **精密化 (`engine._build_document`) と CIF の
+    書き出しが共有する唯一の供給元**。CIF の操作があればそれ、無ければ TOPAS の ``Sg/`` から補完
+    (`symmetry.ensure_symops`)。両者が別々に決めると、書き出した CIF の操作が精密化に使った操作と
+    黙って食い違う (Issue #48 の設定の取り違え)。
+    """
+    from .structure import to_topas_spacegroup
+    from .symmetry import ensure_symops
 
-    safe = sanitize_label(stem)
-    candidate = directory / f"{safe}.cif"
-    n = 1
-    while candidate.exists():
-        candidate = directory / f"{safe}-{n}.cif"
-        n += 1
-    return candidate
+    sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)  # type: ignore[attr-defined]
+    return sg, ensure_symops(sg, structure.symops)  # type: ignore[attr-defined]
 
 
 def export_refined_cifs(
@@ -295,17 +319,16 @@ def export_refined_cifs(
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
 
     空間群・元素は入力 CIF のまま (P1 に展開しない)。**対称操作は TOPAS が精密化に使ったもの**
-    (`symmetry.ensure_symops`: CIF に無ければ ``Sg/`` から補完した操作) を書く — H-M 名だけの CIF
+    (`source_symops`: CIF に無ければ ``Sg/`` から補完した操作) を書く — H-M 名だけの CIF
     を書くと、読み手 (GSAS-II) が非標準設定を標準設定へ正準化し、座標と食い違う (Issue #48)。
     値が 1 つでも欠けた相は書かず ledger ``m12_cif_export_error`` に残す (入力 CIF の値で埋めて
     「精密化後」と名乗らない)。書き出しの失敗はフィットを落とさない (GSAS 経路と同じ規律; 台帳の
     行は TOPAS の他の行と同じ ``m12_`` 接頭辞 — GSAS は ``m7_cif_export_error``)。
     """
-    from .structure import to_topas_spacegroup
-    from .symmetry import ensure_symops
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
+    from ..gpxstore import unique_path
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -352,12 +375,11 @@ def export_refined_cifs(
                 a=float(cell[0]), b=float(cell[1]), c=float(cell[2]),
                 alpha=float(cell[3]), beta=float(cell[4]), gamma=float(cell[5]),
                 atoms=tuple(atoms),
-                # 精密化と同じ供給元 (`engine._build_document`)。CIF の操作があればそれのまま。
-                symops=ensure_symops(
-                    to_topas_spacegroup(source.spacegroup_hm, source.it_number), source.symops
-                ),
+                # 精密化と同じ供給元 (`engine._build_document` も `source_symops` を使う)。
+                symops=source_symops(source)[1],
             )
-            path = _unique_path(out_dir, f"{stem_prefix}{name}")
+            # 名前の付け方は GSAS 経路の ``export_cif_dir`` と共有 (同じ相は同じ名前・``-1`` …)
+            path = unique_path(out_dir, f"{stem_prefix}{name}", ".cif")
             # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)
             tmp = path.with_name(path.name + ".partial")
             write_gsas_cif(structure, tmp, phase_name=name)

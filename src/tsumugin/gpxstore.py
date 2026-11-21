@@ -30,6 +30,7 @@ import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 #: 保存先の根を上書きする環境変数。``none`` (大文字小文字問わず) で保存を無効化する。
 ENV_VAR = "TSUMUGIN_GPX_DIR"
@@ -64,6 +65,23 @@ def sanitize_label(text: str) -> str:
     if not cleaned:
         return "unnamed"
     return cleaned[:MAX_LABEL]
+
+
+def unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
+    """``directory/<stem><suffix>`` を返す。既にあれば ``-1``, ``-2``… を付ける (上書きしない)。
+
+    ``stem`` は相名など任意の文字列なので `sanitize_label` でパス安全にする。GSAS 経路
+    (`autorietveld.engine`) と TOPAS 経路 (`topas.result_export`) の書き出しが共有する — 同じ相を
+    両エンジンで書き出すと同じ名前になる。
+    """
+    base = Path(directory)
+    safe = sanitize_label(stem)
+    candidate = base / f"{safe}{suffix}"
+    n = 1
+    while candidate.exists():
+        candidate = base / f"{safe}-{n}{suffix}"
+        n += 1
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -548,4 +566,5 @@ __all__ = [
     "resolve_run_dir",
     "sanitize_label",
     "series_context",
+    "unique_path",
 ]
