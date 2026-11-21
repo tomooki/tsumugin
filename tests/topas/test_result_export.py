@@ -1849,19 +1849,19 @@ def test_a_locked_previous_cif_moves_this_run_to_the_next_name(
 ):
     """前の run の CIF が開かれていて置き換えられない (Windows のロック) なら次の名前へ書く —
     この相の CIF を失わない。"""
-    import tsumugin.gpxstore as gpxstore
+    import tsumugin.topas.result_export as result_export
 
     project = tmp_path / "proj"
     project.mkdir()
     (project / "refined_PbSO4.cif").write_text(_OWN_CIF, encoding="utf-8")
-    real = gpxstore.publish_to
+    real = result_export.publish_to
 
     def locked(write, target):
         if Path(target).name == "refined_PbSO4.cif":
             raise PermissionError("locked by a viewer")
         return real(write, target)
 
-    monkeypatch.setattr(gpxstore, "publish_to", locked)
+    monkeypatch.setattr(result_export, "publish_to", locked)
     fake_tc([(30.0, {})])
     result = eng.run_topas_rietveld(
         [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],

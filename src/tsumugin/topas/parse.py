@@ -77,8 +77,25 @@ class TopasRecords:
     keyed: dict[str, dict[str, "tuple[float, float | None]"]] = field(default_factory=dict)
 
 
-#: esd の列を持たない (値だけの) ``Out`` の記録 (`inp` の書式)。
-_VALUE_ONLY_RECORDS = frozenset({"coord_unrefined", "occ_unrefined", "beq_unrefined", "hist_rwp"})
+#: 既知の ``Out`` の記録の形 (`inp` / `cell_layers` の書式): 記録名 → (キーの欄の数, esd の欄があるか)。
+#:   欄の数で読む — 字句の形 (数値か・非有限の綴りか) で値とキーの境を推すと、``Inf``・``1`` のような
+#:   ラベルを値と読む・非有限の値で境がずれる。
+_RECORD_SHAPES: "dict[str, tuple[int, bool]]" = {
+    "cell": (2, True),
+    "coord": (3, True),
+    "coord_unrefined": (3, False),
+    "occ": (2, True),
+    "occ_unrefined": (2, False),
+    "beq": (2, True),
+    "beq_unrefined": (2, False),
+    "scale_val": (1, True),
+    "wt_frac": (1, True),
+    "cell_strain": (3, True),
+    "cell_displacement": (1, True),
+    "hist_rwp": (1, False),
+}
+#: esd の列を持たない (値だけの) ``Out`` の記録。
+_VALUE_ONLY_RECORDS = frozenset(name for name, (_, esd) in _RECORD_SHAPES.items() if not esd)
 
 
 def parse_records(text: str) -> TopasRecords:
@@ -94,6 +111,17 @@ def parse_records(text: str) -> TopasRecords:
         if len(parts) < 2:
             continue
         name, rest = parts[0], parts[1:]
+        shape = _RECORD_SHAPES.get(name)
+        if shape is not None:
+            width, has_esd = shape
+            if len(rest) < width + 1:
+                continue
+            value = _to_float(rest[width])
+            if value is None:
+                continue  # 値が非有限 (発散) か壊れている — 記録として落とす (欠け = 値が無い)
+            esd = _to_float(rest[width + 1]) if has_esd and len(rest) > width + 1 else None
+            keyed.setdefault(name, {})["/".join(rest[:width])] = (value, esd)
+            continue
         if len(rest) == 1:
             value = _to_float(rest[0])
             if value is not None:

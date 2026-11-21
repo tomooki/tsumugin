@@ -172,18 +172,18 @@ def test_nan_values_are_rejected():
     assert "r_wp" not in rec.scalars or not math.isnan(rec.scalars.get("r_wp", 0.0))
 
 
-def test_a_purely_numeric_key_is_not_usable():
-    """**キーに裸の数字を使えない**ことを明示する (書き出し側への制約)。
-
-    末尾の数値列を (値, esd) とみなす設計なので、``hist_rwp<TAB>0<TAB>8.6`` は
-    索引 ``0`` まで数値として吸われ、キーが空になってレコードごと落ちる。書き出し側は
-    ``h0`` のように非数値の接頭辞を付けること (`inp.TopasDocument._results_block`)。
-    """
-    assert parse_records("hist_rwp\t0\t8.6\n").keyed == {}
-    assert parse_records("hist_rwp\th0\t8.6\n").keyed["hist_rwp"]["h0"] == (
-        pytest.approx(8.6),
-        None,
+def test_known_records_are_read_by_their_field_count():
+    """既知の記録 (`inp` の Out の書式) は欄の数で読む — 数字のキー (``0``)・非有限の綴りと同じ
+    ラベル (``Inf``/``NaN``) を値と読まない。未知の記録は従来どおり末尾の数値列を (値, esd) とみなす
+    ので、書き出し側は ``h0`` のように非数値の接頭辞を付ける (`inp.TopasDocument._results_block`)。"""
+    assert parse_records("hist_rwp\t0\t8.6\n").keyed["hist_rwp"]["0"] == (pytest.approx(8.6), None)
+    rec = parse_records(
+        "occ\tPhA\tInf\t0.5\t0.01\n"
+        "scale_val\tNaN\t0.0003\t1e-06\n"
     )
+    assert rec.keyed["occ"]["PhA/Inf"] == (pytest.approx(0.5), pytest.approx(0.01))
+    assert rec.keyed["scale_val"]["NaN"] == (pytest.approx(0.0003), pytest.approx(1e-06))
+    assert parse_records("other\t0\t8.6\n").keyed == {}  # 未知の記録の制約は残る
 
 
 # ---------------- 段の間の持ち越し: .out からの精密化値 (#218) ----------------

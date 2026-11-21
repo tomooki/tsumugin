@@ -35,17 +35,20 @@ from ..autorietveld.cif_normalize import Structure
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec, is_finite_cell
 from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
 from .instrument import tchz_to_gsas_cw_profile
-from ..gpxstore import unlink_quietly
+from ..gpxstore import candidate_paths, publish_to, publish_written, unlink_quietly
 from .parse import _NUM, is_nonfinite_token
 
 __all__ = [
+    "OWN_CIF_MARK",
     "collect_pattern_outputs",
     "ProfileMaps",
     "discard_pattern_outputs",
     "diverged",
     "export_refined_cifs",
+    "is_own_output",
     "profile_maps",
     "source_symops",
+    "stale_outputs",
     "with_pattern_outputs",
 ]
 
@@ -197,8 +200,6 @@ def _publish_in_project(
 ) -> Path:
     """成果物の中の ``<stem>[-n].cif`` へ書く。この run の別の相の名前・利用者のファイル (印なし) を
     避け、置き換えられない (ロックされた) 自分の古いファイルは次の名前へ逃げる。"""
-    from ..gpxstore import candidate_paths, publish_to
-
     error: "OSError | None" = None
     for candidate in itertools.islice(candidate_paths(out_dir, stem, ".cif"), limit):
         if candidate.name.lower() in used or (candidate.exists() and not is_own_output(candidate)):
@@ -514,7 +515,6 @@ def export_refined_cifs(
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import publish_written
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
