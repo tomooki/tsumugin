@@ -136,6 +136,8 @@ class Anchor:
         (2026-08-20 規定「全解析で保存する」)。
     :param project_path: 同じく TOPAS の成果物ディレクトリ (#249; GSAS なら "")。
     :param backend: 段階 B を精密化したエンジン (#249; "" = 不明)。
+    :param exported_cifs: 段階 B の精密化後の構造 (相名 → CIF パス, #294; 空 = 書き出していない)。
+    :param fit_pattern_paths: 段階 B の計算パターン (ヒストグラム順, #294)。
     """
 
     frame_index: int
@@ -157,6 +159,8 @@ class Anchor:
     gpx_path: str = ""
     project_path: str = ""
     backend: str = ""
+    exported_cifs: Mapping[str, str] = field(default_factory=dict)
+    fit_pattern_paths: tuple[str, ...] = ()
 
     @property
     def phase_names(self) -> tuple[str, ...]:

@@ -155,9 +155,11 @@ def _entries(result: AutoRietveldResult):
     for h, profile in enumerate(result.hist_profile):
         esds = result.hist_profile_esd[h] if h < len(result.hist_profile_esd) else {}
         for key, value in profile.items():
+            # TOPAS の軸発散 (#294) はフィラメント長 [mm] で GSAS の装置パラメータ (SH/L) ではない。
+            unit = "mm" if key == "Simple_Axial_Model" else "gsas_instrument"
             yield (
                 f"profile:hist{h}.{key}", "profile", None, None, key, _finite(value),
-                _finite(esds.get(key)), "gsas_instrument", False, Scope.ABSOLUTE,
+                _finite(esds.get(key)), unit, False, Scope.ABSOLUTE,
             )
 
 

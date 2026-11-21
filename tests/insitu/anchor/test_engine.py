@@ -227,3 +227,24 @@ def test_anchored_frames_carry_the_engine_and_the_topas_project():
     res = run_anchored_sequential(_frames(3), [ALPHA], runner=runner, identifier=None)
     assert [f.backend for f in res.frames] == ["topas"] * 3
     assert [f.project_path for f in res.frames] == [f"runs/f{i}.xye" for i in range(3)]
+
+
+def test_anchored_frames_carry_the_refined_cifs_and_fit_patterns():
+    """アンカー (段階 B) のフレームも区間のフレームも、そのフレームの CIF と Ycalc を持つ (#294)。"""
+    from dataclasses import replace
+
+    def runner(frame, phases, cells):
+        return replace(
+            _res(9.0, {"alpha": (5.0, 5.0, 5.0, 90, 90, 90)}, {"alpha": 1.0}),
+            backend="topas",
+            exported_cifs={"alpha": f"runs/{frame.data_path}/refined_alpha.cif"},
+            fit_pattern_paths=(f"runs/{frame.data_path}/fit_h0.txt",),
+        )
+
+    res = run_anchored_sequential(_frames(3), [ALPHA], runner=runner, identifier=None)
+    assert [dict(f.exported_cifs) for f in res.frames] == [
+        {"alpha": f"runs/f{i}.xye/refined_alpha.cif"} for i in range(3)
+    ]
+    assert [f.fit_pattern_paths for f in res.frames] == [
+        (f"runs/f{i}.xye/fit_h0.txt",) for i in range(3)
+    ]
