@@ -475,7 +475,8 @@ def _result_from_dict(result: Mapping[str, object]) -> AutoRietveldResult:
         warnings=tuple(str(w) for w in v.get("warnings", ())),
     )
     cells = {
-        name: tuple(float(x) for x in cell)
+        # 発散した軸は null (TOPAS, #294) — NaN に戻す (float(None) で ② を落とさない)
+        name: tuple(float(x) if x is not None else float("nan") for x in cell)
         for name, cell in (result.get("refined_cells") or {}).items()
     }
     rwp = result.get("final_rwp")

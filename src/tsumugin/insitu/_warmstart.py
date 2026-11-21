@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ..autorietveld.model import AutoRietveldResult, PhaseSpec
     from .model import Cell, FrameSpec
 
-__all__ = ["call_runner", "runner_accepts_initial_fractions", "seed_fractions"]
+__all__ = ["call_runner", "finite_cells", "runner_accepts_initial_fractions", "seed_fractions"]
 
 
 def runner_accepts_initial_fractions(runner: Callable) -> bool:
@@ -97,3 +97,17 @@ def seed_fractions(
     if not out or not any(v != 0.0 for v in out.values()):
         return None
     return out
+
+
+def finite_cells(cells: "Mapping[str, Sequence[float]] | None") -> "dict[str, tuple[float, ...]]":
+    """種に使える (全軸が有限の) 格子だけを返す。
+
+    TOPAS は発散した格子の軸を NaN で返す (#294)。それを次のフレームの種にすると TOPAS は種を捨てて
+    CIF の格子から始め、ウォームスタートが黙って途切れる — 全ウォームスタート経路 (逐次・アンカー区間・
+    相の確立セル・修復の近傍) がこの 1 つで落とす。
+    """
+    return {
+        name: tuple(cell)
+        for name, cell in (cells or {}).items()
+        if all(math.isfinite(float(v)) for v in cell)
+    }

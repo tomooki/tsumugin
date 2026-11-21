@@ -1648,3 +1648,42 @@ def test_a_non_finite_value_never_reaches_the_cif(synthetic_cif, tmp_path):
         str(tmp_path / "c"), [spec], doc, refined_cells=finite_cell,
         atom_coords={"P": {"A1": (0.1, 0.1, 0.3)}}, **common,
     )
+
+
+def test_esds_of_diverged_values_are_dropped_and_reference_expressions_are_followed():
+    """NaN にした値の esd は None (値 null と esd 0.0/正の矛盾を作らない)。参照の式も発散した名前を辿る。"""
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase, TopasSite
+
+    phase = TopasPhase(
+        phase_name="P", space_group="Pm-3m",
+        cell={"a": Param(5.0), "b": Param.reference("Get(a)"), "c": Param.reference("Get(a)")},
+        sites=(
+            TopasSite("A1", "Fe", Param(0.1), Param(0.1), Param(0.3)),
+            TopasSite("A2", "Al", Param(0.1), Param(0.1), Param(0.3),
+                      occupancy=Param.reference("1 - P_A1_occ")),
+        ),
+    )
+    doc = TopasDocument(histograms=(TopasHistogram(data_path="d.xye"),), phases=(phase,))
+    cells = {"P": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    coords = {"P": {"A1": (0.1, 0.1, 0.3), "A2": (0.1, 0.1, 0.3)}}
+    occupancy = {"P": {"A1": 0.6, "A2": 0.4}}
+    uiso = {"P": {"A1": 0.01, "A2": 0.01}}
+    eng._blank_diverged_structure(doc, {"P_A1_occ", "P_a"}, cells, coords, occupancy, uiso)
+    assert math.isnan(occupancy["P"]["A2"]), "参照の式 1 - P_A1_occ"
+    cell_esd = {"P": (0.001, 0.001, 0.001, 0.0, 0.0, 0.0)}
+    coord_esd = {"P": {"A1": (0.01, 0.01, 0.01), "A2": (0.01, 0.01, 0.01)}}
+    occ_esd = {"P": {"A1": 0.02, "A2": 0.02}}
+    uiso_esd = {"P": {"A1": 0.001, "A2": 0.001}}
+    eng._drop_esds_of_nan(cells, cell_esd, coords, coord_esd, occupancy, occ_esd, uiso, uiso_esd)
+    assert cell_esd["P"] == (None, None, None, 0.0, 0.0, 0.0)
+    assert occ_esd["P"] == {"A1": None, "A2": None}
+    assert uiso_esd == {"P": {"A1": 0.001, "A2": 0.001}}
+    assert coord_esd["P"]["A1"] == (0.01, 0.01, 0.01)
+
+
+def test_a_null_cell_axis_from_layer_2_does_not_crash_the_reconstruction():
+    """② は発散した格子の軸を null で返す — propose_next_actions の復元が float(None) で落ちない。"""
+    from tsumugin.mcp.rietveld_tools import _result_from_dict
+
+    result = _result_from_dict({"refined_cells": {"P": [None, 5.0, 5.0, 90.0, 90.0, 90.0]}})
+    assert math.isnan(result.refined_cells["P"][0]) and result.refined_cells["P"][1] == 5.0

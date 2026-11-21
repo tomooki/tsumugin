@@ -174,7 +174,8 @@ _NAMED_REFINED = re.compile(
 #: 値がパラメータではなく**報告値**のマクロ。``MVW(m, v, name w)`` の ``w`` は TOPAS が
 #: 計算して書き戻す重量分率で、入力値は使われない (格子を解放すると体積 ``v`` にも esd が付く)。
 #: 持ち越し対象からも解放パラメータ数 (`refined_values_from_out`) からも外す。
-_REPORTED_MACRO = re.compile(r"\bMVW\s*\([^)]*\)")
+# 引数の中の括弧 1 段 (``-nan(ind)``) も飲み込む — ``[^)]*`` だと発散した胞体積で残りが値に数えられる
+_REPORTED_MACRO = re.compile(r"\bMVW\s*\((?:[^()]|\([^()]*\))*\)")
 
 _BKG_LINE = re.compile(r"(?m)^[ \t]*bkg\b(.*)$")
 _ESD_SUFFIX = re.compile(r"`\S*")

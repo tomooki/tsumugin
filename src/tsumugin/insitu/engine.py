@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 from ..reference.model import ReferencePhase
 from ..sequential.changepoint import ChangepointConfig, detect_changepoint
 from ..store.ledger import Ledger
-from ._warmstart import call_runner, runner_accepts_initial_fractions
+from ._warmstart import call_runner, finite_cells, runner_accepts_initial_fractions
 from .charge import alkali_fields, plan_frame_constraint
 from .model import (
     Cell,
@@ -67,19 +67,43 @@ def _child(
 
 def _lattice_entry(
     cell: "Sequence[float] | None", history: "Sequence[dict[str, float]]"
-) -> dict[str, float]:
+) -> "dict[str, float] | None":
     """変化点判定の格子履歴の 1 点。代表相の格子が無ければ 0 (従来どおり)。
 
     発散した軸を NaN で返した格子 (TOPAS, #294) は**直前の点を据え置く** — NaN を入れると差・中央値・
-    MAD がすべて NaN になり、以後 ``window`` フレームの格子ジャンプ判定が黙って止まる。
+    MAD がすべて NaN になり、以後 ``window`` フレームの格子ジャンプ判定が黙って止まる。据え置く点が
+    まだ無ければ None (呼び出し側が最初の有限の点で埋め戻す — 0 を置くと次の有限の点が巨大な跳びに見える)。
     """
     if cell is None:
         cell = (0.0, 0.0, 0.0)
     entry = {"a": float(cell[0]), "b": float(cell[1]), "c": float(cell[2])}
     if all(math.isfinite(v) for v in entry.values()):
         return entry
-    return dict(history[-1]) if history else {"a": 0.0, "b": 0.0, "c": 0.0}
+    return dict(history[-1]) if history else None
 
+
+def _append_lattice(
+    history: "list[dict[str, float]]", unknown: "list[int]", cell: "Sequence[float] | None",
+    *, replace_last: bool = False,
+) -> None:
+    """格子履歴へ 1 点を足す (``replace_last`` なら最後の点を差し替える)。
+
+    先頭から続く発散したフレーム (据え置く点が無い) は仮の点を置いて ``unknown`` に覚え、最初の有限の
+    点が来たらその値で埋め戻す (跳びを作らない)。
+    """
+    if replace_last:
+        history.pop()
+        if unknown and unknown[-1] == len(history):
+            unknown.pop()
+    entry = _lattice_entry(cell, [] if unknown else history)
+    if entry is None:
+        unknown.append(len(history))
+        history.append({"a": 0.0, "b": 0.0, "c": 0.0})
+        return
+    for index in unknown:
+        history[index] = dict(entry)
+    unknown.clear()
+    history.append(entry)
 
 def _cell6(cell: Sequence[float]) -> Cell:
     """任意長の格子タプルを長さ 6 の (a,b,c,α,β,γ) へ整える (角度欠落は 90°)。"""
@@ -377,6 +401,7 @@ def _run_sequential_rietveld(
 
     rwp_history: list[float] = []
     lattice_history: list[dict[str, float]] = []
+    lattice_unknown: list[int] = []  # 先頭の発散フレーム (`_append_lattice`)
     prev_cells: dict[str, Cell] | None = None
     # 相分率ウォームスタート用の直前状態 (Issue #82 再スコープ)。prev_active_names は「その分率が
     # 有効だった相集合」を記録し、次フレーム開始時点の相集合と一致する時のみ引き継ぐ (核形成安全弁:
@@ -415,7 +440,7 @@ def _run_sequential_rietveld(
 
         # --- 変化点判定 (Rwp/格子ジャンプ) ---
         rwp_history.append(rwp)
-        lattice_history.append(_lattice_entry(cells.get(rep), lattice_history))
+        _append_lattice(lattice_history, lattice_unknown, cells.get(rep))
         signal = detect_changepoint(rwp_history, lattice_history, 0, config=cp_config)
 
         # --- 新相自動同定 (トリガ: 残差 S/N or 変化点 or Rwp 相対ジャンプ) ---
@@ -452,7 +477,7 @@ def _run_sequential_rietveld(
                     rwp = float(result.final_rwp)
                     cells = {name: _cell6(c) for name, c in result.refined_cells.items()}
                     # 採用後は代表相の格子履歴も更新 (rwp_history と対称, M3)
-                    lattice_history[-1] = _lattice_entry(cells.get(rep), lattice_history[:-1])
+                    _append_lattice(lattice_history, lattice_unknown, cells.get(rep), replace_last=True)
                     rwp_history[-1] = rwp  # 採用後の Rwp で履歴を更新
 
         min_rwp = min(min_rwp, rwp)
@@ -503,13 +528,7 @@ def _run_sequential_rietveld(
         # ウォームスタート用に直前セルを更新 (失敗フレームは据え置き)
         #   発散した軸を NaN で返した相 (TOPAS, #294) は据え置く — 次のフレームの種にしない
         if not refine_failed and cells:
-            prev_cells = {
-                **(prev_cells or {}),
-                **{
-                    name: cell for name, cell in cells.items()
-                    if all(math.isfinite(float(v)) for v in cell)
-                },
-            }
+            prev_cells = {**(prev_cells or {}), **finite_cells(cells)}  # type: ignore[dict-item]
         # 分率ウォームスタート用に直前状態を更新 (失敗フレームは据え置き)。追加トライアル前の
         # cur_names_before/pre_addition_fractions を記録する (核形成安全弁, Issue #82)。
         if not refine_failed:
@@ -551,7 +570,7 @@ def _best_established_cell(
         if fr.refine_failed:
             continue
         frac = float(fr.phase_fractions.get(phase_name, 0.0))
-        cell = fr.refined_cells.get(phase_name)
+        cell = finite_cells(fr.refined_cells).get(phase_name)  # 発散した格子は確立セルにしない
         if cell is not None and frac > best_frac:
             best_frac = frac
             best_cell = cell

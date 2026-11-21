@@ -13,7 +13,7 @@ from __future__ import annotations
 from ...autorietveld.model import PhaseSpec, coerce_cell_esd
 from ...gpxstore import child_context, gpx_context
 from ..engine import _artifact_of, _exports_of
-from .._warmstart import call_runner, seed_fractions
+from .._warmstart import call_runner, finite_cells, seed_fractions
 from ..charge import alkali_fields
 from ..model import Cell, ChargeConstraintConfig, FrameRietveldResult, FrameSpec
 from .extract import AnchorRunner
@@ -118,7 +118,7 @@ def _run_directional(
     """
     phases: tuple[PhaseSpec, ...] = anchor.phase_specs
     names = anchor.phase_names
-    warm: dict[str, Cell] = dict(anchor.refined_cells)
+    warm: dict[str, Cell] = finite_cells(anchor.refined_cells)  # type: ignore[assignment]
     warm_fracs = seed_fractions(anchor.phase_fractions, names)
     out: dict[int, FrameRietveldResult] = {}
     for j in order:
@@ -131,7 +131,7 @@ def _run_directional(
         if not fr.refine_failed:
             # 次フレームへ引き継ぎ (warm-start)。失敗フレームは据え置き (M9 逐次と同じ規律)。
             if fr.refined_cells:
-                warm = {**warm, **fr.refined_cells}
+                warm = {**warm, **finite_cells(fr.refined_cells)}  # type: ignore[dict-item]
             warm_fracs = seed_fractions(fr.phase_fractions, names) or warm_fracs
     return out
 

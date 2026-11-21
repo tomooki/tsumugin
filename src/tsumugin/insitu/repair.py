@@ -36,7 +36,7 @@ from typing import Mapping, Sequence
 
 from ..autorietveld.model import AutoRietveldResult, CellEsd, PhaseSpec
 from ..store.ledger import Ledger
-from ._warmstart import call_runner, seed_fractions
+from ._warmstart import call_runner, finite_cells, seed_fractions
 from ..gpxstore import GpxContext, gpx_context, group_context
 from .engine import Runner, _artifact_of, _exports_of, _publication_of
 from .model import Cell, FrameRietveldResult, FrameSpec, SequentialRietveldResult
@@ -445,7 +445,7 @@ def repair_isolated(
             )
             if not neighbour_phases:
                 continue
-            initial_cells: dict[str, Cell] = dict(neighbour.refined_cells)
+            initial_cells: dict[str, Cell] = finite_cells(neighbour.refined_cells)  # type: ignore[assignment]
             # 【分率も warm-start する (Issue #96)】: セルだけを引き継ぐと相分率は GSAS の等分 seed
             #   (2 相なら 0.50/0.50) から再出発し、修復試行そのものが seed に張り付いて Rwp が改善
             #   しない → 採用されない。近傍の分率を種にすると実測で修復採用が 0/14 → 8/14 になった。

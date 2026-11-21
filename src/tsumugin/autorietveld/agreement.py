@@ -513,7 +513,9 @@ def _coord_items(
             dist = None
             if metric is not None:
                 q = float(df @ metric @ df)
-                dist = math.sqrt(q) if q > 0.0 else 0.0
+                # 非有限 (発散した格子・座標の NaN, #294) は距離を出さない — ``q > 0`` が偽になり 0 Å
+                #   (= 床で一致) と読まれる
+                dist = None if not math.isfinite(q) else (math.sqrt(q) if q > 0.0 else 0.0)
             esd_a = ea.get(label, (None, None, None))
             esd_b = eb.get(label, (None, None, None))
             for i, axis in enumerate("xyz"):

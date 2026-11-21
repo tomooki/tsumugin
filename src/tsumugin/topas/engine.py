@@ -848,6 +848,10 @@ def run_topas_rietveld(
         _blank_diverged_structure(
             doc, open_diverged, refined_cells, atom_coords, atom_occupancy, atom_uiso
         )
+        _drop_esds_of_nan(
+            refined_cells, cell_esd, atom_coords, atom_coord_esd,
+            atom_occupancy, atom_occupancy_esd, atom_uiso, atom_uiso_esd,
+        )
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
@@ -1148,11 +1152,16 @@ def _blank_diverged_structure(
     _, grouped = _group_prm_plan(doc.phases)
     expressions = {**shared, **grouped}
 
-    def lost(phase_name: str, key: str, own_name: str) -> bool:
-        if own_name in diverged:
-            return True
-        expr = expressions.get((phase_name, key))
+    def uses_lost(expr: "str | None") -> bool:
         return expr is not None and bool(set(re.findall(r"[A-Za-z_]\w*", expr)) & diverged)
+
+    def lost(phase_name: str, key: str, own_name: str, param: "Param | None" = None) -> bool:
+        # 個別の名前・組/持ち上げの式・値そのものが参照の式 (``=<式>;``) のどれかが発散した名前を使う
+        return (
+            own_name in diverged
+            or uses_lost(expressions.get((phase_name, key)))
+            or (param is not None and param.is_reference and uses_lost(param.expression))
+        )
 
     for phase in doc.phases:
         name, stem = phase.phase_name, _slug(phase.phase_name)
@@ -1171,17 +1180,55 @@ def _blank_diverged_structure(
             if label in atom_coords.get(name, {}):
                 gone = {
                     axis for axis in _COORD_AXES
-                    if lost(name, f"site.{label}.{axis}", f"{base}_{axis}")
+                    if lost(name, f"site.{label}.{axis}", f"{base}_{axis}", getattr(site, axis))
                 }
                 gone |= {tie.dependent for tie in site.coord_ties if tie.lead in gone}
                 atom_coords[name][label] = tuple(  # type: ignore[assignment]
                     math.nan if axis in gone else value
                     for axis, value in zip(_COORD_AXES, atom_coords[name][label])
                 )
-            if label in atom_occupancy.get(name, {}) and lost(name, f"occ.{label}", f"{base}_occ"):
+            if label in atom_occupancy.get(name, {}) and lost(
+                name, f"occ.{label}", f"{base}_occ", site.occupancy
+            ):
                 atom_occupancy[name][label] = math.nan
-            if label in atom_uiso.get(name, {}) and lost(name, f"beq.{label}", f"{base}_beq"):
+            if label in atom_uiso.get(name, {}) and lost(name, f"beq.{label}", f"{base}_beq", site.beq):
                 atom_uiso[name][label] = math.nan
+
+
+def _drop_esds_of_nan(
+    refined_cells: "Mapping[str, Sequence[float]]",
+    cell_esd: "dict[str, tuple]",
+    atom_coords: "Mapping[str, Mapping[str, Sequence[float]]]",
+    coord_esd: "dict[str, dict[str, tuple]]",
+    atom_occupancy: "Mapping[str, Mapping[str, float]]",
+    occupancy_esd: "dict[str, dict[str, float | None]]",
+    atom_uiso: "Mapping[str, Mapping[str, float]]",
+    uiso_esd: "dict[str, dict[str, float | None]]",
+) -> None:
+    """NaN にした (発散した) 値の esd を None にする (その場で)。
+
+    値が null なのに esd が正 (または ``0.0`` = 対称で厳密に固定) だと、出版状態が矛盾する。値の側で
+    決める (どの名前で NaN になったかを繰り返さない)。
+    """
+    for phase, cell in refined_cells.items():
+        esd = cell_esd.get(phase)
+        if esd is not None:
+            cell_esd[phase] = tuple(
+                None if i < len(cell) and math.isnan(float(cell[i])) else e for i, e in enumerate(esd)
+            )
+    for phase, atoms in atom_coords.items():
+        for label, xyz in atoms.items():
+            esd = coord_esd.get(phase, {}).get(label)
+            if esd is not None:
+                coord_esd[phase][label] = tuple(
+                    None if i < len(xyz) and math.isnan(float(xyz[i])) else e
+                    for i, e in enumerate(esd)
+                )
+    for values, esds in ((atom_occupancy, occupancy_esd), (atom_uiso, uiso_esd)):
+        for phase, atoms in values.items():
+            for label, value in atoms.items():
+                if math.isnan(float(value)) and label in esds.get(phase, {}):
+                    esds[phase][label] = None
 
 
 def _cells_from_this_fit(

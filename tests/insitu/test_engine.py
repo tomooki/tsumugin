@@ -1689,3 +1689,31 @@ def test_only_the_topas_runner_declares_frame_parallelism():
     assert topas._parallel_safe is True and topas.prepare_parallel is prepare_space_groups
     assert not getattr(gsas, "_parallel_safe", False)
     assert getattr(gsas, "prepare_parallel", None) is None
+
+
+def test_leading_diverged_frames_are_backfilled_with_the_first_finite_lattice():
+    """先頭のフレームが発散しても 0 を置いたままにしない — 次の有限の点が巨大な跳びに見える。"""
+    from tsumugin.insitu.engine import _append_lattice
+
+    history: list = []
+    unknown: list = []
+    nan = float("nan")
+    _append_lattice(history, unknown, (nan, 5.0, 5.0, 90, 90, 90))
+    _append_lattice(history, unknown, (nan, 5.0, 5.0, 90, 90, 90))
+    _append_lattice(history, unknown, (8.4, 8.4, 8.4, 90, 90, 90))
+    assert history == [{"a": 8.4, "b": 8.4, "c": 8.4}] * 3 and unknown == []
+    _append_lattice(history, unknown, (nan, 1.0, 1.0, 90, 90, 90))
+    assert history[-1] == {"a": 8.4, "b": 8.4, "c": 8.4}
+    # 差し替え (相を足した後の格子) も同じ規則
+    _append_lattice(history, unknown, (8.5, 8.5, 8.5, 90, 90, 90), replace_last=True)
+    assert len(history) == 4 and history[-1] == {"a": 8.5, "b": 8.5, "c": 8.5}
+
+
+def test_finite_cells_drop_diverged_cells_for_every_warm_start():
+    from tsumugin.insitu._warmstart import finite_cells
+
+    nan = float("nan")
+    assert finite_cells({"a": (1, 2, 3, 90, 90, 90), "b": (nan, 2, 3, 90, 90, 90)}) == {
+        "a": (1, 2, 3, 90, 90, 90)
+    }
+    assert finite_cells(None) == {}

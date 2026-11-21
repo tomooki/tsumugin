@@ -645,3 +645,14 @@ def test_compare_results_folds_exactly_the_same_items():
         assert cls.n_compared == len(items[cls.param_class])
         if cls.worst is not None:
             assert cls.worst in items[cls.param_class]
+
+
+def test_a_diverged_cell_axis_does_not_make_coordinates_agree_by_floor():
+    """格子の NaN (発散) で距離が NaN になっても 0 Å (床で一致) と読まない (#294)。"""
+    from tsumugin.autorietveld.agreement import _coord_items, AgreementTolerances
+
+    a = _result(cell=(float("nan"), 5.0, 5.0, 90.0, 90.0, 90.0), coords={"O1": (0.25, 0.5, 0.125)})
+    b = _result(coords={"O1": (0.45, 0.5, 0.125)})
+    items = _coord_items(a, b, AgreementTolerances())
+    x = next(it for it in items if it.key == "p.O1.x")
+    assert x.verdict == DISAGREE, x

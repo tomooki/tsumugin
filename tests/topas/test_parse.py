@@ -307,3 +307,15 @@ def test_a_finite_value_with_a_nonfinite_esd_keeps_its_record():
     rec = parse_records(text)
     assert rec.keyed["cell"]["P/a"] == (pytest.approx(8.4821), None)
     assert rec.keyed["cell"]["P/b"] == (pytest.approx(5.40), None)
+
+
+def test_a_diverged_mvw_volume_is_not_counted_as_a_parameter():
+    """``MVW`` の引数の ``-nan(ind)`` の括弧で止まらない — 残りを精密化値に数えない (#223 の再発防止)。"""
+    from tsumugin.topas.parse import nonfinite_refined_count
+
+    text = (
+        "      a PbSO4_a  8.479139`_0.000126\n"
+        "      MVW( 1213.050, -nan(ind)`, mvw_wt_PbSO4_h0  100.000`_0.000)\n"
+    )
+    assert refined_values_from_out(text) == [(pytest.approx(8.479139), pytest.approx(0.000126))]
+    assert nonfinite_refined_count(text) == 0
