@@ -483,7 +483,7 @@ class FrameRietveldResult:
     :param backend: このフレームを**実際に**精密化したエンジン (``"gsasii"`` / ``"topas"``,
         #249)。"" = 不明 (属性を持たない注入スタブ)。系列の途中でエンジンが混ざっていないかを
         ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
-    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最小)。GSAS は
+    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最大)。GSAS は
         `AutoRietveldResult.hap_size` (µm) を、TOPAS は ``crystallite_size_nm`` (``CS_L``) を換算する。
         **M10 (`anchored_sequential`) の経路だけが埋める** — M9 逐次 (`sequential_rietveld`) では常に
         空 (取れなかったのではなく、M9 は admissibility を掛けないので運んでいない)。M10 で相ごと

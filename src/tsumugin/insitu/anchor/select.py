@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from itertools import accumulate
 from typing import TYPE_CHECKING, Callable
 
 from ..model import FrameRietveldResult
@@ -221,16 +222,20 @@ def select_crossover(
     suf_bad_b = _suffix_counts([bool(bad_b.get(j)) for j in inner])
     pre_fail_f = _prefix_counts([fr_[j].refine_failed for j in inner])
     suf_fail_b = _suffix_counts([br_[j].refine_failed for j in inner])
-    cands: list[tuple[int, float, bool]] = []   # 単調性は非許容の分率を除いて判定 (admissibility 用)
     raw_cands: list[tuple[int, float, bool]] = []  # admissibility を一切使わない基準
+    cands: list[tuple[int, float, bool]] = []   # 単調性は非許容の分率を除いて判定 (admissibility 用)
+    any_bad = cfg.admissibility and (any(bad_f.values()) or any(bad_b.values()))
     rank: list[tuple[int, int]] = []
     for s in range(0, m + 1):
         tb = sum(fb[:s]) + sum(bb[s:])
-        cands.append((s, tb, _is_monotonic(inner, s, fr_, br_, new_phases, bad_f, bad_b)))
         raw_cands.append((s, tb, _is_monotonic(inner, s, fr_, br_, new_phases)))
+        if any_bad:  # 非許容が無ければ両者は同じ (単調性を 2 度数えない)
+            cands.append((s, tb, _is_monotonic(inner, s, fr_, br_, new_phases, bad_f, bad_b)))
         # 順位 = (失敗の数, 非許容の数): 失敗した fit (bic=inf) は収束した非許容の fit より常に悪い。
         #   同数の中で非許容の数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
         rank.append((pre_fail_f[s] + suf_fail_b[s], pre_bad_f[s] + suf_bad_b[s]))
+    if not any_bad:
+        cands = raw_cands
     if cfg.admissibility:
         best_rank = min(rank)
         allowed = [c for c in cands if rank[c[0]] == best_rank]
@@ -239,7 +244,7 @@ def select_crossover(
         min_fail = best_rank[0]
         raw_s = _best_candidate([c for c in raw_cands if rank[c[0]][0] == min_fail], cfg)[0]
     else:  # 旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
-        allowed = cands = raw_cands
+        allowed = raw_cands
         raw_s = _best_candidate(raw_cands, cfg)[0]
     best_s, best_tb, best_mono = _best_candidate(allowed, cfg)
     adm_s = best_s  # 結合ゲートの前 (admissibility だけで動いた所を測る)
@@ -327,18 +332,12 @@ def _phase_onset(
 
 def _prefix_counts(flags: "list[bool]") -> "list[int]":
     """``out[s]`` = 先頭 s 個のうち真の数 (長さ len+1)。"""
-    out = [0]
-    for f in flags:
-        out.append(out[-1] + (1 if f else 0))
-    return out
+    return list(accumulate(map(int, flags), initial=0))
 
 
 def _suffix_counts(flags: "list[bool]") -> "list[int]":
     """``out[s]`` = s 番目以降のうち真の数 (長さ len+1)。"""
-    out = [0] * (len(flags) + 1)
-    for k in range(len(flags) - 1, -1, -1):
-        out[k] = out[k + 1] + (1 if flags[k] else 0)
-    return out
+    return list(accumulate(map(int, reversed(flags)), initial=0))[::-1]
 
 
 def _moved_frames(inner: "list[int]", raw_s: int, adm_s: int, best_s: int) -> "tuple[int, ...]":
@@ -395,7 +394,15 @@ def assemble_path(
     fr_, br_ = dict(fwd.results), dict(bwd.results)
     out: dict[int, FrameRietveldResult] = {}
 
-    if choice.reason == "single_direction":
+    if choice.directions:
+        # 選定が記録した採用方向に従う (経路の真実は 1 つ — 理由ごとに組立側で再導出しない)。
+        #   記録があるのにフレームが欠けるのは選定と組立の食い違い → KeyError
+        missing = [j for j in inner if (j in fr_ or j in br_) and j not in choice.directions]
+        if missing:
+            raise KeyError(f"CrossoverChoice.directions にフレーム {missing} が無い")
+        for j, d in choice.directions.items():
+            out[j] = fr_[j] if d == "forward" else br_[j]
+    elif choice.reason == "single_direction":  # 方向の記録が無い (手で組んだ/旧版) → 旧来の規則
         src = fr_ if any(j in fr_ for j in inner) else br_
         for j in inner:
             if j in src:
@@ -403,10 +410,7 @@ def assemble_path(
     elif choice.reason == "rwp_per_frame":
         for j in inner:
             f, b = fr_[j], br_[j]
-            if not choice.directions:  # 方向の記録が無い (手で組んだ/旧版) → 旧来の規則
-                out[j] = f if f.rwp <= b.rwp else b
-            else:  # 記録があるのにフレームが欠けるのは選定と組立の食い違い → KeyError
-                out[j] = f if choice.directions[j] == "forward" else b
+            out[j] = f if f.rwp <= b.rwp else b
     elif choice.reason == "bic_crossover":
         s = 0 if choice.crossover_frame is None else inner.index(choice.crossover_frame) + 1
         for idx, j in enumerate(inner):

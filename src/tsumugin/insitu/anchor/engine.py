@@ -246,7 +246,7 @@ def _run_anchored_sequential(
             f" ({', '.join(reasons)})。「収束せず」として印を付けました (frames[].inadmissible)。"
             "このアンカーの相集合/格子は区間の出発値なので、anchor_table を見直してください"
         )
-    onsets: dict[str, int] = {}  # 新相 → onset フレーム (crossover 由来)
+    onsets: dict[str, int] = {}  # 新相 → bic が選んだ crossover の onset
 
     def run_pass(task: "tuple[object, str]") -> "tuple[dict, list[str]]":
         seg_, direction = task
@@ -330,9 +330,11 @@ def _run_anchored_sequential(
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
             ):
-                o = phase_onsets.get(p)  # 相ごとの onset (その相の分率 > 0 の最初)
-                if o is not None:
-                    onsets[p] = min(onsets.get(p, o), o)
+                # bic が選んだ crossover の onset (admissibility で送る前)。admissibility=False は
+                #   旧挙動どおり出現をこれにし、True では evidence.onset_from_crossover の比較にだけ使う
+                #   (送った onset は相ごとに ledger/② の phase_onset_frames)
+                if choice.onset_frame is not None:
+                    onsets[p] = min(onsets.get(p, choice.onset_frame), choice.onset_frame)
 
     # frame 順に組み立て (欠測は失敗フレーム)
     frame_results = tuple(
@@ -342,7 +344,7 @@ def _run_anchored_sequential(
     # 新相 appearances: admissibility 下は使えるフレームで初めて分率 > 0 のフレーム (crossover の onset は
     #   evidence.onset_from_crossover にだけ使う)。admissibility=False は旧挙動 (crossover の onset を優先)
     appearances = _collect_appearances(
-        frame_results, anchors, base_names, onsets, skip_unusable=cfg.admissibility
+        frame_results, anchors, base_names, onsets, skip_unusable=cfg.admissibility,
     )
 
     all_names: list[str] = []
@@ -372,8 +374,8 @@ def _collect_appearances(
 
     ``skip_unusable`` (= admissibility, #290): 出現は**使える (失敗でも「収束せず」でもない) フレームで
     その相の分率 > 0 の最初**。判定はフレーム単位 — 根拠の相分率は相間で正規化されるので別の相の
-    違反でも汚れる。``onsets`` (区間の crossover が記録した onset) は ``evidence.onset_from_crossover``
-    (= 出現が crossover の onset と一致したか) にだけ使う。使えるフレームに一度も現れない相も黙って
+    違反でも汚れる。``evidence.onset_from_crossover`` = 出現が **bic の選んだ crossover の onset**
+    (``onsets``; admissibility で送る前) と一致したか — 送られた onset は一致しない。使えるフレームに一度も現れない相も黙って
     落とさず、最初に分率 > 0 のフレームで ``evidence.unconverged=True`` を付けて記録する。
     ``skip_unusable=False`` は旧挙動 (crossover の onset を優先)。
     """

@@ -487,7 +487,7 @@ def test_unconverged_onset_frame_is_not_reported_as_the_appearance():
     assert res.frames[1].inadmissible and "ghost" in res.frames[1].phase_names
     ghost = [a for a in res.appearances if a.phase_name == "ghost"]
     assert ghost and ghost[0].frame_index == 2
-    assert ghost[0].evidence["onset_from_crossover"] is True  # 区間の onset を次の収束フレームへ送った
+    assert ghost[0].evidence["onset_from_crossover"] is False  # bic の onset (1) から送った
 
 
 # --- /code-review 第 2 巡 ----------------------------------------------------------------------
@@ -1188,7 +1188,8 @@ def test_engine_records_onsets_per_phase():
     (row,) = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
     assert row["phase_onset_frames"] == {"beta": 2, "ghost": 1}
     assert {a.phase_name: a.frame_index for a in res.appearances} == {"ghost": 1, "beta": 2}
-    assert all(a.evidence["onset_from_crossover"] is True for a in res.appearances)
+    ev = {a.phase_name: a.evidence["onset_from_crossover"] for a in res.appearances}
+    assert ev == {"ghost": True, "beta": False}  # beta は bic の onset (1) より後に現れた
 
 
 
@@ -1340,3 +1341,55 @@ def test_phase_onset_frame_is_the_minimum_of_the_per_phase_onsets():
     c = CrossoverChoice(None, 0.0, phase_onset_frames={"a": 5, "b": 3, "c": None})
     assert c.phase_onset_frame == 3
     assert CrossoverChoice(None, 0.0).phase_onset_frame is None
+
+
+
+# --- /code-review 第 16 巡 ---------------------------------------------------------------------
+
+def test_size_takes_the_best_resolved_histogram():
+    """joint の低分解能バンクでサイズが下限に張り付いても、分解できるヒストグラムが健全なら落とさない。"""
+    from tsumugin.insitu.anchor.admissibility import crystallite_sizes_nm
+
+    class R:
+        hap_size = {"P": {"hist0": 0.06, "hist1": 0.001}}  # µm: SXRD 60 nm / ND 1 nm (クランプ)
+
+    assert crystallite_sizes_nm(R()) == {"P": 60.0}
+
+
+def test_onset_evidence_compares_with_the_bic_crossover_onset():
+    """crossover の onset (frame 1) が「収束せず」で送られたら、出現 (frame 2) は onset_from_crossover=False。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        size = {n: (1.0 if j == 1 and (n == "ghost" or not two) else 80.0) for n in names}
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if two else 20.0, final_gof=1.0 if two else 2.0,
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": v} for n, v in size.items()},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=_identifier, save_gpx=False)
+    (ghost,) = [a for a in res.appearances if a.phase_name == "ghost"]
+    assert ghost.frame_index == 2 and ghost.evidence["onset_from_crossover"] is False
+
+
+def test_assemble_path_follows_directions_for_every_reason():
+    from tsumugin.insitu.anchor.model import CrossoverChoice
+
+    inner = [1, 2]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _one(1, 1.0), 2: _one(2, 1.0)})
+    bwd = SegmentPass("backward", {1: _good_two(1), 2: _good_two(2)})
+    choice = CrossoverChoice(1, 0.0, reason="bic_crossover", directions={1: "backward", 2: "forward"})
+    path = assemble_path(seg, fwd, bwd, choice)
+    assert path[1].phase_names == ("alpha", "ghost") and path[2].phase_names == ("alpha",)

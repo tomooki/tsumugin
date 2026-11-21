@@ -44,7 +44,11 @@ _LENGTHS = ("a", "b", "c")
 
 
 def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str, float]:
-    """runner 結果から相名→結晶子サイズ [nm] (ヒストグラムの最小) を取り出す。
+    """runner 結果から相名→結晶子サイズ [nm] (ヒストグラムが複数なら**最大**) を取り出す。
+
+    最大を採るのは、分解能の低いヒストグラム (joint の CW 中性子・低分解能バンク) でサイズが下限に
+    張り付いても、サイズを分解できるヒストグラムが健全なら相を落とさないため。ゴースト (背景を吸う
+    幅広い山) はどのヒストグラムでも nm 級になる。
 
     :param names: 載せる相名 (None = 全相)。フレーム/アンカーの相集合に絞るときに渡す
 
@@ -71,7 +75,7 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
                 if math.isfinite(x) and x > 0:
                     values.append(x)
             if values:
-                out[str(phase)] = min(values)
+                out[str(phase)] = max(values)
     if names is not None:
         keep = frozenset(names)  # type: ignore[arg-type]
         out = {k: v for k, v in out.items() if k in keep}
