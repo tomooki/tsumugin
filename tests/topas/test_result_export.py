@@ -785,3 +785,78 @@ def test_cif_cells_come_only_from_this_fit_not_the_fallbacks():
     records = parse_records("cell\tA\ta\t5.01\t0.001\ncell\tB\ta\tnan\t0.001\n")  # B は発散
     fallback = {"A": (5.01,) * 3 + (90.0,) * 3, "B": (4.0,) * 3 + (90.0,) * 3}
     assert set(eng._cells_from_this_fit(records, doc, fallback)) == {"A"}
+
+
+def test_phases_whose_names_fold_together_get_separate_project_cifs(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """`sanitize_label` が同じ名前に畳む相 (記号・非 ASCII・大文字小文字) の CIF が上書きし合わない。"""
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="斜方晶"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="立方晶")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    paths = list(result.exported_cifs.values())
+    assert len(paths) == 2 and len(set(paths)) == 2
+
+
+def test_a_rerun_cleans_only_its_own_files_and_old_cifs_even_with_export_cif_dir(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """回し直しの片付けは書き手の印のあるファイルだけ (利用者の同名ファイルは消さない)。CIF を
+    export_cif_dir へ書いた run でも、成果物の中の前の run の CIF は消す。"""
+    from tsumugin.topas.result_export import OWN_CIF_MARK
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "refined_Old.cif").write_text(OWN_CIF_MARK + "\ndata_Old\n", encoding="utf-8")
+    (project / "refined_Mine.cif").write_text("data_mine\n", encoding="ascii")
+    (project / "fit_h3.txt").write_text("exported from another program", encoding="ascii")
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project), export_cif_dir=str(tmp_path / "cifs"),
+    )
+    assert result.exported_cifs
+    assert not (project / "refined_Old.cif").exists()
+    assert (project / "refined_Mine.cif").exists() and (project / "fit_h3.txt").exists()
+
+
+def test_missing_raw_pattern_files_leave_a_reason_in_the_ledger(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """tc.exe が計算パターンを書かなかったら、空の fit_pattern_paths に理由を残す (黙った空にしない)。"""
+    from tsumugin.store import Ledger
+
+    fake_tc([(30.0, {})])
+    run_tc = eng.run_tc
+
+    def no_outputs(inp_text, *, workdir, **kwargs):
+        run = run_tc(inp_text, workdir=workdir, **kwargs)
+        for path in Path(workdir).glob("ycalc_*"):
+            path.unlink()
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", no_outputs)
+    ledger = Ledger()
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES[:1], ledger=ledger)
+    assert result.fit_pattern_paths == ()
+    assert any(e.kind == "m12_fit_pattern_error" for e in ledger.entries)
+
+
+def test_a_failed_claim_does_not_leave_an_empty_cif(tmp_path, monkeypatch):
+    """名前を確保した後で置き換えに失敗したら、確保した空の CIF を残さない。"""
+    from tsumugin.topas import result_export
+
+    tmp = tmp_path / "x.partial"
+    tmp.write_text("data", encoding="ascii")
+
+    def refuse(self, target):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    with pytest.raises(PermissionError):
+        result_export._claim(tmp_path, "P", tmp)
+    assert not (tmp_path / "P.cif").exists()

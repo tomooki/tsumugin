@@ -128,6 +128,26 @@ def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
     return rows
 
 
+#: 計算パターンの先頭行 (見出し) の頭 — 書き手の印を兼ねる (`is_own_output`)。
+_FIT_HEADER_HEAD = "#x" + "\t" + "yobs"
+#: 成果物の中に書く精密化後の CIF の先頭の注釈 (書き手の印)。
+OWN_CIF_MARK = "# tsumugin: refined structure from TOPAS (#294)"
+
+
+def is_own_output(path: "str | Path") -> bool:
+    """このモジュールが書いた計算パターン / CIF か (先頭行で見る; 読めなければ偽)。
+
+    同じ ``keep_project`` を回し直したときの片付けが、利用者が置いた同名のファイル
+    (別のプログラムの ``fit_h0.txt``・手で書いた ``refined_X.cif``) を消さないための判定。
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            first = handle.readline().rstrip("\r\n")
+    except OSError:
+        return False
+    return first == OWN_CIF_MARK or first.startswith(_FIT_HEADER_HEAD)
+
+
 def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "tuple[str, ...]":
     """段 ``stage`` (最後に受理した段) の出力を ``fit_h<i>.txt`` へまとめる。
 
@@ -146,8 +166,10 @@ def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "t
             phase_paths = [
                 work / _raw_phase(stage, index, k) for k in range(len(doc.phases))
             ]
-            if not xdd_path.is_file() or not all(p.is_file() for p in phase_paths):
-                return ()
+            missing = [p.name for p in (xdd_path, *phase_paths) if not p.is_file()]
+            if missing:
+                # 黙って空にしない — 理由は呼び出し側 (`engine._pattern_io`) が ledger に残す
+                raise FileNotFoundError(f"tc.exe が計算パターンを書いていません: {missing}")
             pattern = _read_rows(xdd_path, 4)
             phases = [_read_rows(path, 1) for path in phase_paths]
             header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
@@ -331,6 +353,7 @@ def export_refined_cifs(
         fail(None, repr(exc))
         return exported
     phases = {phase.phase_name: phase for phase in doc.phases}
+    used: set[str] = set()  # この run が成果物の中に書いた名前 (小文字; Windows は大文字小文字を区別しない)
     for spec in specs:
         name = spec.phase_name
         tmp: "Path | None" = None
@@ -375,17 +398,33 @@ def export_refined_cifs(
             tmp = Path(tmp_name)
             write_gsas_cif(structure, tmp, phase_name=name)
             if overwrite:
-                # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
-                #   (古い run の CIF が新しい INP/.out の横に残らない)。
-                path = out_dir / f"{stem_prefix}{sanitize_label(name)}.cif"
+                # 成果物の中: 先頭に書き手の印 (回し直しの片付けが利用者のファイルと見分ける)
+                tmp.write_text(OWN_CIF_MARK + "\n" + tmp.read_text(encoding="utf-8"), encoding="utf-8")
+                # 名前は相で決まり、同じプロジェクトを回し直したら上書きする (古い run の CIF が
+                #   新しい INP/.out の横に残らない)。ただしこの run の別の相と同じ名前に畳まれたら
+                #   (`sanitize_label` は記号・非 ASCII を潰す) ``-1`` … を付け、利用者の同名ファイル
+                #   (印なし) は上書きしない
+                safe = sanitize_label(name)
+                n = 0
+                while True:
+                    path = out_dir / f"{stem_prefix}{safe}{'' if n == 0 else f'-{n}'}.cif"
+                    if path.name.lower() not in used and (
+                        not path.exists() or is_own_output(path)
+                    ):
+                        break
+                    n += 1
                 tmp.replace(path)
+                used.add(path.name.lower())
             else:
                 path = _claim(out_dir, f"{stem_prefix}{name}", tmp)
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")
             if tmp is not None:
-                tmp.unlink(missing_ok=True)
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass  # 掴まれた一時ファイルの後始末の失敗でフィットを落とさない
     return exported
 
 
@@ -406,5 +445,12 @@ def _claim(directory: Path, stem: str, tmp: Path) -> Path:
                 pass
         except FileExistsError:
             continue  # 見てから確保するまでの間に取られた
-        tmp.replace(candidate)
+        try:
+            tmp.replace(candidate)
+        except OSError:
+            try:
+                candidate.unlink()  # 確保した空のファイルを残さない
+            except OSError:
+                pass
+            raise
         return candidate

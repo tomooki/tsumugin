@@ -92,6 +92,7 @@ from .result_export import (
     collect_pattern_outputs,
     discard_pattern_outputs,
     export_refined_cifs,
+    is_own_output,
     profile_maps,
     source_symops,
     with_pattern_outputs,
@@ -854,7 +855,6 @@ def run_topas_rietveld(
             _drop_stale_exports(
                 out_project,
                 keep={*fit_pattern_paths, *(() if export_cif_dir else exported_cifs.values())},
-                cifs=not export_cif_dir,
             )
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
@@ -972,18 +972,19 @@ def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
         return None
 
 
-def _drop_stale_exports(project: str, *, keep: "set[str]", cifs: bool) -> None:
-    """成果物の中の、この run が書いていない計算パターン (と CIF) を消す。
+def _drop_stale_exports(project: str, *, keep: "set[str]") -> None:
+    """成果物の中の、この run が書いていない計算パターンと CIF を消す (``export_cif_dir`` へ書いた
+    run でも、成果物の中の前の run の CIF は消す)。**この書き手の印のあるファイルだけ**
+    (`result_export.is_own_output`) — 利用者が置いた同名のファイルは消さない。
 
     同じ ``keep_project`` を回し直すと INP/.out は上書きされるが、ヒストグラムの数が減った・
     今回は書けなかった ``fit_h<i>.txt`` や、相が変わった ``refined_<相>.cif`` は前の run のまま
     残り、新しい INP/.out の横で別の fit を名乗る。消せないものは放っておく (フィットを落とさない)。
     """
-    patterns = ["fit_h*.txt", *(["refined_*.cif"] if cifs else [])]
     kept = {str(Path(path)) for path in keep}
-    for pattern in patterns:
+    for pattern in ("fit_h*.txt", "refined_*.cif"):
         for path in Path(project).glob(pattern):
-            if str(path) in kept:
+            if str(path) in kept or not is_own_output(path):
                 continue
             try:
                 path.unlink()
