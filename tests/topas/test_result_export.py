@@ -489,29 +489,75 @@ def test_a_failed_move_does_not_leave_an_empty_cif_under_the_real_name(tmp_path,
     assert not (tmp_path / "X.cif").exists()
 
 
-def test_export_cif_dir_claims_a_name_another_writer_took_in_between(tmp_path, monkeypatch):
-    """「空いているか見てから書く」の間に並行する fit が同じ名前を取っても、上書きせず次の名前へ。"""
-    from tsumugin import gpxstore
+def test_export_cif_dir_claims_a_name_another_writer_took_in_between(tmp_path):
+    """名前は排他作成で原子的に確保する: 既に取られた名前 (並行する fit が先に確保した・壊れた
+    シンボリックリンクのように存在確認では見えない名前) は上書きせず次の番号へ。"""
     from tsumugin.topas.result_export import _claim
 
-    taken = tmp_path / "X.cif"
-    real = gpxstore.unique_path
-    answers = iter([taken])  # 1 回目は「空いている」と見えたが、確保の直前に取られた
-
-    def racing(directory, stem, suffix):
-        nxt = next(answers, None)
-        if nxt is not None:
-            taken.write_text("other writer", encoding="ascii")
-            return nxt
-        return real(directory, stem, suffix)
-
-    monkeypatch.setattr(gpxstore, "unique_path", racing)
+    (tmp_path / "X.cif").write_text("other writer", encoding="ascii")
+    (tmp_path / "X-1.cif").write_text("third writer", encoding="ascii")
     tmp = tmp_path / "w.partial"
     tmp.write_text("mine", encoding="ascii")
     path = _claim(tmp_path, "X", tmp)
-    assert path.name == "X-1.cif"
+    assert path.name == "X-2.cif"
     assert path.read_text(encoding="ascii") == "mine"
-    assert taken.read_text(encoding="ascii") == "other writer"
+    assert (tmp_path / "X.cif").read_text(encoding="ascii") == "other writer"
+
+
+def test_claim_unique_path_does_not_spin_on_a_name_exists_cannot_see(tmp_path, monkeypatch):
+    """``exists()`` が偽でも作成が失敗する名前 (壊れたシンボリックリンク) で無限に回らない。"""
+    from tsumugin.gpxstore import claim_unique_path
+
+    blocked = tmp_path / "X.cif"
+    real_open = open
+
+    def guarded_open(path, mode="r", *args, **kwargs):
+        if Path(path) == blocked and "x" in mode:
+            raise FileExistsError(path)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", guarded_open)
+    assert claim_unique_path(tmp_path, "X", ".cif").name == "X-1.cif"
+
+
+def test_a_stage_whose_patterns_tc_did_not_write_is_recorded_not_silent(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """受理した段の出力が無い (tc.exe が書かなかった) とき、空の fit_pattern_paths の理由を残す。"""
+    from tsumugin.store import Ledger
+
+    seen = fake_tc([(30.0, {})])
+    monkeypatch.setattr(eng, "run_tc", _without_outputs(eng.run_tc))
+    ledger = Ledger()
+    result = _run(synthetic_data, synthetic_cif, tmp_path,
+                  recipe=_STRUCTURE_STAGES[:1], ledger=ledger)
+    assert seen, "偽 tc.exe が呼ばれていない"
+    assert result.fit_pattern_paths == ()
+    errors = [e.payload for e in ledger.entries if e.kind == "m12_fit_pattern_error"]
+    assert errors and "書いていません" in errors[0]["error"]
+
+
+def _without_outputs(run_tc):
+    """偽 tc.exe の後で、書かれた計算パターンを消す (tc.exe が書かなかった状況を作る)。"""
+
+    def wrapped(inp_text, *, workdir, **kwargs):
+        run = run_tc(inp_text, workdir=workdir, **kwargs)
+        for path in Path(workdir).glob("ycalc_*"):
+            path.unlink()
+        return run
+
+    return wrapped
+
+
+def test_msvc_spellings_of_nan_are_read_as_nan(tmp_path):
+    """tc.exe (MSVC printf) の ``-nan(ind)`` / ``1.#QNAN`` を読めない行として捨てない。"""
+    from tsumugin.topas.result_export import _read_rows
+
+    path = tmp_path / "p.txt"
+    path.write_text("0\t-nan(ind)\n1\t1.#QNAN\n2\t3.5\n3\tabc\n", encoding="ascii")
+    rows = _read_rows(path, 1)
+    assert sorted(rows) == [0, 1, 2]
+    assert math.isnan(rows[0][0]) and math.isnan(rows[1][0]) and rows[2][0] == 3.5
 
 
 def test_non_finite_phase_values_stay_visible_not_moved_to_the_background(tmp_path):

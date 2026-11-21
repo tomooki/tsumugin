@@ -111,15 +111,28 @@ def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
         tokens = line.split()
         if len(tokens) != width + 1:
             continue
-        try:
-            xi = float(tokens[0])
-            values = tuple(float(token) for token in tokens[1:])
-        except ValueError:
-            continue
-        if not math.isfinite(xi):
+        xi = _token_value(tokens[0])
+        if xi is None or not math.isfinite(xi):
             continue  # 点の番号が無い行は位置を決められない
-        rows[int(xi)] = tuple(value if math.isfinite(value) else math.nan for value in values)
+        values = [_token_value(token) for token in tokens[1:]]
+        if any(value is None for value in values):
+            continue  # 数でない字句 (壊れた行)
+        rows[int(xi)] = tuple(
+            value if value is not None and math.isfinite(value) else math.nan for value in values
+        )
     return rows
+
+
+def _token_value(token: str) -> "float | None":
+    """数の字句を float にする。C ランタイムの非有限の綴り (``-nan(ind)``・``1.#QNAN``・
+    ``1.#INF`` …; tc.exe は MSVC の ``printf``) は NaN と読む — Python の ``float`` は読めず、
+    読めない行として飛ばすと相の寄与が「範囲外 = 0」に化ける。数でも非有限の綴りでもなければ None。
+    """
+    try:
+        return float(token)
+    except ValueError:
+        lowered = token.lower()
+        return math.nan if ("nan" in lowered or "inf" in lowered) else None
 
 
 def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "tuple[str, ...]":
@@ -140,8 +153,11 @@ def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "t
             phase_paths = [
                 work / _raw_phase(stage, index, k) for k in range(len(doc.phases))
             ]
-            if not xdd_path.is_file() or not all(p.is_file() for p in phase_paths):
-                return ()
+            missing = [p.name for p in (xdd_path, *phase_paths) if not p.is_file()]
+            if missing:
+                # 受理した段なのに tc.exe が書いていない — 黙って空にせず理由を上げる
+                #   (呼び出し側が ledger ``m12_fit_pattern_error`` に残す)。
+                raise FileNotFoundError(f"tc.exe が計算パターンを書いていません: {missing}")
             pattern = _read_rows(xdd_path, 4)
             phases = [_read_rows(path, 1) for path in phase_paths]
             header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
@@ -396,22 +412,15 @@ def _claim(directory: Path, stem: str, tmp: Path) -> Path:
     `gpxstore.unique_path`: 同じ相は同じ名前・``-1`` …)。
 
     「空いているか見てから書く」は並行する fit (マルチスタートの並列実行) が同じ名前を選び
-    互いに上書きする。名前の確保をファイルの排他作成 (``x``) で原子的に行い、取られていたら
-    次の番号へ進む。
+    互いに上書きする — 名前は `gpxstore.claim_unique_path` で原子的に確保する (GSAS と共有)。
     """
-    from ..gpxstore import unique_path
+    from ..gpxstore import claim_unique_path
 
-    while True:
-        candidate = unique_path(directory, stem, ".cif")
-        try:
-            with open(candidate, "x", encoding="utf-8"):
-                pass
-        except FileExistsError:
-            continue  # 見てから確保するまでの間に取られた
-        try:
-            tmp.replace(candidate)
-        except BaseException:
-            # 確保した空のファイルを正規の名前で残さない (書きかけの CIF を残さないのと同じ規律)
-            candidate.unlink(missing_ok=True)
-            raise
-        return candidate
+    candidate = claim_unique_path(directory, stem, ".cif")
+    try:
+        tmp.replace(candidate)
+    except BaseException:
+        # 確保した空のファイルを正規の名前で残さない (書きかけの CIF を残さないのと同じ規律)
+        candidate.unlink(missing_ok=True)
+        raise
+    return candidate

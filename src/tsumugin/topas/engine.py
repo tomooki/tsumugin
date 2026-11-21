@@ -797,9 +797,18 @@ def run_topas_rietveld(
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
         if want_patterns and best_stage is not None:
-            fit_patterns = (
-                _pattern_io(collect_pattern_outputs, work, doc, best_stage, ledger=ledger) or ()
-            )
+            # 【観測の失敗でフィットを落とさない】: ファイルが掴まれている・ディスクが一杯・tc.exe が
+            #   書いていない・読めない行で例外が出ても、tc.exe が収束した精密化は捨てない (CIF の
+            #   書き出しと同じ規律)。理由は ledger に残し計算パターンは空 (途中のファイルの後始末は
+            #   `collect_pattern_outputs` 自身が行う)。
+            try:
+                fit_patterns = collect_pattern_outputs(work, doc, best_stage)
+            except Exception as exc:  # noqa: BLE001
+                if ledger is not None:
+                    ledger.append(
+                        "m12_fit_pattern_error",
+                        {"stage": best_stage, "error": f"{type(exc).__name__}: {exc}"[:200]},
+                    )
         if want_patterns and not fit_patterns:
             # まとめなかった (受理した段が無い・まとめに失敗した) ときの生の出力も成果物に残さない
             #   (まとめた場合は `collect_pattern_outputs` 自身が消している)。
@@ -926,25 +935,6 @@ def _in_project(path: str, project: str) -> str:
         return ""
     saved = Path(project) / Path(path).name
     return str(saved) if saved.is_file() else ""
-
-
-def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
-    """計算パターンのファイル操作を 1 つ行う。**失敗してもフィットを落とさない** (#294)。
-
-    ウイルス対策・索引付けがファイルを掴んでいる・ディスクが一杯、読めない行、で例外が出ても、
-    tc.exe が収束した精密化を捨てない (CIF の書き出しと同じ規律)。失敗は ledger
-    ``m12_fit_pattern_error`` に残し、``None`` を返す (呼び出し側は計算パターンを空にする)。
-    途中のファイルの後始末は `result_export.collect_pattern_outputs` 自身が行う。
-    """
-    try:
-        return step(*args)
-    except Exception as exc:  # noqa: BLE001 — 観測 (ファイル操作・読み取り) の失敗でフィットを落とさない
-        if ledger is not None:
-            ledger.append(
-                "m12_fit_pattern_error",
-                {"step": step.__name__, "error": f"{type(exc).__name__}: {exc}"[:200]},
-            )
-        return None
 
 
 _PO_EXPANDED_LINE = re.compile(

@@ -29,7 +29,8 @@ from .._json import finite_or_none
 from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
 from ..gpxstore import read_manifest
 from ..gpxstore import record_artifact as _record_artifact
-from ..gpxstore import unique_path as _unique_path  # TOPAS の CIF の書き出しと共有する名前の付け方
+from ..gpxstore import claim_unique_path as _claim_unique_path  # TOPAS の CIF の書き出しと共有
+from ..gpxstore import unique_path as _unique_path
 from ..store import Ledger
 from .absorption import apply_absorption_correction
 from .atomrows import (
@@ -4092,20 +4093,24 @@ def _export_refined_cifs(g2phases, directory: str, ledger) -> dict[str, str]:
         return exported
     for ph in g2phases:
         tmp: Path | None = None
+        path: Path | None = None
         try:
-            path = _unique_path(out_dir, ph.name, ".cif")
-            # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)
+            # 名前は原子的に確保する (並行する fit が共有する置き場所で上書きし合わない; TOPAS と共有)
+            path = _claim_unique_path(out_dir, ph.name, ".cif")
+            # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)。確保した
+            #   名前は書き手ごとに一意なので、一時名も一意になる。
             tmp = path.with_name(path.name + ".partial")
             ph.export_CIF(str(tmp))
             tmp.replace(path)
             exported[ph.name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             ledger.append("m7_cif_export_error", {"phase": ph.name, "error": repr(exc)[:200]})
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            for leftover in (tmp, path):  # 書きかけ・確保した空のファイルを残さない
+                if leftover is not None:
+                    try:
+                        leftover.unlink(missing_ok=True)
+                    except OSError:
+                        pass
     return exported
 
 

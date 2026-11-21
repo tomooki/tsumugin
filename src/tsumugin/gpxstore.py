@@ -84,6 +84,28 @@ def unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
     return candidate
 
 
+def claim_unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
+    """`unique_path` と同じ名前の付け方で、名前を**原子的に確保**して返す (空のファイルを作る)。
+
+    「空いているか見てから書く」は、同じ置き場所へ並行して書く書き手 (マルチスタートの並列実行が
+    共有する ``export_cif_dir``) が同じ名前を選び互いに上書きする。名前ごとにファイルの排他作成
+    (``x``) を試し、取られていれば (壊れたシンボリックリンクのように ``exists()`` が偽でも作成が
+    失敗する名前も含めて) 次の番号へ進む。呼び出し側は確保したファイルを中身で置き換える
+    (失敗したら確保した空のファイルを消す)。
+    """
+    base = Path(directory)
+    safe = sanitize_label(stem)
+    n = 0
+    while True:
+        candidate = base / (f"{safe}{suffix}" if n == 0 else f"{safe}-{n}{suffix}")
+        n += 1
+        try:
+            with open(candidate, "x", encoding="utf-8"):
+                return candidate
+        except FileExistsError:
+            continue
+
+
 @dataclass(frozen=True)
 class GpxContext:
     """成果物の**置き場所と名前**だけを運ぶ文脈 (物理には影響しない)。
@@ -374,7 +396,9 @@ def plan_output(
     """
     if keep:
         return ArtifactPlan(path=str(keep), run_dir="")
-    if not save:
+    # 【保存しないの判定は `would_save` と共有】: 精密化の前に同じ問いを引く呼び出し側 (TOPAS の
+    #   計算パターン) と食い違わないよう、「保存しない」はここでも `would_save` で決める。
+    if not would_save(keep=keep, gpx_dir=gpx_dir, save=save, context=context):
         return ArtifactPlan(path=None, run_dir="")
     return plan_artifact(data_paths, context, ext=ext, explicit_dir=gpx_dir, now=now)
 
@@ -392,6 +416,8 @@ def would_save(
     保存しない解析で段ごとの出力を書かせない) のための判定で、`plan_output` と同じ優先順位を
     なぞる (一致は `tests/test_gpxstore_would_save.py` が固定)。``plan_output`` を前倒しで呼ぶと
     run ディレクトリを精密化の間ずっと確保したままになるので、決定そのものは後で呼ぶ。
+    ``plan_output`` も「保存しない」をこの関数で決めるので、ここが偽なら必ず保存しない
+    (逆向き — ここが真で後段の ``plan_artifact`` が保存を諦める — は I/O が無駄になるだけ)。
     """
     if keep:
         return True
@@ -592,6 +618,7 @@ __all__ = [
     "resolve_run_dir",
     "sanitize_label",
     "series_context",
+    "claim_unique_path",
     "unique_path",
     "would_save",
 ]
