@@ -187,9 +187,9 @@ def anchored_sequential(
         backend)。runner 未指定時のみ使う。None かつ runner も None なら engine 既定 GSAS runner
         (実験室 X 線)。``backend: "topas"`` でアンカーも区間も TOPAS で回す (#249; ``charge_constraint``
         も同じ意味で効く)。``cell_layers`` (電池セルの層補正, TOPAS 専用) は電極層の ``phases`` に
-        ``phases`` の全相を書けば、相集合の違うアンカー/区間それぞれでその相集合だけに補正が掛かる (#289;
-        層の相は ``phases`` ∪ ``base_phases`` の全相名と一致させる — 層に無い相・相に無い層の相はどちらも
-        回す前に error dict)
+        ``phases`` の全相を書けば、相集合の違うアンカー/区間それぞれでその相集合だけに補正が掛かる (#289)。
+        層に書いてよいのは ``phases`` ∪ ``base_phases`` の相、層に必須なのは ``anchor_table`` が参照する相と
+        ``base_phases`` (catalog の未使用の候補相は層に無くてよい)。外れはどちらも回す前に error dict
     :param charge_constraint: **FR-318 電気化学制約の JSON spec** (sequential_rietveld と同一形:
         ``config`` + ``targets`` [= ``alkali_budget`` 出力] + ``per_phase_content``)。有効時は
         (1) 単相アンカーで制約有無 A/B → ΔRwp 超過で不可逆容量疑いの警告 + **x₀ 校正の提案**
@@ -235,9 +235,16 @@ def anchored_sequential(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
+            names = sorted(set(catalog) | {p.phase_name for p in base})
+            # 層に必須の相 = 実際に精密化されうる相 (anchor_table が参照する相 + base_phases)。catalog の
+            # 未使用の候補相は層に無くてよい (repair_frames と同じ「許容/必須」の分け方; #289)。
+            if anchor_table is None:
+                used = set(names)
+            else:
+                used = {p.phase_name for p in base} | {n for row in anchor_table.values() for n in row}
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
-                series_phase_names=sorted(set(catalog) | {p.phase_name for p in base}),
+                series_phase_names=names, layered_phase_names=sorted(used),
             )
         identifier = (
             _identifier_from_table(anchor_table, frame_specs, catalog, anchor_confidence)

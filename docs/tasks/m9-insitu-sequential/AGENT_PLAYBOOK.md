@@ -135,8 +135,9 @@ axes, bc = pseudo_variable_series(result, "phase", lambda c: c[1] / c[2])
 - 系列は代表フレームを `auto_rietveld(backend="topas")` で回して決めた s₀・µ の固定値だけを受ける
   (`refine_displacement: false` + 全層 `mu_cm`; 雛形と手順は `skills/insitu` 1‴)。
 - **相の出入りする系列** (#289): 電極層の `phases` に系列の全相を書く。各フレームではその相集合に
-  いる相だけに補正が掛かる。層の相は `initial_phases` (`sequential_rietveld`) / `phases`
-  (`anchored_sequential`) の名前と一致させる — 綴り違い・置き忘れはどちらも**回す前に** error dict。
+  いる相だけに補正が掛かる。層に書いてよいのは `initial_phases` (`sequential_rietveld`) / `phases` ∪
+  `base_phases` (`anchored_sequential`) の相、層に必須なのは実際に精密化される相 (`anchored_sequential` は
+  `anchor_table` が参照する相と `base_phases`) — 綴り違い・置き忘れはどちらも**回す前に** error dict。
 - `phase_id` (新相の自動同定) とは**併用できない** (自動で入る相を層に書けない)。出る相が分かって
   いるなら初期相と層に書く。
 - 変位の箱 (#295): 透過は全層の |s_k| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は出発値 ±2 mm)、反射 ±2 mm。窓の箔が数 mm 上流にある

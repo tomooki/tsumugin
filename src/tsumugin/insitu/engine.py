@@ -1102,11 +1102,17 @@ def check_phase_id_with_cell_layers(phase_id: "PhaseIdConfig | None", runner: ob
 
     自動同定で入る相 (MP 由来の名前) は事前に層へ書けず、層の相は系列の全相名に対して検めるので先回りも
     書けない。併用すると系列の途中で相を試した瞬間に `check_cell_layer_specs` が止まり、それまでの
-    フレームの精密化が失われる。runner は `make_runner` が ``_cell_layers`` を自己申告する。
+    フレームの精密化が失われる。runner は `make_runner` が ``_cell_layers`` を自己申告する (``_backend`` /
+    ``_fr318_charge_constraint`` / ``_parallel_safe`` と同じ慣行 — 包んだ runner はどれも申告を失う)。
 
     :raises ValueError: ``phase_id`` が有効で runner が ``cell_layers`` を持つ
     """
-    if phase_id is None or not phase_id.enabled or getattr(runner, "_cell_layers", None) is None:
+    refuse_phase_id_with_cell_layers(phase_id, getattr(runner, "_cell_layers", None) is not None)
+
+
+def refuse_phase_id_with_cell_layers(phase_id: "PhaseIdConfig | None", has_cell_layers: bool) -> None:
+    """`check_phase_id_with_cell_layers` の本体 (② は runner を組む前に spec から判定する)。"""
+    if phase_id is None or not phase_id.enabled or not has_cell_layers:
         return
     raise ValueError(
         "phase_id (新相の自動同定) と cell_layers は併用できません — 自動で入る相はどの層にも属さず、"

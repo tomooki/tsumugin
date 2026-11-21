@@ -1312,6 +1312,14 @@ def test_sequential_rietveld_cell_layers_with_phase_id_is_an_error_dict(monkeypa
     )
     assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
     assert "runner" not in seq
+    # 出るはずの相を層に書いても「綴り違い」ではなく併用不可と答える (先に綴りを検めると誤誘導になる)
+    expected = {**_FIXED_LAYERS, "layers": [
+        {"name": "Cu", "thickness_mm": 0.01, "phases": ["alpha", "delta"], "mu_cm": 442.6}]}
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca", "Te", "O"]},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": expected},
+    )
+    assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
     # 同定を無効 (elements 空) にすれば通る
     ok = sequential_rietveld(
         frames, initial, phase_id={"elements": []},

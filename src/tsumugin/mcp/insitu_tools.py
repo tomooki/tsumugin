@@ -895,7 +895,7 @@ def sequential_rietveld(
     :param phase_finder: 新相探索器 (注入可能、既定 MP 駆動)
     :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``
     """
-    from ..insitu.engine import check_phase_id_with_cell_layers, run_sequential_rietveld
+    from ..insitu.engine import refuse_phase_id_with_cell_layers, run_sequential_rietveld
 
     # 【レンジ検証を縮退契約に載せる】: 旧実装は `two_theta_limits[0]` を直接引いており、1 要素等の
     #   取り違えで IndexError が MCP 境界を貫いていた (error dict へ縮退する契約に反する)。
@@ -920,12 +920,16 @@ def sequential_rietveld(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
+            # 併用不可を**層の相の検査より先に**言う: 先に綴りの検査が走ると、出るはずの相を層に書いた ③ に
+            # 「綴り違い」と答えてしまい、直した次の呼び出しで初めて本当の理由に当たる。① の入口でも止まるが、
+            # run_sequential_rietveld は try の外なので ② はここで縮退させる。
+            refuse_phase_id_with_cell_layers(
+                pid, isinstance(instrument, Mapping) and instrument.get("cell_layers") is not None
+            )
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
                 series_phase_names=[p.phase_name for p in phase_specs],
             )
-        # ① の入口でも止まるが、run_sequential_rietveld は try の外なので ② はここで縮退させる。
-        check_phase_id_with_cell_layers(pid, runner)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # AttributeError も捕捉 (F-final-1 安全網): 深い入れ子のゴミ (例 z_formula: "x") は
         # `.items()`/`.get()` で AttributeError になる — ② は例外を送出しない。

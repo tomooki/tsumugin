@@ -437,7 +437,8 @@ def test_entry_displacement_bounds_follow_the_optics():
     stack = CellLayerStack(layers=layers, radius_mm=280.0)
     # 透過: 最下流の出射面 (s₀ − 0.515) まで箱に入れるので負側が狭い
     assert stack.entry_displacement_bounds(True) == pytest.approx((-9.485, 10.0))
-    assert stack.entry_displacement_bounds(False) == (-2.0, 2.0)
+    # 反射: 深い層ほど試料面から内側へずれる — 最深の層の底 (s₀ + 0.515) まで ±2 mm に入れる
+    assert stack.entry_displacement_bounds(False) == pytest.approx((-2.0, 1.485))
     oblique = replace(stack, incidence_deg=30.0)
     assert oblique.entry_displacement_bounds(True) == pytest.approx((-4.485, 5.0))
     assert replace(oblique, entry_displacement_mm=5.0).entry_displacement_problem(True) == ""  # 端は通す
@@ -453,10 +454,10 @@ def test_refinement_moves_at_most_the_window_from_the_start():
     """s₀ は格子と縮退するので、箱を広げても精密化は出発値 ±2 mm しか動かさない (箱との共通部分)。"""
     stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
                            entry_displacement_mm=3.6)
-    assert stack.refine_bounds(True) == pytest.approx((1.6, 5.6))
-    assert replace(stack, entry_displacement_mm=9.0).refine_bounds(True) == pytest.approx((7.0, 10.0))
-    assert replace(stack, entry_displacement_mm=0.0).refine_bounds(True) == pytest.approx((-2.0, 2.0))
-    assert replace(stack, entry_displacement_mm=1.5).refine_bounds(False) == pytest.approx((-0.5, 2.0))
+    assert stack.refine_bounds(True) == pytest.approx((3.6, 1.6, 5.6))
+    assert replace(stack, entry_displacement_mm=9.0).refine_bounds(True)[1:] == pytest.approx((7.0, 10.0))
+    assert replace(stack, entry_displacement_mm=0.0).refine_bounds(True) == pytest.approx((0.0, -2.0, 2.0))
+    assert replace(stack, entry_displacement_mm=1.5).refine_bounds(False) == pytest.approx((1.5, -0.5, 1.985))
 
 
 def test_a_stack_too_thick_for_the_box_is_reported():
@@ -489,3 +490,29 @@ def test_restricted_to_refuses_an_indirect_mu_basis_on_a_shrinking_layer():
     with pytest.raises(ValueError, match="mu_cm"):
         stack.restricted_to(["cubic"])
     assert stack.restricted_to(["mono", "cubic"]) is stack  # 減らないなら何もしない
+
+
+def test_documented_box_rule_matches_the_constants():
+    """③ への指示 (skill / PLAYBOOK / ② docstring / 設計) に書いた箱の数字は定数と一致する。
+
+    定数を変えて文書を直し忘れると、誤った指示 (= 実装バグと同等に有害) が残るので落とす。
+    """
+    from pathlib import Path
+
+    from tsumugin.autorietveld.cell_layers import (
+        DISPLACEMENT_REFINE_WINDOW_MM,
+        REFLECTION_DISPLACEMENT_LIMIT_MM,
+        TRANSMISSION_DISPLACEMENT_RATIO,
+    )
+
+    rule = "max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は出発値 ±2 mm)"
+    assert TRANSMISSION_DISPLACEMENT_RATIO == pytest.approx(10 / 280)
+    assert REFLECTION_DISPLACEMENT_LIMIT_MM == 2.0 and DISPLACEMENT_REFINE_WINDOW_MM == 2.0
+    root = Path(__file__).resolve().parents[2]
+    for rel in (
+        "plugins/tsumugin/skills/insitu/SKILL.md",
+        "docs/tasks/m9-insitu-sequential/AGENT_PLAYBOOK.md",
+        "src/tsumugin/mcp/insitu_tools.py",
+        "src/tsumugin/mcp/rietveld_tools.py",
+    ):
+        assert rule in (root / rel).read_text(encoding="utf-8"), rel

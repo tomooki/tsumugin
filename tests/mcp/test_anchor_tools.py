@@ -363,3 +363,20 @@ def test_anchored_sequential_cell_layers_misspelled_phase_is_an_error_dict(monke
     )
     assert out["error_type"] == "TopasInputError" and "cubik" in out["error"], out
     assert calls == []
+
+
+def test_anchored_sequential_cell_layers_need_not_hold_unused_catalog_phases(monkeypatch):
+    """catalog の未使用の候補相 (anchor_table も base_phases も参照しない) は層に無くてよい。
+
+    ``base_phases`` を省くと既定相集合 = catalog 全体なので、その場合は全相が必須 (精密化されうる)。
+    """
+    calls = _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(4)], [_phase("mono"), _phase("cubic"), _phase("spare")],
+        base_phases=[_phase("mono")],
+        anchor_table={"0": ["mono"], "3": ["mono", "cubic"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" not in out, out
+    assert calls

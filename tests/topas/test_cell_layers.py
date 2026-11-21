@@ -292,7 +292,8 @@ def test_reflection_keeps_the_narrow_displacement_box(tmp_path):
     check_cell_layer_specs([_spec(_stack(entry_displacement_mm=3.6))], ["Cu", "N", "Al"])
     reflection = _spec(_stack(), geometry=Geometry.BRAGG_BRENTANO)
     released = apply_stage(_apply(tmp_path, reflection)[0], RefinementStage("S", {"cell_displacement": True}))
-    assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()
+    # 最深の層の底 (s₀ + 0.21 mm) まで ±2 mm に入れる
+    assert "prm cl_h0_sd 0.0 min -2.0 max 1.79" in released.render()
 
 
 def test_apply_refuses_a_start_value_outside_the_box(tmp_path):
@@ -321,3 +322,14 @@ def test_edge_value_read_back_is_written_inside_min_max(tmp_path):
     text = _apply(tmp_path, _spec(stack.with_fixed(edge)))[0].render()
     start, top = map(float, re.search(r"prm !cl_h0_sd (\S+) min \S+ max (\S+)", text).groups())
     assert start <= top
+
+
+def test_reported_fixed_displacement_is_the_value_written(tmp_path):
+    """固定の s₀ (記録なし) は INP に書いた値 (箱の内へ寄せた値) を報告する — 書いた値と食い違わせない。"""
+    from tsumugin.topas.cell_layers import cell_displacements_from_records
+
+    stack = _stack(incidence_deg=60.0)
+    edge = float(f"{stack.entry_displacement_bounds(True)[1]:.8f}")
+    spec = _spec(stack.with_fixed(edge))
+    values, esds = cell_displacements_from_records({}, 1, [spec])
+    assert values[0] == pytest.approx(stack.entry_displacement_bounds(True)[1], abs=0) and esds == (None,)

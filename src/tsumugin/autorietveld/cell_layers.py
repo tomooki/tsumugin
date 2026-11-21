@@ -43,10 +43,10 @@ __all__ = [
     "DEFAULT_REFLECTION_TERMS",
     "DEFAULT_TERMS",
     "DISPLACEMENT_REFINE_WINDOW_MM",
-    "REFLECTION_DISPLACEMENT_LIMIT_MM",
-    "TRANSMISSION_DISPLACEMENT_RATIO",
     "PhaseAbsorption",
+    "REFLECTION_DISPLACEMENT_LIMIT_MM",
     "ResolvedMu",
+    "TRANSMISSION_DISPLACEMENT_RATIO",
     "atomic_cross_section_cm2",
     "cell_layer_warnings",
     "layer_intensity_factor",
@@ -413,21 +413,22 @@ class CellLayerStack:
     def entry_displacement_bounds(self, transmission: bool) -> tuple[float, float]:
         """光学系ごとの s₀ の箱 ``(lo, hi)`` [mm] (#295)。TOPAS の ``min``/``max`` と入口の検査が共有する。
 
-        透過: **全層の**変位 (各層の入射面 `layer_displacements_mm` と最下流の層の出射面) が |s| ≤ box に入る
-        s₀ の範囲、box = max(``TRANSMISSION_DISPLACEMENT_RATIO``·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)。
-        1 次式の誤差は比 s/(R sinω) だけで決まり、下流ほど s₀ から離れるので最も深い散乱面まで測る。
-        反射: ±``REFLECTION_DISPLACEMENT_LIMIT_MM`` (従来どおり s₀ だけ)。
+        **全層の**変位 (各層の入射面 `layer_displacements_mm` と最下流/最深の層の出射面) が |s| ≤ box に入る
+        s₀ の範囲。透過 box = max(``TRANSMISSION_DISPLACEMENT_RATIO``·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)
+        (1 次式の誤差は比 s/(R sinω) だけで決まり、下流ほど s₀ から離れるので最も深い散乱面まで測る)。
+        反射 box = ``REFLECTION_DISPLACEMENT_LIMIT_MM`` (深い層ほど試料面から内側へずれる)。
 
         :raises ValueError: 積み重ねが厚すぎて全層が箱に収まる s₀ が無い
         """
-        if not transmission:
-            return (-REFLECTION_DISPLACEMENT_LIMIT_MM, REFLECTION_DISPLACEMENT_LIMIT_MM)
-        box = max(
+        box = REFLECTION_DISPLACEMENT_LIMIT_MM if not transmission else max(
             TRANSMISSION_DISPLACEMENT_RATIO * self.radius_mm * math.sin(math.radians(self.incidence_deg)),
             REFLECTION_DISPLACEMENT_LIMIT_MM,
         )
-        entries = self.layer_displacements_mm(True, entry=0.0)  # s_k − s₀ (符号の規約は 1 か所)
-        offsets = (*entries, entries[-1] - self.layers[-1].thickness_mm)  # 最下流の出射面も
+        # s_k − s₀ (符号の規約は `layer_displacements_mm` の 1 か所)。透過は下流ほど小さく、反射は深いほど
+        # 大きい。最下流の層の出射面 (透過) / 最深の層の底 (反射) も散乱面なので含める。
+        entries = self.layer_displacements_mm(transmission, entry=0.0)
+        last = self.layers[-1].thickness_mm
+        offsets = (*entries, entries[-1] + (-last if transmission else last))
         lo, hi = -box - min(offsets), box - max(offsets)
         if lo > hi:
             raise ValueError(
@@ -436,15 +437,17 @@ class CellLayerStack:
             )
         return (lo, hi)
 
-    def refine_bounds(self, transmission: bool) -> tuple[float, float]:
-        """精密化での s₀ の ``(min, max)`` [mm] = 箱 ∩ (出発値 ± ``DISPLACEMENT_REFINE_WINDOW_MM``)。
+    def refine_bounds(self, transmission: bool) -> tuple[float, float, float]:
+        """精密化での s₀ の ``(出発値, min, max)`` [mm]。``min``/``max`` = 箱 ∩ (出発値 ± ``DISPLACEMENT_REFINE_WINDOW_MM``)。
 
-        出発値が箱の内 (許容込み) なら空にならない。
+        出発値は箱の内へ寄せた値 (箱の端の精密化値を ``.out`` の ``%.8f`` で読み戻すと許容の分だけ外に出うる)。
+        INP に書く値と結果に報告する値の両方がこれを使う (書いた値と報告した値を食い違わせない)。
         """
         lo, hi = self.entry_displacement_bounds(transmission)
         start = min(max(self.entry_displacement_mm, lo), hi)
         return (
-            max(lo, start - DISPLACEMENT_REFINE_WINDOW_MM), min(hi, start + DISPLACEMENT_REFINE_WINDOW_MM)
+            start,
+            max(lo, start - DISPLACEMENT_REFINE_WINDOW_MM), min(hi, start + DISPLACEMENT_REFINE_WINDOW_MM),
         )
 
     def entry_displacement_problem(self, transmission: bool) -> str:
