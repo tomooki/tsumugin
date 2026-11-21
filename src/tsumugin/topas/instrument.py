@@ -71,6 +71,9 @@ __all__ = [
     "gsas_cw_profile_to_tchz",
     "histogram_to_topas",
     "read_instrument",
+    "tchz_gaussian_width_sq_min",
+    "tchz_line",
+    "tchz_values",
     "tof_peak_type",
     "write_xye",
 ]
@@ -658,8 +661,101 @@ def tchz_line(
         value = (seed or {}).get(topas_key, _TCHZ_DEFAULTS[topas_key])
         name = f"pk{topas_key}{tag}"
         prefix = "" if refine else "!"
-        parts.append(f"{prefix}{name}, {float(value)!r}")
+        text = repr(float(value))
+        if topas_key == "w":
+            text = f"{text} {_tchz_w_bounds(tag)}"
+        parts.append(f"{prefix}{name}, {text}")
     return f"TCHZ_Peak_Type({', '.join(parts)})"
+
+
+#: TCHZ マクロが値に付ける移動箱と微分刻み (``topas.inc`` の ``If_Prm_Eqn_Rpt``)。
+_TCHZ_BOX_MIN = "Max(-1, Val-.1)"
+_TCHZ_BOX_MAX = "Min(2, Val+.1)"
+_TCHZ_DEL = "del 1.0e-4"
+
+
+def _tchz_gaussian_floor(tag: str) -> str:
+    """測定範囲 ``[X1, X2]`` (2θ, 度) でガウス幅² ≥ 0 にする ``w`` の下限式 (#291)。
+
+    幅² q(t) = u t² + v t + w + z (1 + t²) (t = tanθ; ``z/cos²θ = z(1+tan²θ)``) は t の
+    二次式なので、区間 [a, b] での最小は端点か頂点 t* = -v / 2U (U = u + z > 0 かつ a < t* < b
+    のとき) にある。``w ≥ max_t -(U t² + v t) - z`` がその必要十分条件:
+
+    - 端点: ``-(U a² + v a)`` と ``-(U b² + v b)``
+    - 頂点: ``v² / 4U`` (= ``-(U t*² + v t*)``)
+
+    **名前の直後に ``,`` を置かない** — `topas.flags._toggle_profile_names` は「``(`` か ``,`` の
+    直後で ``,`` が続く名前」を宣言と読んで ``!`` を付け外しする。
+    """
+    big_u = f"(pku{tag} + pkz{tag})"
+    v = f"pkv{tag}"
+    ta, tb = "Tan(X1 Deg .5)", "Tan(X2 Deg .5)"
+    fa = f"-({big_u} {ta}^2 + {v} {ta})"
+    fb = f"-({big_u} {tb}^2 + {v} {tb})"
+    vertex = (
+        f"IF And({big_u} > 0, -{v} > 2 {big_u} {ta}, -{v} < 2 {big_u} {tb}) "
+        f"THEN {v}^2 / (4 {big_u}) ELSE {fa} ENDIF"
+    )
+    return f"(Max(Max({fa}, {fb}), {vertex}) - pkz{tag})"
+
+
+def _tchz_w_bounds(tag: str) -> str:
+    """``w`` の値に続ける ``min``/``max``/``del`` (#291)。
+
+    **値を複数語にすると TCHZ マクロ自身の箱と刻みが落ちる** (``If_Prm_Eqn_Rpt`` は値が 1 語の
+    ときだけ ``min = Max(-1, Val-.1); max = Min(2, Val+.1); del 1.0e-4`` を足す)。そこで同じ
+    移動箱と刻みを自分で書き、下限だけを幅² ≥ 0 の式で持ち上げる。上限は下限を下回らないように
+    する (出発値が下限より遠いと箱が空になる)。
+
+    固定 (``!pkw…``) のとき TOPAS は値の先頭の語しか使わない (同マクロ) ので、凍結しても害は無い。
+    u, v を動かす段でも w が解放されていれば、tc.exe は毎反復この下限へ w を押し上げる
+    (実測: 全域で負の出発値 u,v,w = -0.004, 0.002, -0.003 から q ≥ 0 の解へ, Rwp 7.17 → 7.18)。
+    """
+    floor = _tchz_gaussian_floor(tag)
+    return (
+        f"min = Max({_TCHZ_BOX_MIN}, {floor}); "
+        f"max = Max({_TCHZ_BOX_MAX}, {floor} + .1); {_TCHZ_DEL}"
+    )
+
+
+_TCHZ_DECLARATION = re.compile(
+    r"(?<=[(,])\s*!?(pk([uvwzxy])\w*)\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)"
+)
+
+
+def tchz_values(
+    peak_type: str, carried: "Mapping[str, float] | None" = None
+) -> "dict[str, float] | None":
+    """``TCHZ_Peak_Type`` 行の u,v,w,z,x,y の値 (持ち越し値 `TopasDocument.carried_values` が優先)。
+
+    TCHZ の行でなければ ``None``。
+    """
+    if "TCHZ_Peak_Type(" not in peak_type:
+        return None
+    values: dict[str, float] = {}
+    for name, key, number in _TCHZ_DECLARATION.findall(peak_type):
+        values[key] = float((carried or {}).get(name, float(number)))
+    return values
+
+
+def tchz_gaussian_width_sq_min(
+    u: float, v: float, w: float, z: float, two_theta_range: "tuple[float, float]"
+) -> float:
+    """2θ の範囲 [度] でのガウス幅² ``u t² + v t + w + z(1+t²)`` (t = tanθ) の最小値 (#291)。
+
+    INP 側の下限式 (`_tchz_gaussian_floor`) と同じ「端点か頂点」の厳密な最小。
+    """
+    low, high = sorted(two_theta_range)
+    ta, tb = math.tan(math.radians(low / 2)), math.tan(math.radians(high / 2))
+    big_u = u + z
+
+    def q(t: float) -> float:
+        return big_u * t * t + v * t + w + z
+
+    candidates = [q(ta), q(tb)]
+    if big_u > 0 and ta < -v / (2 * big_u) < tb:
+        candidates.append(q(-v / (2 * big_u)))
+    return min(candidates)
 
 
 def tof_peak_type(
@@ -751,3 +847,4 @@ def _minimum_step(x: np.ndarray) -> float:
     widths = np.diff(values)
     positive = widths[widths > 0.0]
     return float(positive.min()) if positive.size else 1.0
+

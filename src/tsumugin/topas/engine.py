@@ -73,7 +73,12 @@ from .inp import (
     _slug,
     scale_param_name,
 )
-from .instrument import check_histogram_specs_supported, histogram_to_topas
+from .instrument import (
+    check_histogram_specs_supported,
+    histogram_to_topas,
+    tchz_gaussian_width_sq_min,
+    tchz_values,
+)
 from .parse import (
     TopasRecords,
     limit_hits_from_out,
@@ -795,7 +800,10 @@ def run_topas_rietveld(
                 atom_occupancy=atom_occupancy,
                 weight_fractions=weight_fractions,
                 converged=math.isfinite(final_rwp),
-                extra_warnings=(*unsupported_warnings, *coord_warnings),
+                extra_warnings=(
+                    *unsupported_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
+                ),
+                extra_checks=_gaussian_width_checks(doc, histograms, work),
             ),
             n_obs=_count_observations(histograms, work),
             phase_fractions=phase_fractions,
@@ -1349,6 +1357,7 @@ def _validity(
     weight_fractions: "Mapping[str, float]",
     converged: bool,
     extra_warnings: tuple[str, ...] = (),
+    extra_checks: "tuple[tuple[str, bool, str], ...]" = (),
 ) -> ValidityReport:
     """物理妥当性ゲート。**GSAS 経路と同じ `check_validity` を使う** (中立層の共用)。
 
@@ -1370,8 +1379,83 @@ def _validity(
         phase_fractions=list(weight_fractions.values()) or None,
         converged=converged,
     )
-    if extra_warnings:
+    if extra_warnings or extra_checks:
         from dataclasses import replace as _replace
 
-        report = _replace(report, warnings=(*report.warnings, *extra_warnings))
+        report = _replace(
+            report,
+            passed=report.passed and all(ok for _, ok, _ in extra_checks),
+            checks=(*report.checks, *extra_checks),
+            warnings=(*report.warnings, *extra_warnings),
+        )
     return report
+
+
+#: 幅² の数値誤差の許容 [度²]。tc.exe の下限式に張り付いた値は 0 の丸め誤差ぶん負になりうる。
+_GAUSSIAN_WIDTH_SQ_TOL = 1e-9
+
+
+def _gaussian_width_checks(
+    doc: TopasDocument, histograms: Sequence[HistogramSpec], workdir: Path
+) -> "tuple[tuple[str, bool, str], ...]":
+    """採用した TCHZ のガウス幅² が測定範囲で ≥ 0 か (#291)。
+
+    INP 側では ``w`` に幅² ≥ 0 の下限式を張る (`topas.instrument._tchz_w_bounds`) が、TOPAS は
+    **固定パラメータに min/max を掛けない** — ``profile: ['U']`` のように w を凍結して u だけ
+    動かすと下限は効かない。TCHZ は幅を ``Sqrt(Abs(…))`` で計算するので負の幅² でも当てはまり、
+    Rwp からは見えない。そこで最後に採用した値 (持ち越し済み) を Python 側でも検める。
+
+    範囲は自分で書き出した ``hist<i>.xye`` の 2θ をレンジ制限で切ったもの (`_count_observations`
+    と同じ読み方)。TOF (TCHZ でない) と読めないヒストグラムは検査しない。
+    """
+    checks: list[tuple[str, bool, str]] = []
+    for index, (hist, spec) in enumerate(zip(doc.histograms, histograms)):
+        if hist.is_tof:
+            continue
+        path = workdir / f"hist{index}.xye"
+        if not path.is_file():
+            continue
+        x = np.array(
+            [float(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
+        )
+        if spec.two_theta_limits is not None:
+            low, high = spec.two_theta_limits
+            x = x[(x >= low) & (x <= high)]
+        if x.size == 0:
+            continue
+        span = (float(x.min()), float(x.max()))
+        for phase_name, terms in hist.phase_terms.items():
+            values = tchz_values(terms.peak_type or "", doc.carried_values)
+            if not values or not {"u", "v", "w", "z"} <= set(values):
+                continue
+            minimum = tchz_gaussian_width_sq_min(
+                values["u"], values["v"], values["w"], values["z"], span
+            )
+            ok = minimum >= -_GAUSSIAN_WIDTH_SQ_TOL
+            checks.append((
+                f"TCHZ ガウス幅² ≥ 0 ({phase_name}, h{index})",
+                ok,
+                f"2θ {span[0]:g}–{span[1]:g}° での最小 {minimum:.4g} 度² "
+                f"(u={values['u']:.4g}, v={values['v']:.4g}, w={values['w']:.4g}, z={values['z']:.4g})"
+                + ("" if ok else (
+                    " — 負の幅² は TOPAS が Abs で当てはめた非物理な分解能関数。profile 段が revert "
+                    "されていれば出発値 (装置ファイルの U,V,W からの種付け) が既に負なので、装置ファイルを"
+                    "確かめてください"
+                )),
+            ))
+    return tuple(checks)
+
+
+def _failed_stage_warnings(stage_results: Sequence[StageResult]) -> "tuple[str, ...]":
+    """tc.exe の失敗 (rwp=inf) で revert した段の警告 (#292)。
+
+    失敗は不変条件どおり rwp=inf → revert に縮退するが、以前は ``revert_reason="error"`` と
+    note にしか残らず、validity の警告 (系列・③ が見る欄) には何も出なかった — 呼び手からは
+    「その段を入れたが効かなかった」としか見えない。
+    """
+    return tuple(
+        f"段 '{s.label}' は TOPAS の実行に失敗したため revert しました (この段の解放は結果に"
+        f"入っていません): {s.note}"
+        for s in stage_results
+        if s.revert_reason == "error"
+    )

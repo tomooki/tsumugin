@@ -54,6 +54,7 @@ from .inp import (
 
 __all__ = [
     "FREEZE_KEEP_NAMES",
+    "PO_MAX_ORDER",
     "NOT_APPLICABLE_FLAGS",
     "SUPPORTED_FLAGS",
     "UnsupportedStageFlagError",
@@ -135,6 +136,12 @@ _TOF_WIDTH_NAMES = ("tofw1", "tofw2")
 
 #: 球面調和の既定次数 (GSAS 側 `engine._apply_stage` の `Pref.Ori.` 既定と揃える)。
 _PO_DEFAULT_ORDER = 4
+
+#: tc.exe が受け付ける球面調和の最大次数 (#292)。**TOPAS 7 は ``sh_order`` 10 以上で
+#: ``Abnormal program termination``** (2026-11-21 実測: Fm-3m・Pm-3・P4/mmm・P6/mmm・P-1 の
+#: どれも 8 は完走・10/12/… は異常終了)。立方晶に限らない。固定の選択配向
+#: (`model.FixedPreferredOrientation`) も 2–8 に制限している。
+PO_MAX_ORDER = 8
 
 _PROFILE_NAMES = {"profile": ("u", "v", "w"), "profile_lorentzian": ("x", "y")}
 
@@ -330,6 +337,10 @@ def _toggle_profile_names(hist: TopasHistogram, keys: tuple[str, ...], enable: b
 
     ピーク形状の行は **``str`` ブロック内** = `PhaseHistogramTerms.peak_type` にある
     (xdd 直下だと TOPAS が解決できないため)。
+
+    **宣言 (マクロ引数の ``名前,``) だけを書き換える** (#291): ``w`` の値には幅² ≥ 0 の下限式
+    (`topas.instrument._tchz_gaussian_floor`) が付き、その式は u, v, z を名前で参照する。行の
+    全出現を置換すると式中の参照が ``!pku…`` に化けて INP が壊れる。
     """
     terms = dict(hist.phase_terms)
     for phase_name, term in terms.items():
@@ -337,11 +348,11 @@ def _toggle_profile_names(hist: TopasHistogram, keys: tuple[str, ...], enable: b
             continue
         line = term.peak_type
         for key in keys:
-            marker = f"pk{key}"
-            if enable:
-                line = line.replace(f"!{marker}", marker)
-            elif f"!{marker}" not in line:
-                line = line.replace(marker, f"!{marker}")
+            line = re.sub(
+                rf"(?<=[(,])(\s*)!?(pk{key}\w*)(?=\s*,)",
+                lambda m: f"{m.group(1)}{'' if enable else '!'}{m.group(2)}",
+                line,
+            )
         terms[phase_name] = term.with_updates(peak_type=line)
     return hist.with_updates(phase_terms=terms)
 
@@ -505,6 +516,14 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
             else:
                 bad(name, "true か 'isotropic' だけを読めます (GSAS は語彙外を黙って等方にします)")
         elif name == "preferred_orientation":
+            if _is_int(value) and value > PO_MAX_ORDER and value % 2 == 0:
+                bad(
+                    name,
+                    f"球面調和の次数 {value} は tc.exe が受け付けません (次数は {PO_MAX_ORDER} まで)。"
+                    " TOPAS 7 は 10 以上で異常終了します (実測: m-3m・m-3・4/mmm・6/mmm・-1 の"
+                    f" いずれも)。{PO_MAX_ORDER} 以下の偶数を指定してください",
+                )
+                continue
             if value is True or (_is_int(value) and value >= 2 and value % 2 == 0):
                 continue
             if value == 1 and _is_int(value):
