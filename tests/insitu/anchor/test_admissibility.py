@@ -1423,5 +1423,45 @@ def test_frame_failed_in_both_passes_does_not_blind_the_bic():
     bwd = SegmentPass("backward", {1: _fr(1, 1.0, ("alpha", "ghost"), failed=True),
                                    2: _good_two(2, 1.5), 3: _good_two(3, 1.0)})
     choice = select_crossover(seg, fwd, bwd, CFG)
-    assert choice.total_bic < float("inf")
     assert choice.crossover_frame == 2  # frame 2 は前方 (bic 良)、frame 3 は後方 (bic 良)
+    assert choice.total_bic == float("inf")  # 報告は旧来どおり (失敗を含む経路の和)
+
+
+
+# --- /code-review 第 18 巡 ---------------------------------------------------------------------
+
+def test_unavoidable_single_direction_failures_do_not_blind_the_bic():
+    """前方が frame 1・後方が frame 3 で失敗 (どの crossover でも 1 つは失敗を含む): 残りの bic で選ぶ。
+    報告する total_bic は旧来どおり (失敗を含む経路は inf)。"""
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), failed=True), 2: _one(2, 1.0), 3: _one(3, 1.0)})
+    bwd = SegmentPass("backward", {1: _good_two(1, 1.0), 2: _good_two(2, 3.0),
+                                   3: _fr(3, 1.0, ("alpha", "ghost"), failed=True)})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    # 失敗 1 つの候補は s=0 (全後方: bwd2 が悪い) と s=3 (全前方) — 残りの bic で s=3 を採る
+    #   (失敗を和から外さないと両方 inf で、順番どおり s=0 になる)
+    assert choice.crossover_frame == 3
+    assert choice.total_bic == float("inf")
+
+
+def test_reported_monotonic_is_of_the_adopted_path():
+    """frame 1 は両方向とも非許容。採用経路 (全後方) はゴーストの分率 0.9→0.3 で非単調 — 報告する
+    monotonic は採用経路そのもの (選択に使った「非許容を除いた」判定ではない)。"""
+    inner = [1, 2]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _fr(1, 3.0, ("alpha",), size={"alpha": 1.0}), 2: _one(2, 3.0)})
+    spike = dataclasses.replace(_fr(1, 0.5, ("alpha", "ghost"), size={"alpha": 80.0, "ghost": 1.0}),
+                                phase_fractions={"alpha": 0.1, "ghost": 0.9})
+    later = dataclasses.replace(_fr(2, 0.5, ("alpha", "ghost"), size={"alpha": 80.0, "ghost": 80.0}),
+                                phase_fractions={"alpha": 0.7, "ghost": 0.3})
+    choice = select_crossover(seg, fwd, SegmentPass("backward", {1: spike, 2: later}), CFG)
+    assert choice.crossover_frame is None and set(choice.unconverged) == {1}
+    assert choice.monotonic is False
+
+
+def test_nano_warning_counts_diverged_sizes():
+    from tsumugin.insitu.anchor.admissibility import nano_at_every_anchor
+
+    a = dataclasses.replace(_anchor(0, (ALPHA, GHOST), {}), crystallite_size_nm={"alpha": 80.0, "ghost": float("nan")})
+    assert nano_at_every_anchor((a,), CFG) == frozenset({"ghost"})

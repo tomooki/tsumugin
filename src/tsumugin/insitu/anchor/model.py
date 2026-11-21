@@ -272,6 +272,8 @@ class CrossoverChoice:
     :param phase_onset_frames: 新相ごとの、この区間で記録する onset (#290)。``onset_frame`` から始まる
         後方採用のフレームのうち、使える (失敗でも「収束せず」でもない) かつ**その相の**分率 > 0 の
         最初のもの (None = 区間に無い)。admissibility=False では全相 ``onset_frame`` (旧挙動)。
+        新相の無い区間 (相が消えるだけ) では空 — ``phase_onset_frame`` も None (``onset_frame`` は
+        crossover の位置としては残る)。
         ``appearances`` は系列全体で最初の出現なので、先の区間で現れた相ではこれより早いことがある。
     :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
     :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は

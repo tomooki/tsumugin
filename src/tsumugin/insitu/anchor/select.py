@@ -213,15 +213,16 @@ def select_crossover(
 
     # 異相集合 → 総 bic 最小の crossover を全探索 (s = 前方採用する先頭フレーム数)
     new_phases = right_names - left_names
-    fb = [frame_bic(fr_[j], cfg) for j in inner]
-    bb = [frame_bic(br_[j], cfg) for j in inner]
+    fb_report = [frame_bic(fr_[j], cfg) for j in inner]  # total_bic の報告は旧来どおり (失敗は inf)
+    bb_report = [frame_bic(br_[j], cfg) for j in inner]
+    fb, bb = list(fb_report), list(bb_report)
     m = len(inner)
     if cfg.admissibility:
-        # 前方/後方の両方で失敗したフレームはどの候補でも同じ (bic=inf) — 和から外して、残りの
-        #   フレームの bic で比べられるようにする (外さないと全候補が inf になり選択が順番任せになる)
-        for k, j in enumerate(inner):
-            if fr_[j].refine_failed and br_[j].refine_failed:
-                fb[k] = bb[k] = 0.0
+        # 失敗した fit は順位 (失敗の数) で既に数えている — 選択用の bic の和からは外して、残りの
+        #   フレームの bic で比べられるようにする (外さないと失敗を避けられない区間で全候補が inf になり、
+        #   選択が順番任せになる)。報告する total_bic は外さない
+        fb = [0.0 if fr_[j].refine_failed else v for j, v in zip(inner, fb)]
+        bb = [0.0 if br_[j].refine_failed else v for j, v in zip(inner, bb)]
     # 使えない/失敗のフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** —
     #   足す順序を変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
     pre_bad_f = _prefix_counts([bool(bad_f.get(j)) for j in inner])
@@ -252,7 +253,7 @@ def select_crossover(
     else:  # 旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
         allowed = raw_cands
         raw_s = _best_candidate(raw_cands, cfg)[0]
-    best_s, best_tb, best_mono = _best_candidate(allowed, cfg)
+    best_s, best_tb, _ = _best_candidate(allowed, cfg)
     adm_s = best_s  # 結合ゲートの前 (admissibility だけで動いた所を測る)
 
     # --- FR-335 結合距離/配位数ゲート (REQ-1013) ---
@@ -293,7 +294,7 @@ def select_crossover(
             bond_gate = "no_valid_candidate"
             for tb, s, mono in band:
                 if _ok(s):
-                    best_s, best_mono = s, mono
+                    best_s = s
                     bond_gate = "moved"
                     break
 
@@ -310,14 +311,16 @@ def select_crossover(
     # 走査中ずっと据え置く必要があるので、報告値とは別物 — 単調性 tie-break や結合ゲートで採用 s が
     # 動いたとき、best_tb をそのまま返すと**棄却した別経路の bic** を渡すことになる。③ は
     # `crossovers[].total_bic` で相数選定を検算すると教わっているため、食い違うと検算が狂う。
-    adopted_tb = cands[best_s][1]
+    adopted_tb = sum(fb_report[:best_s]) + sum(bb_report[best_s:])
     dirs = {j: ("forward" if idx < best_s else "backward") for idx, j in enumerate(inner)}
     # admissibility が動かしたフレーム = 最終の方向が raw bic 最良 (raw_s) と違い、かつその違いが
     # admissibility の選択 (adm_s) に由来するもの。結合ゲートが動かした分は bond_gate が報告する。
     moved = _moved_frames(inner, raw_s, adm_s, best_s)
     return _finish(
         "bic_crossover", adopted_tb, dirs, moved,
-        crossover_frame=crossover_frame, onset_frame=onset_frame, monotonic=best_mono,
+        # 報告する単調性は採用経路そのもの (「収束せず」のフレームの分率も含めて) — 選択に使った
+        #   非許容を除いた判定ではない
+        crossover_frame=crossover_frame, onset_frame=onset_frame, monotonic=raw_cands[best_s][2],
         bond_gate=bond_gate, phase_onset_frames=phase_onsets,
     )
 

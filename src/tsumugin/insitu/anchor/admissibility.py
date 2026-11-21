@@ -114,7 +114,9 @@ def nano_at_every_anchor(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> fr
                 continue
             size = a.crystallite_size_nm.get(name)
             # 測っていないアンカーがあれば「全アンカーで」とは言わない
-            seen[name] = seen.get(name, True) and size is not None and size < floor
+            # 発散 (NaN) も下限未満と同じく判定で落ちるので、警告の対象に含める
+            small = size is not None and (not math.isfinite(size) or size < floor)
+            seen[name] = seen.get(name, True) and small
     return frozenset(n for n, small in seen.items() if small)
 
 

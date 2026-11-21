@@ -144,7 +144,7 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 "onset_frame": p["onset_frame"],
                 # #290: 新相の出現として記録した onset。crossover の onset が「収束せず」(か失敗) の
                 #   とき同じ区間の次の使えるフレームへ送られるので onset_frame と違いうる。None =
-                #   区間内に使えるフレームが無い (appearances は後続の使えるフレームから取る)
+                #   区間内に使えるフレームが無い、または新相の無い (相が消えるだけの) 区間
                 "phase_onset_frame": p.get("phase_onset_frame", p["onset_frame"]),
                 "phase_onset_frames": dict(p.get("phase_onset_frames") or {}),
                 "monotonic": bool(p["monotonic"]),
