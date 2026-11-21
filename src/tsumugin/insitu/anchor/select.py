@@ -217,29 +217,30 @@ def select_crossover(
     m = len(inner)
     # 使えない/失敗のフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** —
     #   足す順序を変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
-    pre_bad_f = _prefix_counts([bool(unfit_f.get(j)) for j in inner])
-    suf_bad_b = _suffix_counts([bool(unfit_b.get(j)) for j in inner])
+    pre_bad_f = _prefix_counts([bool(bad_f.get(j)) for j in inner])
+    suf_bad_b = _suffix_counts([bool(bad_b.get(j)) for j in inner])
     pre_fail_f = _prefix_counts([fr_[j].refine_failed for j in inner])
     suf_fail_b = _suffix_counts([br_[j].refine_failed for j in inner])
-    cands: list[tuple[int, float, bool]] = []
-    n_bad: list[int] = []
-    n_fail: list[int] = []
+    cands: list[tuple[int, float, bool]] = []   # 単調性は非許容の分率を除いて判定 (admissibility 用)
+    raw_cands: list[tuple[int, float, bool]] = []  # admissibility を一切使わない基準
+    rank: list[tuple[int, int]] = []
     for s in range(0, m + 1):
         tb = sum(fb[:s]) + sum(bb[s:])
-        mono = _is_monotonic(inner, s, fr_, br_, new_phases, bad_f, bad_b)
-        cands.append((s, tb, mono))
-        n_bad.append(pre_bad_f[s] + suf_bad_b[s] if cfg.admissibility else 0)
-        n_fail.append(pre_fail_f[s] + suf_fail_b[s])
-    # 非許容フレームの数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
-    min_bad = min(n_bad)
-    allowed = [c for c in cands if n_bad[c[0]] == min_bad]
-    # admissibility の効きを測る基準 = 失敗だけを避けた bic 最良 (失敗の回避は「動き」に数えない)。
-    #   admissibility=False は旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
+        cands.append((s, tb, _is_monotonic(inner, s, fr_, br_, new_phases, bad_f, bad_b)))
+        raw_cands.append((s, tb, _is_monotonic(inner, s, fr_, br_, new_phases)))
+        # 順位 = (失敗の数, 非許容の数): 失敗した fit (bic=inf) は収束した非許容の fit より常に悪い。
+        #   同数の中で非許容の数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
+        rank.append((pre_fail_f[s] + suf_fail_b[s], pre_bad_f[s] + suf_bad_b[s]))
     if cfg.admissibility:
-        min_fail = min(n_fail)
-        raw_s = _best_candidate([c for c in cands if n_fail[c[0]] == min_fail], cfg)[0]
-    else:
-        raw_s = _best_candidate(cands, cfg)[0]
+        best_rank = min(rank)
+        allowed = [c for c in cands if rank[c[0]] == best_rank]
+        # admissibility の効きを測る基準 = 失敗だけを避けた bic 最良 (admissibility を使わない;
+        #   失敗の回避は「動き」に数えない)
+        min_fail = best_rank[0]
+        raw_s = _best_candidate([c for c in raw_cands if rank[c[0]][0] == min_fail], cfg)[0]
+    else:  # 旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
+        allowed = cands = raw_cands
+        raw_s = _best_candidate(raw_cands, cfg)[0]
     best_s, best_tb, best_mono = _best_candidate(allowed, cfg)
     adm_s = best_s  # 結合ゲートの前 (admissibility だけで動いた所を測る)
 
@@ -294,8 +295,6 @@ def select_crossover(
         phase_onsets = {
             p: _phase_onset(inner, best_s, br_, bad_b, frozenset({p})) for p in sorted(new_phases)
         }
-    present = [j for j in phase_onsets.values() if j is not None]
-    phase_onset = min(present) if present else (None if cfg.admissibility else onset_frame)
     # total_bic は**採用経路**の bic を報告する。`best_tb` は僅差帯の基準点 (raw bic 最小) として
     # 走査中ずっと据え置く必要があるので、報告値とは別物 — 単調性 tie-break や結合ゲートで採用 s が
     # 動いたとき、best_tb をそのまま返すと**棄却した別経路の bic** を渡すことになる。③ は
@@ -308,7 +307,7 @@ def select_crossover(
     return _finish(
         "bic_crossover", adopted_tb, dirs, moved,
         crossover_frame=crossover_frame, onset_frame=onset_frame, monotonic=best_mono,
-        bond_gate=bond_gate, phase_onset_frame=phase_onset, phase_onset_frames=phase_onsets,
+        bond_gate=bond_gate, phase_onset_frames=phase_onsets,
     )
 
 

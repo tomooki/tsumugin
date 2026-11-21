@@ -1218,7 +1218,9 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     列は M9 ``SequentialRietveldResult`` が実際に持つ値のみで構成する: フレーム共通列
     (frame_index/data_path/axis_value/rwp/gof/changepoint/changepoint_reasons/refine_failed/
     **gpx_path** = そのフレームの精密化成果物, 2026-08-20 規定) +
-    相ごと 9 列 (a/b/c/a_esd/b_esd/c_esd/scale/wt_frac/wt_frac_esd)。M2 Trajectory の
+    相ごと 9 列 (a/b/c/a_esd/b_esd/c_esd/scale/wt_frac/wt_frac_esd) + 末尾に project_path / backend /
+    **inadmissible** (M10 の「収束せず」の理由を ``|`` でつないだもの (#290); 空でない行の相分率・格子は
+    結論に使わない。M9 逐次では常に空)。M2 Trajectory の
     ``sigma_source``/lifecycle 3 列 (birth_frame/death_frame/confidence) は**含めない** — M9 の
     フレーム行にはこれらに対応する列が無い (birth は ``appearances`` に別スキーマで出るが
     death/confidence は持たず、フレーム単位の行に相ライフサイクルは自然にマップしない)。無い値を

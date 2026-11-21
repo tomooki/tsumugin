@@ -330,7 +330,7 @@ def _run_anchored_sequential(
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
             ):
-                o = phase_onsets.get(p, onset)  # 相ごとの onset (その相の分率 > 0 の最初)
+                o = phase_onsets.get(p)  # 相ごとの onset (その相の分率 > 0 の最初)
                 if o is not None:
                     onsets[p] = min(onsets.get(p, o), o)
 
@@ -339,7 +339,8 @@ def _run_anchored_sequential(
         assembled[i] if i in assembled else _failed_frame(frames[i], i) for i in range(n)
     )
 
-    # 新相 appearances: 最終経路で非 base 相が初めて現れるフレーム (crossover onset を優先)
+    # 新相 appearances: admissibility 下は使えるフレームで初めて分率 > 0 のフレーム (crossover の onset は
+    #   evidence.onset_from_crossover にだけ使う)。admissibility=False は旧挙動 (crossover の onset を優先)
     appearances = _collect_appearances(
         frame_results, anchors, base_names, onsets, skip_unusable=cfg.admissibility
     )

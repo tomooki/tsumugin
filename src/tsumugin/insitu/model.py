@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Mapping
 
@@ -580,6 +581,7 @@ def phase_reason(kind: str, phase: str, detail: str, axis: "str | None" = None) 
     return f"{kind}:{phase}={detail}"
 
 
+@functools.lru_cache(maxsize=1024)
 def _reason_heads(phase: str) -> tuple[str, ...]:
     """相 ``phase`` に掛かる理由の頭 (`phase_reason` と同じ書式を PHASE_REASON_KINDS から作る)。"""
     heads: list[str] = []

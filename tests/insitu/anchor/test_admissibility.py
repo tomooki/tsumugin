@@ -220,6 +220,8 @@ def test_crossover_keeps_genuine_transition():
     assert choice.crossover_frame == 3 and choice.onset_frame == 4
     assert choice.admissibility == "kept"
     assert choice.rejected == ()
+    off = select_crossover(seg, fwd, bwd, AnchorConfig(admissibility=False))
+    assert off.crossover_frame == 3 and off.moved_frames == () and off.admissibility == ""
 
 
 def test_frame_with_no_admissible_path_is_unconverged_not_silently_best():
@@ -1297,3 +1299,44 @@ def test_reason_heads_follow_the_kinds():
     for kind in PHASE_REASON_KINDS:
         r = phase_reason(kind, "P", "x", axis="b" if kind == "cell_drift" else None)
         assert reason_phase(r, ("P",)) == "P"
+
+
+
+# --- /code-review 第 15 巡 ---------------------------------------------------------------------
+
+def test_failed_fit_is_ranked_below_converged_inadmissible_fits():
+    """前方 frame 1 が失敗・後方 frame 1,2 は収束したが有意でない: 失敗を含む経路 (bic=inf) を採らない。"""
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    weak = dict(wt={"alpha": 0.995, "ghost": 0.005}, wt_esd={"alpha": 0.001, "ghost": 0.001})
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), failed=True), 2: _one(2, 2.0), 3: _one(3, 2.0)})
+    bwd = SegmentPass("backward", {1: _fr(1, 1.0, ("alpha", "ghost"), **weak),
+                                   2: _fr(2, 1.0, ("alpha", "ghost"), **weak), 3: _good_two(3)})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.crossover_frame is None  # 全フレーム後方 (失敗した前方 frame 1 を採らない)
+    assert choice.total_bic < float("inf") and set(choice.unconverged) == {1, 2}
+
+
+def test_raw_baseline_ignores_admissibility_in_the_monotonic_tie_break():
+    """後方は bic が良いが frame 1 のゴーストの分率 (0.9) で非単調。admissibility なしでも単調性の
+    tie-break で s=1 を採る — admissibility の「動き」ではないので moved に出さない。"""
+    inner = [1, 2]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _one(1, 3.0), 2: _one(2, 3.0)})
+    spike = dataclasses.replace(_fr(1, 0.5, ("alpha", "ghost"), size={"alpha": 80.0, "ghost": 1.0}),
+                                phase_fractions={"alpha": 0.1, "ghost": 0.9})
+    later = dataclasses.replace(_fr(2, 0.5, ("alpha", "ghost"), size={"alpha": 80.0, "ghost": 80.0}),
+                                phase_fractions={"alpha": 0.7, "ghost": 0.3})
+    bwd = SegmentPass("backward", {1: spike, 2: later})
+    off = select_crossover(seg, fwd, bwd, AnchorConfig(bic_tie=1e9, admissibility=False))
+    on = select_crossover(seg, fwd, bwd, AnchorConfig(bic_tie=1e9))
+    assert off.crossover_frame == 1 and on.crossover_frame == 1
+    assert on.moved_frames == ()
+
+
+def test_phase_onset_frame_is_the_minimum_of_the_per_phase_onsets():
+    from tsumugin.insitu.anchor.model import CrossoverChoice
+
+    c = CrossoverChoice(None, 0.0, phase_onset_frames={"a": 5, "b": 3, "c": None})
+    assert c.phase_onset_frame == 3
+    assert CrossoverChoice(None, 0.0).phase_onset_frame is None

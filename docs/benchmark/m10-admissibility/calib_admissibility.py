@@ -108,7 +108,8 @@ for wt in WTS:
             "fes2_size_nm": f2.crystallite_size_nm.get("FeS2"),
             "zno_size_nm": f2.crystallite_size_nm.get("ZnO"),
             "fes2_a": f2.refined_cells.get("FeS2", (None,))[0],
-            "reasons": list(frame_inadmissibility(f2, START, cfg)),
+            # M10 と同じ判定範囲: 有意性は争点の相 (FeS2; 単相アンカーには無い) だけ
+            "reasons": list(frame_inadmissibility(f2, START, cfg, significance_phases=frozenset({"FeS2"}))),
         }
         rows.append(row)
         print(json.dumps(row), flush=True)

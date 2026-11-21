@@ -12,7 +12,8 @@
   知らない系統的な背景の合わせ残し。実系列でゴーストが吸っていたもの)。
 - 精密化 (GSAS-II): ZnO 単相と ZnO+FeS2 の 2 相を同じレシピ (scale+背景 6 項 → cell → U,V,W →
   size/mustrain, `bound_size_strain`) で。M10 と同じ固定母数 BIC (`frame_bic`) の差 ΔBIC = 2 相 − 1 相と、
-  2 相側への `frame_inadmissibility` を記録。
+  2 相側への `frame_inadmissibility` を記録 (有意性は M10 と同じく争点の相 FeS2 だけ — コミット済みの行は
+  全相を検めた版で取ったが、ZnO が理由に出た行は 0 件なので結果は同じ)。
 - 再現: `PYTHONPATH=src CAL_MISMATCH=amorphous_hump python docs/benchmark/m10-admissibility/calib_admissibility.py <out>`
   (`CAL_MISMATCH=` で clean)。既定の格子 (6 水準 × 種 4) で `<out>/rows_<条件>.json` を書く。コミット済みの生の行は
   `rows_clean.json` / `rows_amorphous_hump.json`。
