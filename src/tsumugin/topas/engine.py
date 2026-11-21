@@ -841,7 +841,8 @@ def run_topas_rietveld(
         # 【精密化後の構造を CIF で】 (#294): 結果に載せた値を、明示の置き場所 (export_cif_dir)
         #   か保存した成果物の中へ直接書く。どちらも無い解析では組まない (系列 × フレームの
         #   捨てるだけの I/O をしない)。
-        cif_dir = export_cif_dir or out_project
+        #   受理した段が無い解析も組まない (精密化後の値が無い — 出発値を「精密化後」と名乗らない)。
+        cif_dir = (export_cif_dir or out_project) if best_results else ""
         exported_cifs = (
             export_refined_cifs(
                 cif_dir,

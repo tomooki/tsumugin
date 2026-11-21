@@ -74,14 +74,26 @@ def unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
     (`autorietveld.engine`) と TOPAS 経路 (`topas.result_export`) の書き出しが共有する — 同じ相を
     両エンジンで書き出すと同じ名前になる。
     """
+    return next(
+        candidate for candidate in candidate_paths(directory, stem, suffix)
+        if not candidate.exists()
+    )
+
+
+def candidate_paths(directory: "str | Path", stem: str, suffix: str) -> "Iterator[Path]":
+    """名前の候補 ``<stem><suffix>``, ``<stem>-1<suffix>``, ``<stem>-2<suffix>`` … (無限列)。
+
+    ``stem`` は `sanitize_label` でパス安全にする。上書きしない名前の付け方 (`unique_path` /
+    `claim_unique_path` / TOPAS の成果物の中の CIF) が共有する唯一の規則 — 両エンジンで同じ相が
+    同じ名前になる。
+    """
     base = Path(directory)
     safe = sanitize_label(stem)
-    candidate = base / f"{safe}{suffix}"
+    yield base / f"{safe}{suffix}"
     n = 1
-    while candidate.exists():
-        candidate = base / f"{safe}-{n}{suffix}"
+    while True:
+        yield base / f"{safe}-{n}{suffix}"
         n += 1
-    return candidate
 
 
 def claim_unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
@@ -93,17 +105,13 @@ def claim_unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
     失敗する名前も含めて) 次の番号へ進む。呼び出し側は確保したファイルを中身で置き換える
     (失敗したら確保した空のファイルを消す)。
     """
-    base = Path(directory)
-    safe = sanitize_label(stem)
-    n = 0
-    while True:
-        candidate = base / (f"{safe}{suffix}" if n == 0 else f"{safe}-{n}{suffix}")
-        n += 1
+    for candidate in candidate_paths(directory, stem, suffix):
         try:
             with open(candidate, "x", encoding="utf-8"):
                 return candidate
         except FileExistsError:
             continue
+    raise AssertionError("unreachable")  # candidate_paths は無限列
 
 
 @dataclass(frozen=True)
@@ -618,6 +626,7 @@ __all__ = [
     "resolve_run_dir",
     "sanitize_label",
     "series_context",
+    "candidate_paths",
     "claim_unique_path",
     "unique_path",
     "would_save",

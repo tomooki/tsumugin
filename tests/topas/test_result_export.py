@@ -211,7 +211,8 @@ def test_hist_profile_reports_tchz_in_gsas_vocabulary_and_units(
     fake_tc([
         (30.0, {}),
         (20.0, dict(_PROFILE_REFINED)),
-        (15.0, {"axial_h0": 9.62, "ze0": -0.0124}),
+        # 解放したままの TCHZ は S2 でも精密化される (実 tc.exe は値に印を付けて書き直す)
+        (15.0, {**_PROFILE_REFINED, "axial_h0": 9.62, "ze0": -0.0124}),
     ])
     result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES)
 
@@ -246,6 +247,28 @@ def test_hist_profile_refined_and_esd_follow_the_final_document(
     # 換算は線形なので esd も同じ係数で戻る (偽 .out は esd 0.001 を書く)
     assert esd["U"] == pytest.approx(0.001 / GSAS_SIGMA_TO_TCHZ)
     assert esd["X"] == pytest.approx(0.1)
+
+
+def test_a_released_value_topas_did_not_report_finitely_is_nan_not_the_seed(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """解放した TCHZ の値が .out に有限で書かれていない (TOPAS が nan を書いた) とき、文書に残る
+    種を「精密化値」と名乗らない — NaN (② では null)。"""
+    fake_tc([(30.0, {}), (20.0, {k: v for k, v in _PROFILE_REFINED.items() if k != "pkw0_PbSO4"})])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES[:2])
+    profile = result.hist_profile[0]
+    assert math.isnan(profile["W"])
+    assert result.hist_profile_refined[0]["W"] is True
+    assert profile["U"] == pytest.approx(_PROFILE_REFINED["pku0_PbSO4"] / GSAS_SIGMA_TO_TCHZ)
+
+
+def test_no_cif_when_no_stage_was_accepted(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    fake_tc([(None, {})])
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),),
+    )
+    assert dict(result.exported_cifs) == {}
 
 
 def test_unrefined_profile_has_no_esd(fake_tc, synthetic_cif, synthetic_data, tmp_path):

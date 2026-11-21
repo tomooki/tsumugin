@@ -194,7 +194,7 @@ _ZERO_DECL = re.compile(rf"^prm (!?)(ze(\d+)) ({_NUM})")
 _ZERO_CONST = re.compile(rf"^th2_offset = ({_NUM});$")
 
 def _tchz_entries(
-    peak_type: str, carried: "Mapping[str, float]", esds: "Mapping[str, float | None]"
+    peak_type: str, value_of, esds: "Mapping[str, float | None]"  # noqa: ANN001
 ) -> "dict[str, tuple[float, bool, float | None]]":
     """``TCHZ_Peak_Type`` 行 → GSAS のキー → (値, 解放したか, esd)。TCHZ でなければ空。
 
@@ -202,11 +202,11 @@ def _tchz_entries(
     """
     entries: dict[str, "tuple[float, bool, float | None]"] = {}
     for frozen, name, key, literal in _TCHZ_ARG.findall(peak_type):
-        converted = tchz_to_gsas_cw_profile({key: float(carried.get(name, float(literal)))})
+        free = not frozen
+        converted = tchz_to_gsas_cw_profile({key: value_of(name, float(literal), free)})
         if not converted:
             continue  # z
         ((gsas_key, value),) = converted.items()
-        free = not frozen
         esd = esds.get(name) if free else None
         entries[gsas_key] = (
             value,
@@ -227,10 +227,19 @@ def profile_maps(
     ``.out`` (GSAS と同じ 2 状態: 正の su / ``None``)。ゼロ点の値は系列の固定値
     (`HistogramSpec.fixed_zero_deg`) へそのまま渡せる単位。
 
+    **解放したのに有限の精密化値が無い量は NaN** (② では null): 最後に受理した run の ``.out`` に
+    解放した名前の有限値が無い = TOPAS が発散値 (``nan``) を書いた。持ち越し (#218) は非有限を
+    拾わないので、文書には前の値 (種) が残っている — それを「精密化値」と名乗らない。
+
     :param out_text: 最後に受理した run の ``.out`` ("" = 受理した run が無い → esd は全て None)
     """
     carried = doc.carried_values
     esds = named_refined_esds_from_out(out_text) if out_text else {}
+
+    def value_of(name: str, literal: float, free: bool) -> float:
+        if free and out_text and name not in esds:
+            return math.nan
+        return float(carried.get(name, literal))
     profiles: list[dict[str, float]] = []
     refined_rows: list[dict[str, bool]] = []
     esd_rows: list[dict[str, "float | None"]] = []
@@ -243,7 +252,7 @@ def profile_maps(
                 free = not decl.group(1)
                 name = decl.group(2)
                 entries["Zero"] = (
-                    float(carried.get(name, float(decl.group(4)))),
+                    value_of(name, float(decl.group(4)), free),
                     free,
                     esds.get(name) if free else None,
                 )
@@ -254,14 +263,14 @@ def profile_maps(
                 name = axial.group(2)
                 # 軸発散はフィラメント長 [mm] — GSAS の SH/L (無次元) と名乗らない
                 entries[AXIAL_PROFILE_KEY] = (
-                    float(carried.get(name, float(axial.group(3)))),
+                    value_of(name, float(axial.group(3)), free),
                     free,
                     esds.get(name) if free else None,
                 )
         phase_entries = {
             phase.phase_name: _tchz_entries(
                 (hist.phase_terms.get(phase.phase_name) or PhaseHistogramTerms()).peak_type or "",
-                carried,
+                value_of,
                 esds,
             )
             for phase in doc.phases
@@ -327,7 +336,7 @@ def export_refined_cifs(
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import sanitize_label
+    from ..gpxstore import candidate_paths
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -391,10 +400,11 @@ def export_refined_cifs(
                 #   (古い run の同じ相の CIF が新しい INP/.out の横に残らない)。ただし**この run の
                 #   別の相**と同じ名前に畳まれたら (`sanitize_label` の切り詰め・大文字小文字だけの
                 #   違い — Windows は区別しない) ``-1`` … を付ける (別の相の CIF を上書きしない)。
-                stem = sanitize_label(f"{stem_prefix}{name}")
-                path, n = out_dir / f"{stem}.cif", 1
-                while path.name.lower() in used:
-                    path, n = out_dir / f"{stem}-{n}.cif", n + 1
+                path = next(
+                    candidate
+                    for candidate in candidate_paths(out_dir, f"{stem_prefix}{name}", ".cif")
+                    if candidate.name.lower() not in used
+                )
                 tmp.replace(path)
                 used.add(path.name.lower())
             else:
@@ -403,7 +413,10 @@ def export_refined_cifs(
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")
             if tmp is not None:
-                tmp.unlink(missing_ok=True)
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass  # 後始末の失敗でフィットを落とさない (GSAS 経路と同じ)
     return exported
 
 
