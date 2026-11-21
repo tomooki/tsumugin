@@ -27,13 +27,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
 from ..autorietveld.cell_layers import (
-    DISPLACEMENT_LIMIT_MM,
-    REFLECTION_DISPLACEMENT_LIMIT_MM,
     CellLayerStack,
     PhaseAbsorption,
     ResolvedMu,
@@ -53,6 +51,8 @@ __all__ = [
     "cell_displacement_reference_warnings",
     "cell_displacements_from_records",
     "check_cell_layer_specs",
+    "displacement_box_problem",
+    "layer_phase_problems",
     "check_cell_layer_stages",
 ]
 
@@ -89,13 +89,44 @@ def _marker(index: int, term: str, layer: str) -> str:
 # ---------------------------------------------------------------- 入口の検査
 
 
+def layer_phase_problems(stack: "CellLayerStack", phase_names: "Iterable[str]") -> list[str]:
+    """層の相と精密化する相の食い違い (層に存在しない相 / どの層にも属さない相)。
+
+    単発の入口 (`check_cell_layer_specs`, フレームの相) と系列の入口 (`insitu.engine.check_series_layer_phases`,
+    系列の全相) が共有する — 同じ規則を 2 か所に書いて片方だけ直る事故を避ける。
+    """
+    names, owned = set(phase_names), set(stack.phase_layers)
+    problems = []
+    unknown = sorted(owned - names)
+    if unknown:
+        problems.append(
+            f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
+            f"相は {sorted(names)})"
+        )
+    orphans = sorted(names - owned)
+    if orphans:
+        problems.append(
+            f"相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
+            "系統的にずれるので、層の phases に入れてください (純吸収体の層には相を置かなくてよい)"
+        )
+    return problems
+
+
+def displacement_box_problem(stack: "CellLayerStack", geometry: Geometry) -> str:
+    """s₀ が光学系ごとの箱 (#295) の外なら理由 (内なら ``""``)。積み重ねが箱に収まらないときも理由を返す。"""
+    try:
+        return stack.entry_displacement_problem(geometry is not Geometry.BRAGG_BRENTANO)
+    except ValueError as exc:
+        return str(exc)
+
+
 def check_cell_layer_specs(
     histograms: "Sequence[HistogramSpec]", phase_names: "Sequence[str]"
 ) -> None:
     """層の指定を**データを読む前に**検める (設計 §4.3)。該当を 1 度に全部名指す。
 
     :raises TopasInputError: 相が層に属さない / 2 層に属する / 層に存在しない相 / 吸収層との併用 /
-        TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項 / 反射で s₀ が ±2 mm の箱の外 (#295)
+        TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項 / s₀ が光学系ごとの箱の外 (#295)
     """
     names = set(phase_names)
     problems: list[str] = []
@@ -104,19 +135,7 @@ def check_cell_layer_specs(
         if stack is None:
             continue
         where = f"ヒストグラム {index}"
-        owned = stack.phase_layers
-        unknown = sorted(set(owned) - names)
-        if unknown:
-            problems.append(
-                f"{where}: 層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
-                f"相は {sorted(names)})"
-            )
-        orphans = sorted(names - set(owned))
-        if orphans:
-            problems.append(
-                f"{where}: 相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
-                "系統的にずれるので、層の phases に入れてください (純吸収体の層には相を置かなくてよい)"
-            )
+        problems.extend(f"{where}: {p}" for p in layer_phase_problems(stack, names))
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
@@ -131,15 +150,9 @@ def check_cell_layer_specs(
                     f"{where}: 中性子では µ を構造から解けません (X 線の断面積で解くため)。層 {missing} に "
                     "mu_cm を直接与えてください"
                 )
-        if spec.geometry is Geometry.BRAGG_BRENTANO and abs(
-            stack.entry_displacement_mm
-        ) > REFLECTION_DISPLACEMENT_LIMIT_MM:
-            problems.append(
-                f"{where}: 反射の entry_displacement_mm は ±{REFLECTION_DISPLACEMENT_LIMIT_MM} mm の範囲である"
-                f"必要があります: {stack.entry_displacement_mm!r} (反射の -2(s/R)cosθ は 1 次式で、これを超える"
-                "試料高さのずれは取り付けの誤りです; 透過の箱は |s₀|/sinω ≤ "
-                f"{DISPLACEMENT_LIMIT_MM} mm)"
-            )
+        box_problem = displacement_box_problem(stack, spec.geometry)
+        if box_problem:
+            problems.append(f"{where}: {box_problem}")
         if spec.geometry is Geometry.BRAGG_BRENTANO and "profile" in stack.terms_for(False):
             problems.append(
                 f"{where}: 反射の profile 項 (薄層の深さ方向の広がり) は v1 未実装です。terms から profile を"
@@ -380,11 +393,11 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
-        # 箱は光学系ごと (#295): 透過は |s₀|/sinω ≤ 10 mm (1 次式との差が 5e-4° 未満)、反射は狭いまま。
-        box = stack.displacement_box_mm if transmission else REFLECTION_DISPLACEMENT_LIMIT_MM
+        # 箱は光学系ごと (#295): 透過は全層の |s_k| ≤ max(10·sinω, 2) mm (1 次式との差が 5e-4° 未満)、反射は ±2 mm。
+        lo, hi = stack.entry_displacement_bounds(transmission)
         shared.append(Param(
             stack.entry_displacement_mm, refine=False, name=cell_displacement_name(index),
-            minimum=-box, maximum=box,
+            minimum=lo, maximum=hi,
         ))
         if not stack.refine_displacement:
             fixed.add(cell_displacement_name(index))

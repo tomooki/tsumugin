@@ -71,19 +71,26 @@ DEFAULT_TERMS: frozenset[str] = frozenset(CELL_LAYER_TERMS)
 #: 1 つの既定にすると反射では既定のままで必ず拒否される)。
 DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 
-#: 入射面の変位 s₀ の箱 [mm] (設計 §10-3)。当初は Rowles マクロの ±2 mm だったが、透過の operando セルでは
+#: 入射面の変位の箱 [mm] (設計 §10-3)。当初は Rowles マクロの ±2 mm だったが、透過の operando セルでは
 #: 窓の箔が回折計中心から 3.4–3.7 mm 上流にあるのが普通で (#295, 窓と電極の間に電解液のスペースがある)、
 #: 最上流の層から積み重ねを書けなかった。透過のずれの厳密式は正弦定理で sinΔ = (s/R)·sin2θ/sinω なので、
-#: 1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6 (x = s/(R sinω))。誤差を決めるのは**ビーム方向の変位
-#: s/sinω** なので、箱はそれに掛ける (|s₀|/sinω ≤ 10 mm; ω = 90° なら |s₀| ≤ 10 mm)。R = 280 mm なら ω に
-#: よらず 5e-4° 未満 (`tests/autorietveld/test_cell_layers.py` が ω = 15–90° で固定)。
+#: 1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6 (x = s/(R sinω))。誤差を決めるのは**ビーム方向の変位 s/sinω**
+#: なので、透過の箱は**全層の**変位 s_k に |s_k|/sinω ≤ 10 mm を掛ける (`entry_displacement_bounds`)。
+#: R = 280 mm なら ω によらず 5e-4° 未満 (`tests/autorietveld/test_cell_layers.py` が ω = 15–90° で固定)。
+#: 光学系を知らない `CellLayerStack` 自体は |s₀| ≤ この値だけを検める (光学系ごとの箱は
+#: `topas.cell_layers.check_cell_layer_specs` と系列の `insitu.engine.make_runner` が掛ける)。
 DISPLACEMENT_LIMIT_MM = 10.0
 
 #: 反射の s₀ の箱 [mm]。反射の -2(s/R)cosθ は入射側の幾何も動く 1 次式で、透過のような厳密な正弦定理の
 #: 形を持たない。2 mm を超える試料高さのずれは「変位」ではなく取り付けの誤り (`ZERO_POINT_LIMIT_DEG` と
-#: 同じ論法) なので Rowles の箱のまま。光学系は `HistogramSpec` 側にあるので検査は
-#: `topas.cell_layers.check_cell_layer_specs` が行う。
+#: 同じ論法) なので Rowles の箱のまま。透過でも箱がこれより狭くはならない (斜入射 ω < 11.5° で旧 ±2 mm の
+#: 指定を通すため; そこでは 1 次式の誤差は従来どおり)。
 REFLECTION_DISPLACEMENT_LIMIT_MM = 2.0
+
+#: 箱の比較の許容 [mm]。TOPAS の ``.out`` は s₀ を ``%.8f`` で書くので、箱の端に張り付いた精密化値を
+#: 系列の固定値へ戻しても弾かない (10·sin30° = 4.999999999999999 の類も同じ)。
+_BOX_TOLERANCE_MM = 1e-6
+
 
 #: 相があって µ の与え方が未指定の層をこれより厚いと「多孔質電極なら目付量か充填率を」と警告する [mm]。
 #: 集電体の箔は 10–20 µm、電極は 40 µm 以上なので厚みで分けられる (µt で分けると Cu 箔 µt ≈ 0.44 が
@@ -374,12 +381,13 @@ class CellLayerStack:
             raise ValueError(f"{s}.radius_mm は正である必要があります: {self.radius_mm!r}")
         if not 0.0 < _finite(f"{s}.incidence_deg", self.incidence_deg) <= 90.0:
             raise ValueError(f"{s}.incidence_deg は (0, 90] の範囲である必要があります: {self.incidence_deg!r}")
-        box = self.displacement_box_mm
-        if abs(_finite(f"{s}.entry_displacement_mm", self.entry_displacement_mm)) > box:
+        if abs(_finite(f"{s}.entry_displacement_mm", self.entry_displacement_mm)) > (
+            DISPLACEMENT_LIMIT_MM + _BOX_TOLERANCE_MM
+        ):
             raise ValueError(
-                f"{s}.entry_displacement_mm は ±{box:g} mm の範囲である必要があります "
-                f"(精密化の箱 = ビーム方向の変位 |s₀|/sinω ≤ {DISPLACEMENT_LIMIT_MM} mm; "
-                f"ω = {self.incidence_deg}°): {self.entry_displacement_mm!r}"
+                f"{s}.entry_displacement_mm は ±{DISPLACEMENT_LIMIT_MM:g} mm の範囲である必要があります "
+                f"(光学系ごとの箱はさらに狭い: 透過 |s_k|/sinω ≤ {DISPLACEMENT_LIMIT_MM:g} mm・"
+                f"反射 ±{REFLECTION_DISPLACEMENT_LIMIT_MM:g} mm): {self.entry_displacement_mm!r}"
             )
         if not isinstance(self.refine_displacement, bool):
             raise ValueError(f"{s}.refine_displacement は真偽値である必要があります: {self.refine_displacement!r}")
@@ -393,13 +401,42 @@ class CellLayerStack:
                 raise ValueError(f"{s}.terms が空です (補正を掛けないなら cell_layers 自体を外してください)")
             object.__setattr__(self, "terms", frozenset(self.terms))
 
-    @property
-    def displacement_box_mm(self) -> float:
-        """透過の s₀ の箱 [mm] = ``DISPLACEMENT_LIMIT_MM``·sinω (1 次式の誤差はビーム方向の変位 s/sinω で決まる)。
+    def entry_displacement_bounds(self, transmission: bool) -> tuple[float, float]:
+        """光学系ごとの s₀ の箱 ``(lo, hi)`` [mm] (#295)。TOPAS の ``min``/``max`` と入口の検査が共有する。
 
-        反射の箱 (:data:`REFLECTION_DISPLACEMENT_LIMIT_MM`) は光学系を知る `check_cell_layer_specs` が掛ける。
+        透過: 全層の変位 s_k = s₀ − D_k (D_k = 上流の層厚の和) が |s_k| ≤ box に入る範囲、
+        box = max(``DISPLACEMENT_LIMIT_MM``·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)。1 次式の誤差は
+        ビーム方向の変位 s/sinω で決まり、下流の層ほど s₀ から離れるので最下流の層で測る。負側は旧 ±2 mm
+        より狭めない。反射: ±``REFLECTION_DISPLACEMENT_LIMIT_MM`` (従来どおり s₀ だけ)。
+
+        :raises ValueError: 積み重ねが厚すぎて箱に収まる s₀ が無い
         """
-        return DISPLACEMENT_LIMIT_MM * math.sin(math.radians(self.incidence_deg))
+        if not transmission:
+            return (-REFLECTION_DISPLACEMENT_LIMIT_MM, REFLECTION_DISPLACEMENT_LIMIT_MM)
+        box = max(
+            DISPLACEMENT_LIMIT_MM * math.sin(math.radians(self.incidence_deg)),
+            REFLECTION_DISPLACEMENT_LIMIT_MM,
+        )
+        depth = sum(layer.thickness_mm for layer in self.layers[:-1])
+        lo, hi = min(-box + depth, -REFLECTION_DISPLACEMENT_LIMIT_MM), box
+        if lo > hi:
+            raise ValueError(
+                f"CellLayerStack: 積み重ねが厚すぎて ({depth:g} mm) 全層の変位が箱 ±{box:g} mm に収まりません"
+            )
+        return (lo, hi)
+
+    def entry_displacement_problem(self, transmission: bool) -> str:
+        """s₀ が光学系ごとの箱の外なら理由 (内なら ``""``)。"""
+        lo, hi = self.entry_displacement_bounds(transmission)
+        s0 = self.entry_displacement_mm
+        if lo - _BOX_TOLERANCE_MM <= s0 <= hi + _BOX_TOLERANCE_MM:
+            return ""
+        optics = (
+            f"透過 (ω = {self.incidence_deg:g}°; 全層の変位 |s_k| ≤ max({DISPLACEMENT_LIMIT_MM:g}·sinω, "
+            f"{REFLECTION_DISPLACEMENT_LIMIT_MM:g}) mm)" if transmission else
+            "反射 (-2(s/R)cosθ は 1 次式で、これを超える試料高さのずれは取り付けの誤り)"
+        )
+        return f"entry_displacement_mm = {s0!r} が {optics} の箱 [{lo:.4g}, {hi:.4g}] mm の外です"
 
     def terms_for(self, transmission: bool) -> frozenset[str]:
         """実際に掛ける項 (明示が無ければ光学系ごとの既定)。"""

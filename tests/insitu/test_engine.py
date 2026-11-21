@@ -1701,3 +1701,34 @@ def test_series_cell_layers_phase_outside_every_layer_is_refused_at_construction
 def test_series_cell_layers_bare_string_phase_names_are_named_as_such(monkeypatch):
     with pytest.raises(ValueError, match="裸の文字列"):
         _series_runner(monkeypatch, series_phase_names="mono")
+
+
+def test_series_cell_layers_reflection_box_is_checked_at_construction(monkeypatch):
+    """反射の ±2 mm (#295) は光学系を知る make_runner で回す前に止める (フレームごとに止まらせない)。"""
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.errors import TopasInputError
+    from tsumugin.insitu.engine import make_runner
+
+    _capture_topas(monkeypatch)
+    stack = replace(_series_stack(), entry_displacement_mm=3.0)
+    kw = dict(backend="topas", instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+              cell_layers=stack, series_phase_names=["mono", "cubic", "tetra", "Al"])
+    with pytest.raises(TopasInputError, match="反射"):
+        make_runner(geometry=Geometry.BRAGG_BRENTANO, **kw)
+    make_runner(geometry=Geometry.DEBYE_SCHERRER, **kw)  # 透過なら 3 mm は箱の内
+
+
+def test_sequential_refuses_phase_id_with_cell_layers_before_any_frame(monkeypatch):
+    """① の入口でも自動同定と層補正の併用を止める (途中の試行で系列ごと落ちる前に)。"""
+    from tsumugin.insitu import SequentialConfig, run_sequential_rietveld
+    from tsumugin.insitu.model import PhaseIdConfig
+
+    runner, captured = _series_runner(monkeypatch)
+    frames = [FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0)]
+    phases = [PhaseSpec(structure_path="mono.cif", phase_name="mono")]
+    with pytest.raises(ValueError, match="phase_id"):
+        run_sequential_rietveld(frames, phases, config=SequentialConfig(
+            phase_id=PhaseIdConfig(elements=("K", "Mn", "Fe", "C", "N"))), runner=runner)
+    assert "histograms" not in captured

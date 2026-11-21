@@ -877,7 +877,7 @@ def sequential_rietveld(
           **相の出入りする系列**では電極層の ``phases`` に系列の全相を書く — 各フレームではその相集合に
           いる相だけに補正が掛かる (#289)。層の相と ``initial_phases`` の全相名は一致させる (層に無い相・
           相に無い層の相はどちらも error dict)。``phase_id`` (自動同定) とは併用できない (自動で入る相を
-          層に書けない)。``entry_displacement_mm`` の箱は透過 |s₀|/sinω ≤ 10 mm / 反射 ±2 mm (#295)
+          層に書けない)。``entry_displacement_mm`` の箱は透過は全層の変位 |s_k| ≤ max(10·sinω, 2) mm / 反射 ±2 mm (#295)
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``
@@ -892,7 +892,7 @@ def sequential_rietveld(
     :param phase_finder: 新相探索器 (注入可能、既定 MP 駆動)
     :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``
     """
-    from ..insitu.engine import run_sequential_rietveld
+    from ..insitu.engine import check_phase_id_with_cell_layers, run_sequential_rietveld
 
     # 【レンジ検証を縮退契約に載せる】: 旧実装は `two_theta_limits[0]` を直接引いており、1 要素等の
     #   取り違えで IndexError が MCP 境界を貫いていた (error dict へ縮退する契約に反する)。
@@ -917,18 +917,12 @@ def sequential_rietveld(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
-            if pid is not None and pid.elements and instrument.get("cell_layers") is not None:
-                # 自動同定で入る相 (MP 由来の名前) は事前に層へ書けず、層の相の綴りは initial_phases
-                # に対して検めるので先回りも書けない — 系列の途中で相を試した瞬間に止まる (#289)。
-                raise ValueError(
-                    "phase_id (新相の自動同定) と instrument.cell_layers は併用できません — 自動で入る相は"
-                    "どの層にも属さず、試行の時点で系列が止まります。相が分かっているなら initial_phases に"
-                    "入れて層に書き、phase_id を外してください"
-                )
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
                 series_phase_names=[p.phase_name for p in phase_specs],
             )
+        # ① の入口でも止まるが、run_sequential_rietveld は try の外なので ② はここで縮退させる。
+        check_phase_id_with_cell_layers(pid, runner)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # AttributeError も捕捉 (F-final-1 安全網): 深い入れ子のゴミ (例 z_formula: "x") は
         # `.items()`/`.get()` で AttributeError になる — ② は例外を送出しない。

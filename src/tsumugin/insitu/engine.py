@@ -248,6 +248,7 @@ def run_sequential_rietveld(
     """
 
     config = config or SequentialConfig()
+    check_phase_id_with_cell_layers(config.phase_id, runner)
     ledger = ledger if ledger is not None else Ledger()
     # 【系列で run ディレクトリを 1 つ共有する】: 文脈は「置き場所と名前」だけを運ぶ側路で、
     #   物理には影響しない (`gpxstore` の説明を参照)。無効化時も文脈は張る (enabled=False) —
@@ -1059,9 +1060,9 @@ def check_series_layer_phases(
     系列ではフレームごとに層をそのフレームの相集合へ絞る (`CellLayerStack.restricted_to`) ため、
     層に書いた相がフレームにいないことは誤りではなくなる。その代わり綴り違いがフレームごとには
     見えなくなるので、系列で使いうる全相名に対して 1 度だけ検める (無言の no-op を作らない)。
-
     逆向き (系列の相がどの層にも属さない) も同じ時点で止める — フレームの中で初めて見つかると、
-    それまでに回したアンカー/区間の精密化が無駄になる。
+    それまでに回したアンカー/区間の精密化が無駄になる。規則そのものは単発の入口と共有する
+    (`topas.cell_layers.layer_phase_problems`)。
 
     :raises ValueError: ``cell_layers`` があるのに ``series_phase_names`` が無い / 裸の文字列
     :raises TopasInputError: 層の相が ``series_phase_names`` に無い / 系列の相がどの層にも属さない
@@ -1079,23 +1080,30 @@ def check_series_layer_phases(
             f"{series_phase_names!r}"
         )
     from ..errors import TopasInputError
+    from ..topas.cell_layers import layer_phase_problems
 
-    names, owned = set(series_phase_names), set(cell_layers.phase_layers)
-    problems = []
-    unknown = sorted(owned - names)
-    if unknown:
-        problems.append(
-            f"層に系列のどの相にも無い相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
-            f"系列の相は {sorted(names)})"
-        )
-    orphans = sorted(names - owned)
-    if orphans:
-        problems.append(
-            f"系列の相 {orphans} がどの層にも属していません (その相が出るフレームで止まるため、回す前に"
-            "止めます)。層の phases に入れてください"
-        )
+    problems = layer_phase_problems(cell_layers, series_phase_names)
     if problems:
-        raise TopasInputError("cell_layers の指定を受け付けられません — " + "; ".join(problems))
+        raise TopasInputError(
+            "cell_layers の指定を受け付けられません (系列の全相に対する検査) — " + "; ".join(problems)
+        )
+
+
+def check_phase_id_with_cell_layers(phase_id: "PhaseIdConfig | None", runner: object) -> None:
+    """新相の自動同定 (``phase_id``) と電池セルの層補正 (``cell_layers``) の併用を回す前に止める (#289)。
+
+    自動同定で入る相 (MP 由来の名前) は事前に層へ書けず、層の相は系列の全相名に対して検めるので先回りも
+    書けない。併用すると系列の途中で相を試した瞬間に `check_cell_layer_specs` が止まり、それまでの
+    フレームの精密化が失われる。runner は `make_runner` が ``_cell_layers`` を自己申告する。
+
+    :raises ValueError: ``phase_id`` が有効で runner が ``cell_layers`` を持つ
+    """
+    if phase_id is None or not phase_id.enabled or getattr(runner, "_cell_layers", None) is None:
+        return
+    raise ValueError(
+        "phase_id (新相の自動同定) と cell_layers は併用できません — 自動で入る相はどの層にも属さず、"
+        "試行の時点で系列が止まります。出る相が分かっているなら初期相と層に書き、phase_id を外してください"
+    )
 
 
 def make_runner(
@@ -1177,6 +1185,15 @@ def make_runner(
     build = resolve_recipe_builder(key)
     check_series_cell_layers(cell_layers)
     check_series_layer_phases(cell_layers, series_phase_names)
+    if cell_layers is not None:
+        # 光学系ごとの箱 (#295) も回す前に (反射の ±2 mm は光学系を知るここでしか掛けられない)。
+        from ..autorietveld.model import Geometry
+        from ..errors import TopasInputError
+        from ..topas.cell_layers import displacement_box_problem
+
+        box_problem = displacement_box_problem(cell_layers, Geometry(geometry))
+        if box_problem:
+            raise TopasInputError(f"系列に配る cell_layers の {box_problem}")
 
     import tempfile
 
@@ -1209,6 +1226,8 @@ def make_runner(
     # 照合用の自己申告 (`make_gsas_runner` と同じ): 拘束は消費しない (無効な設定か None のみ)。
     runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
     runner._backend = key  # type: ignore[attr-defined]
+    # 自動同定との併用検査 (`check_phase_id_with_cell_layers`) が読む自己申告。
+    runner._cell_layers = cell_layers  # type: ignore[attr-defined]
     # 【フレーム並列してよい】 (#249): フレームごとに別の作業ディレクトリ (TemporaryDirectory) と
     #   別の tc.exe プロセスで回るので、独立な精密化を並列にしてよい (`insitu._parallel`)。
     runner._parallel_safe = True  # type: ignore[attr-defined]
