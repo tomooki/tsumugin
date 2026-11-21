@@ -852,7 +852,9 @@ def run_topas_rietveld(
                 cif_dir,
                 phases,
                 doc,
-                refined_cells=refined_cells,
+                # 格子はこの fit の記録から組めた相だけ (`refined_cells` は記録が無い・発散した相を
+                #   参照格子/出発値で埋める — それを「精密化後」の CIF に書かない)
+                refined_cells=_cells_from_this_fit(records, doc, refined_cells),
                 atom_coords=atom_coords,
                 atom_occupancy=atom_occupancy,
                 atom_uiso=atom_uiso,
@@ -928,6 +930,29 @@ def run_topas_rietveld(
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
         )
+
+
+def _cells_from_this_fit(
+    records: TopasRecords,
+    doc: TopasDocument,
+    refined_cells: "Mapping[str, Sequence[float]]",
+) -> "dict[str, Sequence[float]]":
+    """``refined_cells`` のうち、独立な軸が全てこの fit の ``cell`` レコード (有限値) から来た相だけ。
+
+    `refined_cells_from_records` は記録の無い相・発散して記録が落ちた軸を参照格子や出発値で埋める
+    (validity が「取れなかった」と「動かなかった」を区別するため)。精密化後の構造として CIF に
+    書くのは、TOPAS がこの fit で値を返した格子だけにする。
+    """
+    cells = records.keyed.get("cell", {})
+    out: dict[str, Sequence[float]] = {}
+    for phase in doc.phases:
+        name = phase.phase_name
+        independent = [axis for axis, param in phase.cell.items() if not param.is_reference]
+        if name in refined_cells and independent and all(
+            f"{name}/{axis}" in cells for axis in independent
+        ):
+            out[name] = refined_cells[name]
+    return out
 
 
 def _in_project(path: str, project: str) -> str:
