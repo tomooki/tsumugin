@@ -798,6 +798,7 @@ def run_topas_rietveld(
         )
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
+        cell_esd = _cell_esd_map(records, doc)
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
@@ -868,6 +869,10 @@ def run_topas_rietveld(
                 atom_coords=atom_coords,
                 atom_occupancy=atom_occupancy,
                 atom_uiso=atom_uiso,
+                cell_esd=cell_esd,
+                coord_esd=atom_coord_esd,
+                occupancy_esd=atom_occupancy_esd,
+                uiso_esd=atom_uiso_esd,
                 ledger=ledger,
                 stem_prefix="" if export_cif_dir else "refined_",
                 overwrite=not export_cif_dir,
@@ -885,7 +890,9 @@ def run_topas_rietveld(
         # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —
         #   run の無い段 (rwp=inf) は必ず revert される (`stagepolicy.decide_stage`) ので、文書の
         #   解放の印は best_out を書いた run のもの。.out の走査は 1 回。
-        refined_esds = named_refined_esds_from_out(best_out) if best_out else None
+        # 受理した run があれば、.out が空でも判定する (空 = 有限の精密化値が 1 つも無い — 解放した
+        #   項を種の値のまま「精密化値」と名乗らない)。
+        refined_esds = named_refined_esds_from_out(best_out) if best_stage is not None else None
         preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, refined_esds)
         profiles = profile_maps(doc, refined_esds)
         diverged_warnings = _diverged_value_warnings(profiles, crystallite_size_nm)
@@ -912,7 +919,7 @@ def run_topas_rietveld(
             phase_fractions=phase_fractions,
             phase_weight_fractions=weight_fractions,
             phase_weight_fraction_esd=weight_fraction_esd,
-            cell_esd=_cell_esd_map(records, doc),
+            cell_esd=cell_esd,
             atom_coords=atom_coords,
             atom_coord_esd=atom_coord_esd,
             atom_occupancy=atom_occupancy,

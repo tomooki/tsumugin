@@ -380,6 +380,10 @@ def export_refined_cifs(
     atom_coords: "Mapping[str, Mapping[str, Sequence[float]]]",
     atom_occupancy: "Mapping[str, Mapping[str, float]]",
     atom_uiso: "Mapping[str, Mapping[str, float]]",
+    cell_esd: "Mapping[str, Sequence[float | None]] | None" = None,
+    coord_esd: "Mapping[str, Mapping[str, Sequence[float | None]]] | None" = None,
+    occupancy_esd: "Mapping[str, Mapping[str, float | None]] | None" = None,
+    uiso_esd: "Mapping[str, Mapping[str, float | None]] | None" = None,
     ledger: object | None = None,
     stem_prefix: str = "",
     overwrite: bool = False,
@@ -396,11 +400,10 @@ def export_refined_cifs(
     「精密化後」と名乗らない)。書き出しの失敗はフィットを落とさない (GSAS 経路と同じ規律; 台帳の
     行は TOPAS の他の行と同じ ``m12_`` 接頭辞 — GSAS は ``m7_cif_export_error``)。
     """
-    import uuid
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import candidate_paths, publish_written, replace_with_retry
+    from ..gpxstore import candidate_paths, publish_to, publish_written
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -418,7 +421,6 @@ def export_refined_cifs(
     used: set[str] = set()  # この run が書いた名前 (小文字; overwrite のとき相どうしで衝突させない)
     for spec in specs:
         name = spec.phase_name
-        tmp: "Path | None" = None
         try:
             phase = phases[name]
             source = read_structure_cif(spec.structure_path)
@@ -453,34 +455,49 @@ def export_refined_cifs(
                 # 精密化と同じ供給元 (`engine._build_document` も `source_symops` を使う)。
                 symops=source_symops(source)[1],
             )
-            def write(target: Path, structure=structure, name=name) -> None:
-                write_gsas_cif(structure, target, phase_name=name)
+            def write(target: Path, structure=structure, name=name, phase=phase) -> None:
+                # 標準不確かさも書く (esd を伴わない精密化値は出版できない; GSAS の export_CIF と同じ)
+                write_gsas_cif(
+                    structure, target, phase_name=name,
+                    cell_esd=(cell_esd or {}).get(name),
+                    atom_esd=_atom_esds(name, phase, coord_esd, occupancy_esd, uiso_esd),
+                )
 
             if overwrite:
                 # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
                 #   (古い run の同じ相の CIF が新しい INP/.out の横に残らない)。ただし**この run の
                 #   別の相**と同じ名前に畳まれたら (`sanitize_label` の切り詰め・大文字小文字だけの
                 #   違い — Windows は区別しない) ``-1`` … を付ける (別の相の CIF を上書きしない)。
-                #   一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)。
-                path = next(
+                #   一時ファイルに書いてから置き換える (`gpxstore.publish_to` — 書きかけを残さない)。
+                path = publish_to(write, next(
                     candidate
                     for candidate in candidate_paths(out_dir, f"{stem_prefix}{name}", ".cif")
                     if candidate.name.lower() not in used
-                )
-                tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.partial")
-                write(tmp)
-                replace_with_retry(tmp, path)  # 開いている閲覧ソフト・ウイルス対策の一瞬の掴み
+                ))
                 used.add(path.name.lower())
             else:
                 # 書き終えてから名前を原子的に確保して移す (並行する fit と上書きし合わない; GSAS と共有)
                 path = publish_written(write, out_dir, f"{stem_prefix}{name}", ".cif")
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
-            fail(name, f"{type(exc).__name__}: {exc}")
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass  # 後始末の失敗でフィットを落とさない (GSAS 経路と同じ)
+            fail(name, f"{type(exc).__name__}: {exc}")  # 一時ファイルの後始末は gpxstore 側
     return exported
 
+
+def _atom_esds(
+    name: str,
+    phase: object,
+    coord_esd: "Mapping[str, Mapping[str, Sequence[float | None]]] | None",
+    occupancy_esd: "Mapping[str, Mapping[str, float | None]] | None",
+    uiso_esd: "Mapping[str, Mapping[str, float | None]] | None",
+) -> "dict[str, tuple[float | None, ...]]":
+    """原子ラベル → (x, y, z, occ, Uiso) の esd (結果の欄と同じ値。無いものは None)。"""
+    out: dict[str, tuple["float | None", ...]] = {}
+    for site in phase.sites:  # type: ignore[attr-defined]
+        xyz = tuple((coord_esd or {}).get(name, {}).get(site.label) or (None, None, None))
+        out[site.label] = (
+            *xyz,
+            (occupancy_esd or {}).get(name, {}).get(site.label),
+            (uiso_esd or {}).get(name, {}).get(site.label),
+        )
+    return out

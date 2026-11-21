@@ -571,17 +571,33 @@ def _microstructure_items(
 def _profile_items(
     a: AutoRietveldResult, b: AutoRietveldResult, tol: AgreementTolerances
 ) -> list[ParameterAgreement]:
-    out: list[ParameterAgreement] = []
+    # ヒストグラムの値 + 相ごとの値 (TOPAS は TCHZ を相ごとに持ち、相で値が違うと U..Y は
+    #   `phase_profile` にしか無い — #294。比べないと多相の TOPAS fit のプロファイルが一致判定から抜ける)
+    blocks: list[tuple[str, Mapping, Mapping, Mapping, Mapping, Mapping, Mapping]] = []
     for h, (pa, pb) in enumerate(zip(a.hist_profile, b.hist_profile)):
-        ea = a.hist_profile_esd[h] if h < len(a.hist_profile_esd) else {}
-        eb = b.hist_profile_esd[h] if h < len(b.hist_profile_esd) else {}
-        ra = a.hist_profile_refined[h] if h < len(a.hist_profile_refined) else {}
-        rb = b.hist_profile_refined[h] if h < len(b.hist_profile_refined) else {}
+        blocks.append((
+            f"hist{h}", pa, pb,
+            a.hist_profile_esd[h] if h < len(a.hist_profile_esd) else {},
+            b.hist_profile_esd[h] if h < len(b.hist_profile_esd) else {},
+            a.hist_profile_refined[h] if h < len(a.hist_profile_refined) else {},
+            b.hist_profile_refined[h] if h < len(b.hist_profile_refined) else {},
+        ))
+    for phase in sorted(set(a.phase_profile) & set(b.phase_profile)):
+        for hkey in sorted(set(a.phase_profile[phase]) & set(b.phase_profile[phase])):
+            blocks.append((
+                f"{phase}.{hkey}", a.phase_profile[phase][hkey], b.phase_profile[phase][hkey],
+                a.phase_profile_esd.get(phase, {}).get(hkey, {}),
+                b.phase_profile_esd.get(phase, {}).get(hkey, {}),
+                a.phase_profile_refined.get(phase, {}).get(hkey, {}),
+                b.phase_profile_refined.get(phase, {}).get(hkey, {}),
+            ))
+    out: list[ParameterAgreement] = []
+    for prefix, pa, pb, ea, eb, ra, rb in blocks:
         for key in sorted(set(pa) & set(pb)):
             x, y = float(pa[key]), float(pb[key])
             denom = max(abs(x), abs(y), 1e-12)
             item = _verdict(
-                PROFILE, f"hist{h}.{key}", x, y, ea.get(key), eb.get(key),
+                PROFILE, f"{prefix}.{key}", x, y, ea.get(key), eb.get(key),
                 abs(x - y) / denom, tol.profile_rel_floor, tol.k_esd,
             )
             # 【解放の非対称】: 片方だけが解放した項は「凍結していた」であって

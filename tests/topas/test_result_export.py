@@ -432,15 +432,82 @@ def test_refined_structure_is_exported_as_cif_in_the_project(
     assert path.parent == Path(result.project_path), "成果物 (プロジェクト) の外に書いた"
     structure = read_structure_cif(path)
     # 結果に載せた値と同じものが CIF に入る (結果と CIF が食い違わない)
-    assert structure.a == pytest.approx(result.refined_cells["PbSO4"][0], abs=1e-6)
+    # 値は esd の桁に丸めて書かれる (偽 .out の esd = 0.001 → 小数 4 桁)
+    assert structure.a == pytest.approx(result.refined_cells["PbSO4"][0], abs=1e-4)
     atoms = {atom.label: atom for atom in structure.atoms}
-    assert atoms["Pb"].x == pytest.approx(0.18790, abs=1e-5)
-    assert atoms["O1"].z == pytest.approx(0.80123, abs=1e-5)
+    assert atoms["Pb"].x == pytest.approx(0.18790, abs=1e-4)
+    assert atoms["O1"].z == pytest.approx(0.80123, abs=1e-4)
     assert atoms["Pb"].uiso == pytest.approx(result.atom_uiso["PbSO4"]["Pb"], abs=1e-5)
     assert atoms["Pb"].type_symbol == "Pb"
     # 対称は入力 CIF のまま (P1 に展開しない)
     assert structure.spacegroup_hm.replace(" ", "") == "Pnma"
     assert len(structure.symops) == 4
+
+
+def test_exported_cif_carries_the_standard_uncertainties(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """esd を伴わない精密化値は出版できない — 結果の esd を ``value(su)`` で CIF にも書く。"""
+    fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821, "PbSO4_Pb_x": 0.18790})])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES)
+    text = Path(result.exported_cifs["PbSO4"]).read_text(encoding="utf-8")
+    # 偽 .out の esd は 0.001 → 先頭が 1 なので 2 桁の su
+    assert "_cell_length_a 8.4821(10)" in text
+    pb = next(line for line in text.splitlines() if line.startswith("Pb "))
+    assert "0.1879(10)" in pb
+    # 読み手は括弧を捨てて読む (往復できる)
+    assert read_structure_cif(result.exported_cifs["PbSO4"]).a == pytest.approx(8.4821)
+
+
+def test_su_notation_follows_the_crystallographic_rule():
+    from tsumugin.autorietveld.cif_normalize import _su_token
+
+    assert _su_token(8.482064, 0.000074) == "8.48206(7)"   # 先頭 7 → 1 桁
+    assert _su_token(8.482064, 0.00012) == "8.48206(12)"   # 先頭 1 → 2 桁
+    assert _su_token(0.18790, 0.0004) == "0.1879(4)"
+    assert _su_token(12.3, 2.5) == "12(2)"  # 偶数丸め (Python の round)
+    assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
+    assert _su_token(0.25, None) is None
+
+
+def test_an_accepted_run_with_an_empty_out_reports_released_values_as_diverged(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """受理した run の .out が空 (書きかけ等) でも、解放した項を種の値のまま「精密化値」と名乗らない。"""
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        class R:
+            pass
+
+        run = R()
+        run.out_text = ""
+        run.results_text = "r_wp\t20.0\ngof\t1.5\n"
+        run.stdout = ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES[:2])
+    assert math.isnan(result.hist_profile[0]["U"])
+
+
+def test_publish_unique_reports_the_move_failure_even_if_the_claim_cannot_be_removed(
+    tmp_path, monkeypatch
+):
+    """移動も確保したファイルの削除も掴まれて失敗するとき、元の (移動の) 例外を上げる。"""
+    from tsumugin import gpxstore
+
+    tmp = tmp_path / "w.partial"
+    tmp.write_text("mine", encoding="ascii")
+
+    def locked_replace(source, target, attempts=5):
+        raise PermissionError("move locked")
+
+    def locked_unlink(self, missing_ok=False):
+        raise PermissionError("unlink locked")
+
+    monkeypatch.setattr(gpxstore, "replace_with_retry", locked_replace)
+    monkeypatch.setattr(Path, "unlink", locked_unlink)
+    with pytest.raises(PermissionError, match="move locked"):
+        gpxstore.publish_unique(tmp, tmp_path, "X", ".cif")
 
 
 def test_export_cif_dir_writes_there_like_the_gsas_path(
@@ -973,13 +1040,20 @@ def test_real_profile_matches_the_out_file(real_pbso4):
 def test_real_cif_matches_the_out_file(real_pbso4):
     result, out_text = real_pbso4
     structure = read_structure_cif(result.exported_cifs["PbSO4"])
-    assert structure.a == pytest.approx(_out_value(out_text, "PbSO4_a"), abs=1e-6)
-    assert structure.c == pytest.approx(_out_value(out_text, "PbSO4_c"), abs=1e-6)
+    # CIF は value(su) で書く — 値は esd の桁に丸まるので、.out との差は esd 以内
+    cell_esd = result.cell_esd["PbSO4"]
+    assert structure.a == pytest.approx(_out_value(out_text, "PbSO4_a"), abs=cell_esd[0])
+    assert structure.c == pytest.approx(_out_value(out_text, "PbSO4_c"), abs=cell_esd[2])
     atoms = {atom.label: atom for atom in structure.atoms}
-    assert atoms["O3"].y == pytest.approx(_out_value(out_text, "PbSO4_O3_y"), abs=1e-5)
-    assert atoms["Pb"].uiso == pytest.approx(
-        _out_value(out_text, "PbSO4_Pb_beq") / (8 * math.pi**2), abs=1e-5
+    assert atoms["O3"].y == pytest.approx(
+        _out_value(out_text, "PbSO4_O3_y"), abs=result.atom_coord_esd["PbSO4"]["O3"][1]
     )
+    assert atoms["Pb"].uiso == pytest.approx(
+        _out_value(out_text, "PbSO4_Pb_beq") / (8 * math.pi**2),
+        abs=result.atom_uiso_esd["PbSO4"]["Pb"],
+    )
+    text = Path(result.exported_cifs["PbSO4"]).read_text(encoding="utf-8")
+    assert "_cell_length_a 8.48" in text and "(" in text.split("_cell_length_a")[1].split()[0]
 
 
 _M7 = _DATA / "m7" / "cwcombined"

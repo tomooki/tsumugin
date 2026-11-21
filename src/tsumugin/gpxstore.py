@@ -136,9 +136,36 @@ def publish_unique(tmp: "str | Path", directory: "str | Path", stem: str, suffix
     try:
         replace_with_retry(Path(tmp), candidate)
     except BaseException:
-        candidate.unlink(missing_ok=True)
+        _unlink_quietly(candidate)  # 掴まれていて消せなくても、元の (移動の) 例外を上げる
         raise
     return candidate
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def publish_to(write: "Callable[[Path], object]", target: "str | Path") -> Path:
+    """``write(一時パス)`` で書き、**名前の決まった** ``target`` へ置き換える (上書きする)。
+
+    成果物の中の CIF のように名前が相で決まり、回し直しで上書きしたい書き出し用。一時名は書き手
+    ごとに一意 (umask に従う普通のファイル)、移動は `replace_with_retry`、失敗したら一時ファイルを
+    消して例外を上げる — `publish_written` と同じ手順で、違いは名前の決め方だけ。
+    """
+    import uuid
+
+    target = Path(target)
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
+    try:
+        write(tmp)
+        replace_with_retry(tmp, target)
+    except BaseException:
+        _unlink_quietly(tmp)
+        raise
+    return target
 
 
 def replace_with_retry(source: Path, target: Path, attempts: int = 5) -> None:
@@ -172,10 +199,7 @@ def publish_written(
         write(tmp)
         return publish_unique(tmp, directory, stem, suffix)
     except BaseException:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _unlink_quietly(tmp)
         raise
 
 
@@ -693,6 +717,7 @@ __all__ = [
     "series_context",
     "candidate_paths",
     "claim_unique_path",
+    "publish_to",
     "publish_unique",
     "publish_written",
     "replace_with_retry",

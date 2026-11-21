@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -288,8 +289,30 @@ def _read_atom_loop(lines: list[str]) -> list[Atom]:
     return atoms
 
 
-def write_gsas_cif(structure: Structure, out_path: str | Path, *, phase_name: str = "phase") -> Path:
+def _su_token(value: float, su: "float | None") -> "str | None":
+    """``value(su)`` の結晶学の表記 (su の先頭が 1 なら 2 桁、それ以外は 1 桁)。su が無い・0 以下・
+    非有限なら None (呼び出し側の既定の書式 — 0 は「対称で厳密に固定」で、括弧を付けない)。"""
+    if su is None or not math.isfinite(su) or su <= 0.0 or not math.isfinite(value):
+        return None
+    exponent = math.floor(math.log10(su))
+    digits = max(-exponent + (1 if su / 10.0**exponent < 2.0 else 0), 0)
+    return f"{value:.{digits}f}({round(su * 10.0**digits)})"
+
+
+def write_gsas_cif(
+    structure: Structure,
+    out_path: str | Path,
+    *,
+    phase_name: str = "phase",
+    cell_esd: "Sequence[float | None] | None" = None,
+    atom_esd: "Mapping[str, Sequence[float | None]] | None" = None,
+) -> Path:
     """:class:`Structure` を GSAS-II が確実に読む単一ブロック最小 CIF へ書き出す。🔵
+
+    :param cell_esd: (a,b,c,α,β,γ) の標準不確かさ。与えると ``8.4821(1)`` の表記で書く (精密化後の
+        構造の書き出し, #294 — esd を伴わない精密化値は出版できない)。None・0 (対称で固定) の項は値だけ
+    :param atom_esd: 原子ラベル → (x, y, z, occ, Uiso) の標準不確かさ (同上)。読み手
+        (`read_structure_cif`) は括弧を捨てて読む
 
     :raises DuplicateAtomLabelError: 原子ラベルが重複しているとき (**書き出す前に**止める)。
         正規化・重水素配置 (`deuterium`)・原子編集 (`cif_edit`) の共通の書き手なので、重複を
@@ -304,16 +327,15 @@ def write_gsas_cif(structure: Structure, out_path: str | Path, *, phase_name: st
         consequence="同名の原子はどちらの精密化エンジンでも区別できず、精密化の前に拒否されます",
     )
     sg = structure.spacegroup_hm
-    lines = [
-        f"data_{re.sub(r'[^A-Za-z0-9_]', '_', phase_name)}",
-        f"_cell_length_a {structure.a:.6f}",
-        f"_cell_length_b {structure.b:.6f}",
-        f"_cell_length_c {structure.c:.6f}",
-        f"_cell_angle_alpha {structure.alpha:.6f}",
-        f"_cell_angle_beta {structure.beta:.6f}",
-        f"_cell_angle_gamma {structure.gamma:.6f}",
-        f'_symmetry_space_group_name_H-M "{sg}"',
+    cell_su = tuple(cell_esd or ()) + (None,) * 6
+    cell_tags = ("length_a", "length_b", "length_c", "angle_alpha", "angle_beta", "angle_gamma")
+    cell_values = (structure.a, structure.b, structure.c, structure.alpha, structure.beta, structure.gamma)
+    lines = [f"data_{re.sub(r'[^A-Za-z0-9_]', '_', phase_name)}"]
+    lines += [
+        f"_cell_{tag} {_su_token(value, su) or f'{value:.6f}'}"
+        for tag, value, su in zip(cell_tags, cell_values, cell_su)
     ]
+    lines.append(f'_symmetry_space_group_name_H-M "{sg}"')
     if structure.symops:
         # Issue #48: symop ループを保存し、非標準セッティング (例: P21/n) で GSAS-II が
         # H-M 名だけを見て標準セッティング (P21/c) へ誤って正準化し座標を変換しない事態を防ぐ。
@@ -336,11 +358,15 @@ def write_gsas_cif(structure: Structure, out_path: str | Path, *, phase_name: st
         " _atom_site_U_iso_or_equiv",
     ]
     for at in structure.atoms:
+        su = tuple((atom_esd or {}).get(at.label) or ()) + (None,) * 5
         x, y, z = (
-            _coord_token(value, None if at.coord_error is None else at.coord_error[k])
+            _su_token(value, su[k])
+            or _coord_token(value, None if at.coord_error is None else at.coord_error[k])
             for k, value in enumerate((at.x, at.y, at.z))
         )
-        lines.append(f"{at.label} {at.type_symbol} {x} {y} {z} {at.occ:.4f} {at.uiso:.5f}")
+        occ = _su_token(at.occ, su[3]) or f"{at.occ:.4f}"
+        uiso = _su_token(at.uiso, su[4]) or f"{at.uiso:.5f}"
+        lines.append(f"{at.label} {at.type_symbol} {x} {y} {z} {occ} {uiso}")
     out = Path(out_path)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out

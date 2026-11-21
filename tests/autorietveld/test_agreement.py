@@ -381,6 +381,25 @@ def test_asymmetric_profile_release_downgrades_to_shared_subset():
     assert pair.verdict in (SAME_ON_SHARED_SUBSET, SAME_SOLUTION)
 
 
+def test_per_phase_profiles_are_compared_too():
+    """多相の TOPAS は相ごとに TCHZ を持ち、値が違えば U..Y は phase_profile にしか無い (#294)。
+    比べないと、開始点ごとに大きく違う幅でもプロファイルが「一致」に見える。"""
+    a, b = _result(), _result()
+
+    def with_phase_u(r, u):
+        return AutoRietveldResult(**{
+            **r.__dict__,
+            "phase_profile": {"p": {"h0": {"U": u}}},
+            "phase_profile_esd": {"p": {"h0": {"U": 0.01}}},
+            "phase_profile_refined": {"p": {"h0": {"U": True}}},
+        })
+
+    pair = _cmp(with_phase_u(a, 0.5), with_phase_u(b, 5.0))
+    profile = next(c for c in pair.classes if c.param_class == "profile")
+    assert profile.verdict == DISAGREE
+    assert profile.worst is not None and profile.worst.key == "p.h0.U"
+
+
 def test_a_diverged_profile_term_is_undetermined_not_a_disagreement_nor_agreement():
     """TOPAS は解放したのに発散した項を NaN で返す (#294)。NaN を数として比べると偽の DISAGREE
     (z が NaN)、比較不能にすると発散した開始点が一致の側に数えられる — 「決まっていない」。"""
