@@ -216,6 +216,12 @@ def select_crossover(
     fb = [frame_bic(fr_[j], cfg) for j in inner]
     bb = [frame_bic(br_[j], cfg) for j in inner]
     m = len(inner)
+    if cfg.admissibility:
+        # 前方/後方の両方で失敗したフレームはどの候補でも同じ (bic=inf) — 和から外して、残りの
+        #   フレームの bic で比べられるようにする (外さないと全候補が inf になり選択が順番任せになる)
+        for k, j in enumerate(inner):
+            if fr_[j].refine_failed and br_[j].refine_failed:
+                fb[k] = bb[k] = 0.0
     # 使えない/失敗のフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** —
     #   足す順序を変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
     pre_bad_f = _prefix_counts([bool(bad_f.get(j)) for j in inner])

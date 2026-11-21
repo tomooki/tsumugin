@@ -503,10 +503,14 @@ def test_anisotropic_mid_transition_frame_is_admissible():
     assert reason.startswith("cell_drift:alpha.a") and "[10.0000, 10.8000]" in reason
 
 
-def test_nan_weight_fraction_is_not_judged():
-    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.9, "ghost": float("nan")},
-             wt_esd={"alpha": 0.01, "ghost": None})
-    assert frame_inadmissibility(fr, {}, CFG) == ()
+def test_missing_weight_fraction_is_not_judged_but_a_diverged_one_is():
+    """欄が無い (算出していない) なら判定しない。欄があって非有限 (発散) なら有意でないとみなす。"""
+    missing = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.9}, wt_esd={"alpha": 0.01})
+    assert frame_inadmissibility(missing, {}, CFG) == ()
+    diverged = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.9, "ghost": float("nan")},
+                   wt_esd={"alpha": 0.01, "ghost": None})
+    (reason,) = frame_inadmissibility(diverged, {}, CFG)
+    assert reason.startswith("insignificant:ghost")
 
 
 def test_single_direction_unconverged_is_not_called_forced():
@@ -1393,3 +1397,31 @@ def test_assemble_path_follows_directions_for_every_reason():
     choice = CrossoverChoice(1, 0.0, reason="bic_crossover", directions={1: "backward", 2: "forward"})
     path = assemble_path(seg, fwd, bwd, choice)
     assert path[1].phase_names == ("alpha", "ghost") and path[2].phase_names == ("alpha",)
+
+
+
+# --- /code-review 第 17 巡 ---------------------------------------------------------------------
+
+def test_diverged_size_is_a_violation_not_a_missing_value():
+    from tsumugin.insitu.anchor.admissibility import crystallite_sizes_nm
+
+    class R:
+        crystallite_size_nm = {"G": {"h0": float("inf")}, "H": {"h0": -3.0}}
+
+    sizes = crystallite_sizes_nm(R())
+    assert set(sizes) == {"G", "H"}
+    fr = _fr(1, 1.0, ("alpha", "G"), size={"alpha": 80.0, "G": sizes["G"]})
+    (reason,) = frame_inadmissibility(fr, {}, CFG)
+    assert reason.startswith("size:G")
+
+
+def test_frame_failed_in_both_passes_does_not_blind_the_bic():
+    """frame 1 が前方/後方とも失敗: 残りのフレームの bic で crossover を決める (全候補 inf にしない)。"""
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), failed=True), 2: _one(2, 1.0), 3: _one(3, 3.0)})
+    bwd = SegmentPass("backward", {1: _fr(1, 1.0, ("alpha", "ghost"), failed=True),
+                                   2: _good_two(2, 1.5), 3: _good_two(3, 1.0)})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.total_bic < float("inf")
+    assert choice.crossover_frame == 2  # frame 2 は前方 (bic 良)、frame 3 は後方 (bic 良)

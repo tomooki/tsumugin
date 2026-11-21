@@ -53,7 +53,8 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
     :param names: 載せる相名 (None = 全相)。フレーム/アンカーの相集合に絞るときに渡す
 
     TOPAS は ``crystallite_size_nm`` (nm, ``CS_L``)、GSAS は ``hap_size`` (µm) を持つ。両方あれば
-    TOPAS の値を優先する (GSAS 経路では空)。非有限・非正の値は「取れなかった」として載せない。
+    TOPAS の値を優先する (GSAS 経路では空)。どのヒストグラムでも非有限・非正 (発散) なら NaN で
+    載せる (判定で違反になる)。欄そのものが無い相は載せない (= 測れなかった; 判定しない)。
     """
     out: dict[str, float] = {}
     sources = (
@@ -65,7 +66,8 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
             if phase in out:
                 continue
             values = []
-            # ヒストグラム別 (``{"h0": v}``) が正。平たい ``{相: v}`` も受ける (読めないものは載せない)
+            diverged = False
+            # ヒストグラム別 (``{"h0": v}``) が正。平たい ``{相: v}`` も受ける (数でないものは載せない)
             per = per_hist.values() if isinstance(per_hist, Mapping) else (per_hist,)
             for v in per:
                 try:
@@ -74,8 +76,14 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
                     continue
                 if math.isfinite(x) and x > 0:
                     values.append(x)
+                else:
+                    diverged = True
             if values:
                 out[str(phase)] = max(values)
+            elif diverged:
+                # 値はあるが非有限/非正 = 発散した fit。「測れなかった」(欄が無い) と区別して NaN で残し、
+                #   下限の判定で違反にする (黙って判定を外さない; 非有限の格子と同じ扱い)
+                out[str(phase)] = math.nan
     if names is not None:
         keep = frozenset(names)  # type: ignore[arg-type]
         out = {k: v for k, v in out.items() if k in keep}
@@ -172,7 +180,7 @@ def frame_inadmissibility(
         size = fr.crystallite_size_nm.get(name)
         spec = specs.get(name)
         if cfg.min_crystallite_size_nm > 0 and size is not None and size_judged(spec):
-            if size < cfg.min_crystallite_size_nm:
+            if not math.isfinite(size) or size < cfg.min_crystallite_size_nm:  # 発散も違反
                 reasons.append(phase_reason(
                     "size", name, f"{size:.3g}nm<{cfg.min_crystallite_size_nm:g}nm"
                 ))
@@ -192,9 +200,11 @@ def frame_inadmissibility(
                     f"{val:.4f} vs anchors {span} (tol {cfg.max_cell_drift:.0%})", axis=label,
                 ))
         # 3. 多相の有意性 (重量分率)
-        wt = float(fr.phase_weight_fractions.get(name, math.nan))
         contested = significance_phases is None or name in significance_phases
-        if multi and contested and math.isfinite(wt):  # 非有限 (未算出) は判定しない
+        # 欄が無い = 算出していない → 判定しない。欄があって非有限 = 発散 → 有意でないとみなす
+        #   (`not wt > floor` は NaN で真なので下限の違反として理由に出る)
+        if multi and contested and name in fr.phase_weight_fractions:
+            wt = float(fr.phase_weight_fractions[name])
             esd = fr.phase_weight_fraction_esd.get(name)
             if cfg.min_weight_fraction > 0 and not wt > cfg.min_weight_fraction:
                 reasons.append(phase_reason(
