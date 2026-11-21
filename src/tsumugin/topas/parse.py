@@ -24,6 +24,7 @@ __all__ = [
     "diverged_names_from_out",
     "finite_records",
     "is_nonfinite_token",
+    "token_value",
     "limit_hits_from_out",
     "named_refined_esds_from_out",
     "named_refined_values_from_out",
@@ -59,6 +60,18 @@ _NONFINITE_TOKEN = re.compile(
 def is_nonfinite_token(token: str) -> bool:
     """字句が非有限の値の綴りか (`_to_float` は None を返すが、「壊れた字句」とは区別したい読み手用)。"""
     return _NONFINITE_TOKEN.fullmatch(token.strip()) is not None
+
+
+def token_value(token: str) -> "float | None":
+    """数の字句を float にする。C ランタイムの非有限の綴り (``-nan(ind)``・``1.#QNAN`` …; tc.exe は
+    MSVC の ``printf``) は NaN と読む。数でも非有限の綴りでもなければ None (壊れた字句)。
+
+    results.txt の記録 (`parse_records`) と計算パターンの行 (`result_export`) が共有する 1 つの規則。
+    """
+    value = _to_float(token)
+    if value is not None:
+        return value
+    return math.nan if is_nonfinite_token(token) else None
 
 
 def _to_float(token: str) -> "float | None":
@@ -115,16 +128,16 @@ def parse_records(text: str) -> TopasRecords:
             width, has_esd = shape
             if len(rest) < width + 1:
                 continue
-            value = _to_float(rest[width])
+            value = token_value(rest[width])
             if value is None:
-                if not is_nonfinite_token(rest[width]):
-                    continue  # 壊れた字句 — 記録として落とす
-                # 【発散した値は NaN として残す】 (#294): 落とすと「欠け (値が無い)」と見分けが付かず、
-                #   読み手ごとに発散の印 (NaN) を付け直すことになる (占有率・重量分率・s₀ の取りこぼし)。
-                #   esd は無い
-                keyed.setdefault(name, {})["/".join(rest[:width])] = (math.nan, None)
-                continue
-            esd = _to_float(rest[width + 1]) if has_esd and len(rest) > width + 1 else None
+                continue  # 壊れた字句 — 記録として落とす
+            # 【発散した値は NaN として残す】 (#294): 落とすと「欠け (値が無い)」と見分けが付かず、
+            #   読み手ごとに発散の印 (NaN) を付け直すことになる (占有率・重量分率・s₀ の取りこぼし)。
+            #   発散した値の esd は無い
+            esd = (
+                _to_float(rest[width + 1])
+                if has_esd and len(rest) > width + 1 and math.isfinite(value) else None
+            )
             keyed.setdefault(name, {})["/".join(rest[:width])] = (value, esd)
             continue
         if len(rest) == 1:
@@ -169,6 +182,12 @@ def parse_out_metrics(out_text: str) -> dict[str, float]:
     return metrics
 
 
+def _stripped_parameter_text(out_text: str) -> str:
+    """精密化値を読む範囲 (`_parameter_text`) から報告値の MVW を除いた字句 — 値・esd・発散・数の
+    読み手 (n_params・持ち越し・発散の追跡) が共有する 1 つの定義。"""
+    return _REPORTED_MACRO.sub("", _parameter_text(out_text))
+
+
 def refined_values_from_out(out_text: str) -> "list[tuple[float, float | None]]":
     """``value`_esd`` 記法の (値, esd) を出現順に返す。
 
@@ -180,7 +199,7 @@ def refined_values_from_out(out_text: str) -> "list[tuple[float, float | None]]"
     S0 = 背景 6 + scale 1 が 8 になっていた)。これと末尾の相関行列を除いて読む。
     個数は ``engine._metrics`` の ``n_params`` (無言 no-op 検出・BIC) になる。
     """
-    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    text = _stripped_parameter_text(out_text)
     pairs: "list[tuple[float, float | None]]" = []
     for value_token, esd_token in _REFINED.findall(text):
         value = _to_float(value_token)
@@ -238,7 +257,7 @@ def _named_refined(out_text: str) -> "list[tuple[str, float, float | None]]":
     報告値 (``MVW``) と相関行列を除き、値が有限でないものは拾わない。esd は書かれていなければ
     (``do_errors`` 無し)・有限でなければ ``None``。
     """
-    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    text = _stripped_parameter_text(out_text)
     found: list[tuple[str, float, "float | None"]] = []
     for name, token, esd_token in _NAMED_REFINED.findall(text):
         value = _to_float(token)
@@ -274,7 +293,7 @@ def diverged_names_from_out(out_text: str) -> frozenset[str]:
     `named_refined_values_from_out` は非有限を拾わないので、発散した名前はそこから「無い」としか
     分からない — 後の段で凍結されると「解放していない固定値」に見えてしまう。発散の事実をここで拾う。
     """
-    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    text = _stripped_parameter_text(out_text)
     return frozenset(
         name for name, token in _NAMED_NONFINITE.findall(text) if is_nonfinite_token(token)
     )
@@ -292,7 +311,7 @@ def nonfinite_refined_count(out_text: str) -> int:
     解放した母数の数 (`engine._metrics` の ``n_params``) は有限の値 (`refined_values_from_out`) と
     これの和 — 発散した母数を数えないと発散した fit の BIC の罰が小さくなる。
     """
-    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    text = _stripped_parameter_text(out_text)
     return sum(1 for token in _BACKTICKED_TOKEN.findall(text) if is_nonfinite_token(token))
 
 

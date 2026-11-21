@@ -36,7 +36,7 @@ from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec, is_finite_cell
 from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import candidate_paths, publish_to, publish_written, unlink_quietly
-from .parse import _NUM, is_nonfinite_token
+from .parse import _NUM, token_value
 
 __all__ = [
     "OWN_CIF_MARK",
@@ -124,28 +124,16 @@ def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
         tokens = line.split()
         if len(tokens) != width + 1:
             continue
-        xi = _token_value(tokens[0])
+        xi = token_value(tokens[0])
         if xi is None or not math.isfinite(xi):
             continue  # 点の番号が無い行は位置を決められない
-        values = [_token_value(token) for token in tokens[1:]]
+        values = [token_value(token) for token in tokens[1:]]
         if any(value is None for value in values):
             continue  # 数でない字句 (壊れた行)
         rows[int(xi)] = tuple(
             value if value is not None and math.isfinite(value) else math.nan for value in values
         )
     return rows
-
-
-def _token_value(token: str) -> "float | None":
-    """数の字句を float にする。C ランタイムの非有限の綴り (``-nan(ind)``・``1.#QNAN``・
-    ``1.#INF`` …; tc.exe は MSVC の ``printf``) は NaN と読む — Python の ``float`` は読めず、
-    読めない行として飛ばすと相の寄与が「範囲外 = 0」に化ける。数でも非有限の綴りでもなければ None。
-    """
-    try:
-        return float(token)
-    except ValueError:
-        # 綴りの規則は `parse.is_nonfinite_token` 1 か所 ("inf" を含むだけの壊れた字句は拾わない)
-        return math.nan if is_nonfinite_token(token) else None
 
 
 def _check_same_grid(
@@ -581,7 +569,10 @@ def export_refined_cifs(
                 # 精密化と同じ供給元 (`engine._build_document` も `source_symops` を使う)。
                 symops=symops,
             )
-            def write(target: Path, structure=structure, name=name, phase=phase) -> None:
+            def write(
+                target: Path, structure: Structure = structure, name: str = name,
+                phase: TopasPhase = phase,
+            ) -> None:
                 # 標準不確かさも書く (esd を伴わない精密化値は出版できない; GSAS の export_CIF と同じ)
                 write_gsas_cif(
                     structure, target, phase_name=name,
