@@ -1740,3 +1740,21 @@ def test_only_the_diverged_axis_is_held_in_the_lattice_history():
     assert _lattice_entry((8.60, float("nan"), 12.10, 90, 90, 90), history) == {
         "a": 8.60, "b": 8.48, "c": 12.10
     }
+
+
+def test_backfilled_frames_follow_a_replaced_first_finite_point():
+    """最初の有限の点で埋め戻した後にその点を差し替えたら (相の追加の後の格子) 埋め戻しもやり直す。"""
+    from tsumugin.insitu.engine import _append_lattice
+
+    history: list = []
+    unknown: list = []
+    filled: list = []
+    nan = float("nan")
+    _append_lattice(history, unknown, (nan, 5.0, 5.0, 90, 90, 90), filled=filled)
+    _append_lattice(history, unknown, (8.4, 8.4, 8.4, 90, 90, 90), filled=filled)
+    _append_lattice(history, unknown, (8.5, 8.5, 8.5, 90, 90, 90), replace_last=True, filled=filled)
+    assert history == [{"a": 8.5, "b": 8.5, "c": 8.5}] * 2
+    # 次の通常の点の後の差し替えは、もう前の埋め戻しを動かさない
+    _append_lattice(history, unknown, (8.6, 8.6, 8.6, 90, 90, 90), filled=filled)
+    _append_lattice(history, unknown, (8.7, 8.7, 8.7, 90, 90, 90), replace_last=True, filled=filled)
+    assert [h["a"] for h in history] == [8.5, 8.5, 8.7]

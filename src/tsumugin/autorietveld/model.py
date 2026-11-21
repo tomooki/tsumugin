@@ -171,6 +171,12 @@ class InstrumentProfile:
     source_rwp: float = float("nan")
     wavelength: float | None = None
 
+    def __post_init__(self) -> None:
+        # 【値は有限】: 標準試料の精密化で発散した項 (TOPAS は NaN, #294) を装置分解能として固定させない
+        #   (GSAS の種に NaN が入る・② の応答が json.dumps(allow_nan=False) で落ちる)
+        for key, value in self.values.items():
+            _finite(f"InstrumentProfile.values.{key} (標準試料の精密化で発散した項か)", float(value))
+
     def to_dict(self) -> dict[str, object]:
         # 非有限の source_rwp (既定 NaN) / wavelength は null で出す — NaN のままだと
         # `HistogramSpec` を ``specs`` として返す ② の応答全体が ``json.dumps(allow_nan=False)`` で

@@ -289,3 +289,21 @@ def test_a_frozen_cell_blocks_every_weight_fraction(checks_pass):
     phases = (PhaseSpec("p.cif", "P"), PhaseSpec("q.cif", "Q", refine_cell=False))
     a = rq.assess(_result(), phases)
     assert "frozen_cell:Q" in a.claims["weight_fraction:P.wt"].gate
+
+
+def test_the_window_width_comes_from_the_widest_phase_of_a_multiphase_topas_fit():
+    """多相の TOPAS は U..Y を phase_profile にしか持たない (#294) — 窓の幅は最も広い相から
+    (発散した NaN の相は使わない)。単相・GSAS はヒストグラムの値のまま。"""
+    from types import SimpleNamespace
+
+    from tsumugin.claims.requests import _window_profile
+
+    narrow = {"U": 1.0, "V": 0.0, "W": 1.0, "X": 0.0, "Y": 0.0}
+    wide = {"U": 50.0, "V": 0.0, "W": 50.0, "X": 0.0, "Y": 0.0}
+    broken = {"U": float("nan"), "V": 0.0, "W": 1e6, "X": 0.0, "Y": 0.0}
+    result = SimpleNamespace(phase_profile={
+        "A": {"h0": narrow}, "B": {"h0": wide}, "C": {"h0": broken},
+    })
+    got = _window_profile(result, {"Zero": 0.01}, (10.0, 30.0, 50.0))
+    assert got["U"] == 50.0 and got["Zero"] == 0.01
+    assert _window_profile(result, {"U": 2.0, "W": 2.0}, (10.0,)) == {"U": 2.0, "W": 2.0}

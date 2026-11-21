@@ -87,17 +87,21 @@ def _lattice_entry(
 
 def _append_lattice(
     history: "list[dict[str, float]]", unknown: "list[int]", cell: "Sequence[float] | None",
-    *, replace_last: bool = False,
+    *, replace_last: bool = False, filled: "list[int] | None" = None,
 ) -> None:
     """格子履歴へ 1 点を足す (``replace_last`` なら最後の点を差し替える)。
 
     先頭から続く発散したフレーム (据え置く点が無い) は仮の点を置いて ``unknown`` に覚え、最初の有限の
-    点が来たらその値で埋め戻す (跳びを作らない)。
+    点が来たらその値で埋め戻す (跳びを作らない)。``filled`` は最後の点で埋め戻した位置 — その点を
+    差し替えたら (相の追加の後の格子) 埋め戻しもやり直す (差し替え前の値の段差を残さない)。
     """
+    filled = filled if filled is not None else []
     if replace_last:
         history.pop()
         if unknown and unknown[-1] == len(history):
             unknown.pop()
+        unknown[:0] = filled  # 差し替える点で埋め直す (先頭側の位置)
+    filled.clear()
     entry = _lattice_entry(cell, [] if unknown else history)
     if entry is None:
         unknown.append(len(history))
@@ -105,8 +109,10 @@ def _append_lattice(
         return
     for index in unknown:
         history[index] = dict(entry)
+    filled.extend(unknown)
     unknown.clear()
     history.append(entry)
+
 
 def _cell6(cell: Sequence[float]) -> Cell:
     """任意長の格子タプルを長さ 6 の (a,b,c,α,β,γ) へ整える (角度欠落は 90°)。"""
@@ -405,6 +411,7 @@ def _run_sequential_rietveld(
     rwp_history: list[float] = []
     lattice_history: list[dict[str, float]] = []
     lattice_unknown: list[int] = []  # 先頭の発散フレーム (`_append_lattice`)
+    lattice_filled: list[int] = []  # 最後の点で埋め戻した位置
     prev_cells: dict[str, Cell] | None = None
     # 相分率ウォームスタート用の直前状態 (Issue #82 再スコープ)。prev_active_names は「その分率が
     # 有効だった相集合」を記録し、次フレーム開始時点の相集合と一致する時のみ引き継ぐ (核形成安全弁:
@@ -443,7 +450,7 @@ def _run_sequential_rietveld(
 
         # --- 変化点判定 (Rwp/格子ジャンプ) ---
         rwp_history.append(rwp)
-        _append_lattice(lattice_history, lattice_unknown, cells.get(rep))
+        _append_lattice(lattice_history, lattice_unknown, cells.get(rep), filled=lattice_filled)
         signal = detect_changepoint(rwp_history, lattice_history, 0, config=cp_config)
 
         # --- 新相自動同定 (トリガ: 残差 S/N or 変化点 or Rwp 相対ジャンプ) ---
@@ -480,7 +487,10 @@ def _run_sequential_rietveld(
                     rwp = float(result.final_rwp)
                     cells = {name: _cell6(c) for name, c in result.refined_cells.items()}
                     # 採用後は代表相の格子履歴も更新 (rwp_history と対称, M3)
-                    _append_lattice(lattice_history, lattice_unknown, cells.get(rep), replace_last=True)
+                    _append_lattice(
+                        lattice_history, lattice_unknown, cells.get(rep),
+                        replace_last=True, filled=lattice_filled,
+                    )
                     rwp_history[-1] = rwp  # 採用後の Rwp で履歴を更新
 
         min_rwp = min(min_rwp, rwp)

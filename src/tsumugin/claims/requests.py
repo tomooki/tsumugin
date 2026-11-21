@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
@@ -124,13 +125,45 @@ def _phase_set_witness(result: object) -> tuple[Check, Witness]:
         return Check.UNEVALUATED, Witness(
             "residual_window_snr", {"reason": "multiple_histograms", "n_histograms": len(profiles)},
         )
+    two_theta = getattr(result, "residual_two_theta", ())
     return residual_window_witness(
-        getattr(result, "residual_two_theta", ()),
+        two_theta,
         getattr(result, "residual_intensity", ()),
         getattr(result, "residual_sigma", ()),
         getattr(result, "reflection_two_theta", None),
-        profiles[0] if profiles else None,
+        _window_profile(result, profiles[0] if profiles else None, two_theta),
     )
+
+
+def _window_profile(result: object, profile: "Mapping[str, float] | None", two_theta) -> "Mapping[str, float] | None":
+    """窓の幅に使う装置プロファイル。
+
+    多相の TOPAS fit は相ごとに幅を持ち、U..Y は ``phase_profile`` にしか無い (#294)。その場合は
+    残差の中央の角度で**最も広い**相の幅を使う (反射の近くを広めに除く側 — 検査を甘くしない)。
+    幅が決まっていない (発散した NaN) 相は使わない。
+    """
+    from .witness import cw_fwhm_deg
+
+    if profile is not None and "U" in profile:
+        return profile
+    candidates = [
+        {**(profile or {}), **values}
+        for per_hist in (getattr(result, "phase_profile", {}) or {}).values()
+        for values in (per_hist.get("h0") or {},)
+        if values
+    ]
+    if not candidates or len(two_theta) == 0:
+        return profile
+    mid = float(sorted(two_theta)[len(two_theta) // 2])
+    widths = []
+    for candidate in candidates:
+        try:
+            width = float(cw_fwhm_deg(mid, candidate))
+        except KeyError:
+            continue
+        if math.isfinite(width) and width > 0.0:
+            widths.append((width, candidate))
+    return max(widths, key=lambda item: item[0])[1] if widths else profile
 
 
 # ---------------------------------------------------------------- 判断要求の発行

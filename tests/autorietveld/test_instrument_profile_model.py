@@ -58,3 +58,13 @@ def test_to_dict_from_dict_roundtrip_without_profile():
     h = _hist()
     h2 = HistogramSpec.from_dict(h.to_dict())
     assert h2.instrument_profile is None
+
+
+def test_a_diverged_value_cannot_become_an_instrument_profile():
+    """標準試料の精密化で発散した項 (TOPAS は NaN, #294) を装置分解能として固定させない。"""
+    import math
+
+    import pytest
+
+    with pytest.raises(ValueError, match="InstrumentProfile.values.W"):
+        InstrumentProfile(values={"U": 1.0, "W": math.nan})
