@@ -2,7 +2,7 @@
 
 - #291: 全域で幅² < 0 の出発値 (= 実 CeO2 の解と同じ側) から ``profile`` 段を回すと、旧実装は
   負のまま受理した (TCHZ は ``Sqrt(Abs(…))`` なので符号を反転した解でも同じだけ当てはまる)。
-  ``w`` の下限式で測定範囲の幅² ≥ 0 の解へ移ることを、TOPAS 自身が作った観測で確かめる。
+  ``w`` の下限式 (tc.exe の中) と種付けの修復 (Python 側) を、TOPAS 自身が作った観測で確かめる。
 - #292: tc.exe が受け付ける球面調和の次数の上限 (8) のカナリア。TOPAS の版が上がって 10 以上を
   受け付けるようになったら、`flags.PO_MAX_ORDER` の拒否は過剰になるのでここが落ちて知らせる。
 """
@@ -118,45 +118,68 @@ def _instprm(u: float, v: float, w: float) -> str:
     )  # GSAS の X (1/cosθ) = TOPAS の y — 観測の y=0.01 に合わせる (x は種にしない 0 → 既定 0)
 
 
-def test_real_profile_stage_lands_on_nonnegative_gaussian_width(tmp_path):
-    """★実 tc.exe: 全域で幅² < 0 の出発値から ``profile`` 段を回すと、tc.exe の解は測定範囲で幅² ≥ 0。
-
-    出発値は真値の符号を反転したもの (-u, -v, -w) — TCHZ の ``Abs`` のせいで**真値と同じだけ
-    当てはまる**ので、下限が無いと精密化はそこから動かない (下限を外した変異で実測: Rwp 7.17 で
-    全域負 = #291 の CeO2 と同じ形)。下限があると tc.exe は幅² ≥ 0 の解 (Rwp 7.195) へ移る。
-
-    その解は符号反転の出発値 (Rwp 7.174) よりわずかに悪いので段は ``worse`` で revert され、
-    採用値は**非物理な出発値のまま**になる — それを validity の検査が落とす (保険の経路)。
-    どちらに転んでも「幅² < 0 を合格として返す」ことは無い、までを縛る。
-    """
-    hist, phase = _inputs(tmp_path, _instprm(*(-value for value in _TRUE.values())))
+def _profile_run(tmp_path: Path, instprm: str, *, seed_profile: bool = True):
+    hist, phase = _inputs(tmp_path, instprm)
     project = tmp_path / "project"
     stages = (
         RefinementStage(label="scale", flags={"scale": True, "background": True}),
         RefinementStage(label="profile", flags={"profile": True}),
     )
     result = eng.run_topas_rietveld(
-        [hist], [phase], recipe=stages, save_gpx=False, keep_project=str(project)
+        [hist], [phase], recipe=stages, save_gpx=False, keep_project=str(project),
+        seed_profile=seed_profile,
     )
+    return result, project
 
-    # 1) tc.exe 自身の解 (段を受理したかに依らない): 下限式で幅² ≥ 0
-    out = (project / "stage1.out").read_text()
-    line = next(line for line in out.splitlines() if "TCHZ_Peak_Type(" in line)
+
+def _gauss_min(line: str) -> float:
     values = tchz_values(line)
-    assert values is not None
-    minimum = tchz_gaussian_width_sq_min(
-        values["u"], values["v"], values["w"], values["z"], _RANGE
-    )
-    assert minimum >= -1e-9, (values, minimum)
-    assert math.isfinite(result.stage_results[1].rwp)
+    assert values is not None, line
+    return tchz_gaussian_width_sq_min(values["u"], values["v"], values["w"], values["z"], _RANGE)
 
-    # 2) 採用した値と validity が整合する (revert で出発値に戻れば検査が落とす)
+
+def _tchz(text: str) -> str:
+    return next(line for line in text.splitlines() if "TCHZ_Peak_Type(" in line)
+
+
+def test_real_negative_seed_is_repaired_and_profile_stage_is_accepted(tmp_path):
+    """★実 tc.exe: 全域で幅² < 0 の装置ファイル (真値の符号反転) から回しても、幅² ≥ 0 で受理される。
+
+    種を直さないと、負の種は ``Abs`` のせいで真値と同じだけ当てはまり、``profile`` 段の幅² ≥ 0 の
+    解 (Rwp 7.195) が出発点 (7.174) より悪くなって revert され、負の値が残った (実測)。
+    """
+    result, project = _profile_run(tmp_path, _instprm(*(-value for value in _TRUE.values())))
+
+    assert not result.stage_results[1].reverted, result.stage_results
+    assert _gauss_min(_tchz((project / "stage1.out").read_text())) >= 0
+    assert any("符号を反転" in w for w in result.validity.warnings), result.validity.warnings
     gauss = [check for check in result.validity.checks if "ガウス幅" in check[0]]
-    assert len(gauss) == 1, result.validity.checks
-    if result.stage_results[1].reverted:
-        assert gauss[0][1] is False and result.validity.passed is False, gauss
-    else:
-        assert gauss[0][1] is True, gauss
+    assert len(gauss) == 1 and gauss[0][1] is True, result.validity.checks
+
+
+def test_real_floor_pulls_a_negative_start_to_nonnegative_width(tmp_path):
+    """★実 tc.exe: 下限式そのものの検証 — 全域負の値を INP に直接書いても、tc.exe の解は幅² ≥ 0。
+
+    種付けの修復 (Python 側) を通らない出発値で、``w`` の ``min = …`` が tc.exe の中で効くことを
+    見る。下限を外すと tc.exe は負のまま収束する (実測: u,v,w = -0.0040, 0.0019, -0.0030,
+    Rwp 7.17 = #291 の CeO2 と同じ形)。
+    """
+    _, project = _profile_run(tmp_path, _instprm(*_TRUE.values()))
+    inp = (project / "stage1.inp").read_text()
+    negative = inp
+    for key, value in (("u", -_TRUE["u"]), ("v", -_TRUE["v"]), ("w", -_TRUE["w"])):
+        negative = re.sub(rf"(pk{key}\w*), [-+0-9.eE]+", rf"\g<1>, {value!r}", negative, count=1)
+    assert _gauss_min(_tchz(negative)) < 0  # 出発値は本当に全域負
+    run = run_tc(negative, workdir=project, basename="negative_start")
+    assert _gauss_min(_tchz(run.out_text)) >= -1e-9
+
+
+def test_real_profile_stage_with_zero_u_seed_runs(tmp_path):
+    """★実 tc.exe: 種付けなし (u = z = 0 → 下限式の頂点の分母が 0) でも profile 段が完走する。"""
+    result, project = _profile_run(tmp_path, _instprm(*_TRUE.values()), seed_profile=False)
+    assert "pku0_Cu, 0.0," in (project / "stage1.inp").read_text()
+    assert result.stage_results[1].revert_reason != "error", result.stage_results
+    assert math.isfinite(result.stage_results[1].rwp)
 
 
 def _po_inp(tmp_path: Path) -> "tuple[str, Path]":

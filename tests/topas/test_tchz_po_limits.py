@@ -25,6 +25,7 @@ from tsumugin.topas import flags as fl
 from tsumugin.topas.flags import UnsupportedStageFlagError, check_stage_flags
 from tsumugin.topas.inp import PhaseHistogramTerms, TopasHistogram, _apply_carried_values
 from tsumugin.topas.instrument import (
+    repair_tchz_seed,
     tchz_gaussian_width_sq_min,
     tchz_line,
     tchz_values,
@@ -193,6 +194,107 @@ def test_engine_validity_passes_on_default_profile(monkeypatch, synthetic_cif, s
     )
     gauss = [c for c in result.validity.checks if "ガウス幅" in c[0]]
     assert gauss and all(c[1] for c in gauss), result.validity.checks
+
+
+def _run_with_out(monkeypatch, synthetic_cif, histogram, rewrite, flags=None):
+    """tc.exe の代わりに ``rewrite(inp_text)`` を .out として返して engine を 1 段回す。"""
+    seen: list[str] = []
+
+    class _Run:
+        def __init__(self, out_text):
+            self.out_text = out_text
+            self.results_text = "r_wp\t10.0\ngof\t1.5\n"
+            self.stdout = ""
+
+    def fake_run_tc(inp_text, **kwargs):
+        seen.append(inp_text)
+        return _Run(rewrite(inp_text))
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = eng.run_topas_rietveld(
+        [histogram],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=(RefinementStage(label="p", flags=flags or {"profile": True}),),
+        save_gpx=False,
+    )
+    return result, seen
+
+
+def _set_uvw(text: str, u: float, v: float, w: float) -> str:
+    for key, value in (("u", u), ("v", v), ("w", w)):
+        text = re.sub(rf"(pk{key}\w*), [-+0-9.eE]+", rf"\g<1>, {value!r}`_0.0001", text)
+    return text
+
+
+@pytest.mark.parametrize(("shortfall", "ok"), [(1e-10, True), (1e-5, False)])
+def test_solution_pinned_on_the_floor_is_not_failed_by_rounding(
+    monkeypatch, synthetic_cif, synthetic_data, shortfall, ok
+):
+    """★下限に張り付いた解 (真の最小 0) を、.out の丸めの端数で落とさない (相対の許容)。
+
+    u=0.01, v=-0.004 の頂点は tanθ=0.2 (2θ≈22.6°, 観測範囲 20–40° の中)、そこでの幅² は
+    w - v²/4u。w を床から 1e-10 だけ下げた値 (丸めの桁) は合格、1e-5 下げた値は不合格。
+    """
+    xye, prm = synthetic_data
+    hist = HistogramSpec(data_path=str(xye), instrument_path=str(prm), radiation=Radiation.XRAY_LAB,
+                         geometry=Geometry.BRAGG_BRENTANO, data_format="XYE")
+    floor = 0.004**2 / (4 * 0.01)
+    result, _ = _run_with_out(
+        monkeypatch, synthetic_cif, hist, lambda t: _set_uvw(t, 0.01, -0.004, floor - shortfall)
+    )
+    gauss = [c for c in result.validity.checks if "ガウス幅" in c[0]]
+    assert len(gauss) == 1 and gauss[0][1] is ok, gauss
+
+
+@pytest.mark.parametrize(
+    ("seed", "expected"),
+    [
+        ({"u": 0.004, "v": -0.002, "w": 0.003}, None),
+        # 全域で負 → 符号反転 (Abs の下で同じピーク形)
+        ({"u": -0.004, "v": 0.002, "w": -0.003}, {"u": 0.004, "v": -0.002, "w": 0.003}),
+    ],
+)
+def test_repair_tchz_seed_flips_an_all_negative_seed(seed, expected):
+    repaired, note = repair_tchz_seed(seed, (8.0, 45.0))
+    if expected is None:
+        assert repaired == seed and note is None
+    else:
+        assert repaired == pytest.approx(expected) and note and "符号を反転" in note
+
+
+def test_repair_tchz_seed_lifts_w_for_a_partly_negative_seed():
+    seed = {"u": 1.0, "v": -0.6, "w": 0.08}  # 2θ 3–60° の中だけで負 (頂点 t=0.3)
+    repaired, note = repair_tchz_seed(seed, (3.0, 60.0))
+    assert note and "持ち上げ" in note
+    assert repaired["u"] == 1.0 and repaired["v"] == -0.6 and repaired["w"] > 0.08
+    assert tchz_gaussian_width_sq_min(
+        repaired["u"], repaired["v"], repaired["w"], 0.0, (3.0, 60.0)
+    ) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_negative_instrument_seed_is_repaired_and_reported(monkeypatch, synthetic_cif, synthetic_data, tmp_path):
+    """★装置ファイルの U,V,W が範囲の全域で負なら、種を物理側へ直して validity の警告に載せる (#291)。
+
+    直さないと、負の種は Abs のせいで物理的な解と同じだけ当てはまり、``profile`` 段の幅² ≥ 0 の
+    解は出発点より悪くなって revert される (実 tc.exe で実測) — 負の値が残る。
+    """
+    xye, _ = synthetic_data
+    prm = tmp_path / "neg.instprm"
+    prm.write_text(
+        "#GSAS-II instrument parameter file\nType:PXC\nBank:1.0\nLam:1.540600\nZero:0.0\n"
+        "U:-7.0\nV:3.5\nW:-5.0\nX:0\nY:0\n",
+        encoding="ascii",
+    )
+    hist = HistogramSpec(data_path=str(xye), instrument_path=str(prm), radiation=Radiation.XRAY_LAB,
+                         geometry=Geometry.BRAGG_BRENTANO, data_format="XYE")
+    result, seen = _run_with_out(monkeypatch, synthetic_cif, hist, lambda t: t, {"scale": True})
+    values = tchz_values(next(line for line in seen[0].splitlines() if "TCHZ_Peak_Type(" in line))
+    assert values["u"] > 0 and values["v"] < 0 and values["w"] > 0, values
+    assert any("種付け" in w and "符号を反転" in w for w in result.validity.warnings), (
+        result.validity.warnings
+    )
+    gauss = [c for c in result.validity.checks if "ガウス幅" in c[0]]
+    assert gauss and all(c[1] for c in gauss), gauss
 
 
 # --------------------------------------------------------------------------- #292

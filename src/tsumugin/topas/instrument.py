@@ -71,6 +71,7 @@ __all__ = [
     "gsas_cw_profile_to_tchz",
     "histogram_to_topas",
     "read_instrument",
+    "repair_tchz_seed",
     "tchz_gaussian_width_sq_min",
     "tchz_line",
     "tchz_values",
@@ -587,8 +588,17 @@ def histogram_to_topas(
         }
 
     seed = None
+    seed_notes: tuple[str, ...] = ()
     if seed_profile and not instrument.is_tof and instrument.profile:
         seed = gsas_cw_profile_to_tchz(instrument.profile) or None
+        span = x
+        if spec.two_theta_limits is not None:
+            low, high = spec.two_theta_limits
+            span = x[(x >= low) & (x <= high)]
+        if seed and span.size:
+            seed, note = repair_tchz_seed(seed, (float(span.min()), float(span.max())))
+            if note:
+                seed_notes = (f"ヒストグラム {index}: {note}",)
 
     # 【計算格子は必ず明示する】: TOPAS の既定は
     #   ``x_calculation_step too small or not defined`` で異常終了することがある — 実測で
@@ -602,6 +612,7 @@ def histogram_to_topas(
         data_path=data_name,
         preamble=tuple(preamble),
         profile_seed=seed,
+        seed_notes=seed_notes,
         background=Param(0.0, refine=True),
         background_coeffs=background_coeffs,
         two_theta_limits=spec.two_theta_limits,
@@ -684,6 +695,8 @@ def _tchz_gaussian_floor(tag: str) -> str:
     - 端点: ``-(U a² + v a)`` と ``-(U b² + v b)``
     - 頂点: ``v² / 4U`` (= ``-(U t*² + v t*)``)
 
+    頂点の分母は ``Max(U, 1e-12)`` — ``IF`` が両分岐を評価しても U = 0 (既定の種) で 0/0 にしない。
+
     **名前の直後に ``,`` を置かない** — `topas.flags._toggle_profile_names` は「``(`` か ``,`` の
     直後で ``,`` が続く名前」を宣言と読んで ``!`` を付け外しする。
     """
@@ -694,7 +707,7 @@ def _tchz_gaussian_floor(tag: str) -> str:
     fb = f"-({big_u} {tb}^2 + {v} {tb})"
     vertex = (
         f"IF And({big_u} > 0, -{v} > 2 {big_u} {ta}, -{v} < 2 {big_u} {tb}) "
-        f"THEN {v}^2 / (4 {big_u}) ELSE {fa} ENDIF"
+        f"THEN {v}^2 / (4 Max({big_u}, 1e-12)) ELSE {fa} ENDIF"
     )
     return f"(Max(Max({fa}, {fb}), {vertex}) - pkz{tag})"
 
@@ -848,3 +861,39 @@ def _minimum_step(x: np.ndarray) -> float:
     positive = widths[widths > 0.0]
     return float(positive.min()) if positive.size else 1.0
 
+
+def repair_tchz_seed(
+    seed: "Mapping[str, float]", two_theta_range: "tuple[float, float]"
+) -> "tuple[dict[str, float], str | None]":
+    """測定範囲でガウス幅² が負になる種を、幅² ≥ 0 の種へ直す (#291)。``(種, 説明 | None)``。
+
+    種のまま精密化を始めると、TCHZ の ``Abs`` のせいで**負の種が物理的な解と同じだけ当てはまる**。
+    すると ``profile`` 段の幅² ≥ 0 の解 (`_tchz_w_bounds`) は出発点よりわずかに悪くなり、段が
+    ``worse`` で revert されて負の値が残る (実測: 7.195 対 7.174)。そこで基準そのものを物理側へ置く:
+
+    - **範囲の全域で負**: u, v, w, z の符号を反転する。``Abs`` の下では**同じピーク形**なので
+      フィットは変わらない (GSAS の装置ファイルの U,V,W が全部負 = 符号の取り違えと同じ)
+    - **範囲の一部で負**: w を最小値ぶん持ち上げる (= INP 側の下限と同じ値)。形は変わるが、
+      幅が 0 を通る折れ曲がった分解能関数で始めない
+    """
+    values = {key: float(seed.get(key, _TCHZ_DEFAULTS[key])) for key in ("u", "v", "w", "z")}
+    u, v, w, z = (values[key] for key in ("u", "v", "w", "z"))
+    minimum = tchz_gaussian_width_sq_min(u, v, w, z, two_theta_range)
+    if minimum >= 0:
+        return dict(seed), None
+    maximum = -tchz_gaussian_width_sq_min(-u, -v, -w, -z, two_theta_range)
+    repaired = dict(seed)
+    before = f"u,v,w = {u:.4g}, {v:.4g}, {w:.4g}"
+    low, high = sorted(two_theta_range)
+    if maximum < 0:
+        for key in ("u", "v", "w", "z"):
+            if key in repaired:
+                repaired[key] = -repaired[key]
+        how = "符号を反転しました (TCHZ は幅を Abs で計算するのでピーク形は同じ)"
+    else:
+        repaired["w"] = w - minimum
+        how = f"w を {w - minimum:.4g} へ持ち上げました"
+    return repaired, (
+        f"装置ファイルから種付けした TCHZ のガウス幅² が 2θ {low:g}–{high:g}° で負です ({before} 度², "
+        f"最小 {minimum:.4g})。{how}。装置ファイルの U,V,W を確かめてください"
+    )

@@ -516,6 +516,7 @@ def run_topas_rietveld(
             #   error dict へ縮退する (論理バグを握り潰さない) ので、包まないと例外が ② の
             #   境界を越える。段のループの外 (精密化の前) なので段の revert には吸われない。
             raise TopasInputError(f"TOPAS の入力から INP を組めません: {exc}") from exc
+        unsupported_warnings.extend(note for h in doc.histograms for note in h.seed_notes)
         # 【層の補正は相の構造が読めてから】: µ を相の胞内容・格子・波長から解く (設計 §4.4)。
         doc, cell_report = apply_cell_layers(doc, histograms, _wavelengths(histograms), work)
         unsupported_warnings.extend(cell_report.warnings)
@@ -1197,20 +1198,31 @@ def _count_observations(histograms: Sequence[HistogramSpec], workdir: Path) -> i
     """
     total = 0
     for index, spec in enumerate(histograms):
-        path = workdir / f"hist{index}.xye"
-        if not path.is_file():
+        x = _observed_x(workdir, index, spec)
+        if x is None:
             continue
-        x = np.array(
-            [float(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
-        )
         mask = np.ones(x.shape, dtype=bool)
-        if spec.two_theta_limits is not None:
-            low, high = spec.two_theta_limits
-            mask &= (x >= low) & (x <= high)
         for low, high in spec.excluded_regions:
             mask &= ~((x >= low) & (x <= high))
         total += int(mask.sum())
     return total
+
+
+def _observed_x(workdir: Path, index: int, spec: HistogramSpec) -> "np.ndarray | None":
+    """自分で書き出した ``hist<i>.xye`` の x をレンジ制限で切ったもの (無ければ ``None``)。
+
+    除外区間は切らない (点数は呼び手が除く。幅²の検査は範囲の端だけを見る)。
+    """
+    path = workdir / f"hist{index}.xye"
+    if not path.is_file():
+        return None
+    x = np.array(
+        [float(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
+    )
+    if spec.two_theta_limits is not None:
+        low, high = spec.two_theta_limits
+        x = x[(x >= low) & (x <= high)]
+    return x
 
 
 _COORD_AXES = ("x", "y", "z")
@@ -1391,8 +1403,10 @@ def _validity(
     return report
 
 
-#: 幅² の数値誤差の許容 [度²]。tc.exe の下限式に張り付いた値は 0 の丸め誤差ぶん負になりうる。
-_GAUSSIAN_WIDTH_SQ_TOL = 1e-9
+#: 幅² の数値誤差の許容 [度²] (絶対の床) と、係数の桁に対する相対の許容。tc.exe の下限式に
+#: 張り付いた解は真の最小が 0 で、.out の有効数字で丸めた値から計算し直すと負の端数が出る。
+_GAUSSIAN_WIDTH_SQ_TOL = 1e-12
+_GAUSSIAN_WIDTH_SQ_REL_TOL = 1e-6
 
 
 def _gaussian_width_checks(
@@ -1412,16 +1426,8 @@ def _gaussian_width_checks(
     for index, (hist, spec) in enumerate(zip(doc.histograms, histograms)):
         if hist.is_tof:
             continue
-        path = workdir / f"hist{index}.xye"
-        if not path.is_file():
-            continue
-        x = np.array(
-            [float(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
-        )
-        if spec.two_theta_limits is not None:
-            low, high = spec.two_theta_limits
-            x = x[(x >= low) & (x <= high)]
-        if x.size == 0:
+        x = _observed_x(workdir, index, spec)
+        if x is None or x.size == 0:
             continue
         span = (float(x.min()), float(x.max()))
         for phase_name, terms in hist.phase_terms.items():
@@ -1431,7 +1437,14 @@ def _gaussian_width_checks(
             minimum = tchz_gaussian_width_sq_min(
                 values["u"], values["v"], values["w"], values["z"], span
             )
-            ok = minimum >= -_GAUSSIAN_WIDTH_SQ_TOL
+            # 【許容は係数の桁に比例させる】: 下限に張り付いた解の真の最小は 0 で、.out の丸めた
+            #   値から計算し直すと負の端数が出る (絶対値の許容だと物理的な解を落とす)。
+            high_t = math.tan(math.radians(span[1] / 2))
+            magnitude = (
+                abs(values["u"]) * high_t**2 + abs(values["v"]) * high_t + abs(values["w"])
+                + abs(values["z"]) * (1 + high_t**2)
+            )
+            ok = minimum >= -max(_GAUSSIAN_WIDTH_SQ_TOL, _GAUSSIAN_WIDTH_SQ_REL_TOL * magnitude)
             checks.append((
                 f"TCHZ ガウス幅² ≥ 0 ({phase_name}, h{index})",
                 ok,
@@ -1447,15 +1460,15 @@ def _gaussian_width_checks(
 
 
 def _failed_stage_warnings(stage_results: Sequence[StageResult]) -> "tuple[str, ...]":
-    """tc.exe の失敗 (rwp=inf) で revert した段の警告 (#292)。
+    """失敗 (例外 → rwp=inf) で revert した段の警告 (#292)。
 
     失敗は不変条件どおり rwp=inf → revert に縮退するが、以前は ``revert_reason="error"`` と
     note にしか残らず、validity の警告 (系列・③ が見る欄) には何も出なかった — 呼び手からは
     「その段を入れたが効かなかった」としか見えない。
     """
     return tuple(
-        f"段 '{s.label}' は TOPAS の実行に失敗したため revert しました (この段の解放は結果に"
-        f"入っていません): {s.note}"
+        f"段 '{s.label}' は失敗 (例外) したため revert しました (この段の解放は結果に入って"
+        f"いません。tc.exe の異常終了か段の組み立ての誤りかは例外の型で分かります): {s.note}"
         for s in stage_results
         if s.revert_reason == "error"
     )
