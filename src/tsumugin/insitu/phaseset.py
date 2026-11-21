@@ -519,18 +519,24 @@ def flag_nonmonotonic_fraction(
 
     turning_points = sum(_count_turning_points(tuple(run), min_amplitude) for run in runs if run)
     flagged = turning_points > max_turning_points
+    n_excluded = len(fractions) - len(judged)
+    split_note = (
+        f" ⚠ 「収束せず」(#290) の {n_excluded} 枚を除き {sum(1 for r in runs if r)} 区間に切って数えました"
+        " — 除いた所をまたぐ振動は数えていません (frames[].inadmissible を見てください)。"
+        if n_excluded else ""
+    )
 
     if flagged:
         reason = (
             f"turning point 数 {turning_points} が上限 {max_turning_points} を超えました"
             f" (振幅フィルタ {min_amplitude})。計量が近い相が互いの強度を肩代わりしている"
             "非物理的な振動の可能性があります。相集合の完全性 (除外相がないか) と"
-            "物理的妥当性を確認してください。"
+            "物理的妥当性を確認してください。" + split_note
         )
     else:
         reason = (
             f"turning point 数 {turning_points} は上限 {max_turning_points} 以内です"
-            f" (振幅フィルタ {min_amplitude})。"
+            f" (振幅フィルタ {min_amplitude})。" + split_note
         )
 
     return NonMonotonicReport(

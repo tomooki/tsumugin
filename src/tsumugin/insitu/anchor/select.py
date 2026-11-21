@@ -365,8 +365,8 @@ def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
     specs: dict[str, PhaseSpec] = {}
     for anc in (seg.left, seg.right):
         if anc is not None:
-            for sp in anc.phase_specs:
-                specs.setdefault(sp.phase_name, sp)
+            for name, sp in anc.specs_by_name.items():
+                specs.setdefault(name, sp)
     return specs
 
 

@@ -64,7 +64,7 @@ def _anchor_inadmissibility(
     基準なので検めない。有意性も検めない — アンカーの相集合は確定 (同定 or `anchor_table`) の
     判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
-    specs = {sp.phase_name: sp for sp in anchor.phase_specs}
+    specs = anchor.specs_by_name
     return frame_inadmissibility(frame, {}, cfg, specs, significance_phases=frozenset())
 
 

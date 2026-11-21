@@ -1186,3 +1186,35 @@ def test_engine_records_onsets_per_phase():
     (row,) = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
     assert row["phase_onset_frames"] == {"beta": 2, "ghost": 1}
     assert {a.phase_name: a.frame_index for a in res.appearances} == {"ghost": 1, "beta": 2}
+
+
+
+# --- /code-review 第 12 巡 ---------------------------------------------------------------------
+
+def test_reason_split_keeps_pipes_inside_phase_names():
+    from tsumugin.mcp.insitu_tools import _inadmissible_from
+
+    joined = "size:LiFePO4|olivine=2nm<5nm|validity_failed|cell_drift:A|B.a=1 vs anchors 2 (tol 5%)"
+    assert _inadmissible_from(joined) == (
+        "size:LiFePO4|olivine=2nm<5nm", "validity_failed", "cell_drift:A|B.a=1 vs anchors 2 (tol 5%)")
+
+
+def test_oscillation_reason_says_the_series_was_split():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import flag_nonmonotonic_fraction
+
+    def two(j, g, bad=False):
+        fr = dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
+        return dataclasses.replace(fr, inadmissible=("size:ghost=2nm<5nm",)) if bad else fr
+
+    frames = (two(0, 0.1), two(1, 0.6), two(2, 0.3, True), two(3, 0.1), two(4, 0.6), two(5, 0.3, True),
+              two(6, 0.1), two(7, 0.6))
+    report = flag_nonmonotonic_fraction(SequentialRietveldResult(frames=frames), "ghost")
+    assert "2 枚を除き 3 区間に切って" in report.reason and "またぐ振動は数えていません" in report.reason
+
+
+def test_size_judged_is_the_single_fixed_size_rule():
+    from tsumugin.insitu.anchor.admissibility import size_judged
+
+    assert size_judged(None) and size_judged(ALPHA)
+    assert not size_judged(dataclasses.replace(ALPHA, fixed_crystallite_size_nm=3.0))

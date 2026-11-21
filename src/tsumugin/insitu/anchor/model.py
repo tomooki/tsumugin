@@ -205,6 +205,11 @@ class Anchor:
     def phase_names(self) -> tuple[str, ...]:
         return tuple(p.phase_name for p in self.phase_specs)
 
+    @property
+    def specs_by_name(self) -> dict[str, PhaseSpec]:
+        """相名→PhaseSpec (admissibility・結合ゲートが共有する唯一の組み立て)。"""
+        return {sp.phase_name: sp for sp in self.phase_specs}
+
 
 @dataclass(frozen=True)
 class Segment:

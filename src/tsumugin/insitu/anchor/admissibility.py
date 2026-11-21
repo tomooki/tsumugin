@@ -78,6 +78,12 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
     return out
 
 
+def size_judged(spec: "PhaseSpec | None") -> bool:
+    """相の結晶子サイズを下限で判定するか — 利用者が ``fixed_crystallite_size_nm`` で固定した相は
+    判定しない (意図したサイズ)。判定とナノ相の警告が同じ規則を使うための唯一の述語。"""
+    return spec is None or spec.fixed_crystallite_size_nm is None
+
+
 def nano_at_every_anchor(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> frozenset[str]:
     """**相を持つ全アンカー**で結晶子サイズが下限未満の相 (警告の材料; 判定は変えない)。
 
@@ -90,10 +96,10 @@ def nano_at_every_anchor(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> fr
     floor = cfg.min_crystallite_size_nm
     seen: dict[str, bool] = {}
     for a in anchors:
-        fixed = {sp.phase_name for sp in a.phase_specs if sp.fixed_crystallite_size_nm is not None}
+        specs = a.specs_by_name
         for name in a.phase_names:
             size = a.crystallite_size_nm.get(name)
-            if size is None or name in fixed:  # 固定サイズの相は判定されないので知らせない
+            if size is None or not size_judged(specs.get(name)):  # 判定されない相は知らせない
                 continue
             seen[name] = seen.get(name, True) and size < floor
     return frozenset(n for n, small in seen.items() if small)
@@ -113,7 +119,7 @@ def pass_judge(
     - 有意性は区間の争点の相 (両アンカーに共通でない相; 片側区間は無し) だけ
     - 結晶子サイズの下限は全相に課す (固定サイズの相を除く; `nano_at_every_anchor` 参照)
     """
-    specs = {sp.phase_name: sp for sp in start.phase_specs}
+    specs = start.specs_by_name
     start_cells = dict(start.refined_cells)
     other_cells = dict(other.refined_cells) if other is not None else None
     contested = (
@@ -156,8 +162,7 @@ def frame_inadmissibility(
         # 1. 結晶子サイズの下限
         size = fr.crystallite_size_nm.get(name)
         spec = specs.get(name)
-        fixed = spec is not None and spec.fixed_crystallite_size_nm is not None
-        if cfg.min_crystallite_size_nm > 0 and size is not None and not fixed:
+        if cfg.min_crystallite_size_nm > 0 and size is not None and size_judged(spec):
             if size < cfg.min_crystallite_size_nm:
                 reasons.append(phase_reason(
                     "size", name, f"{size:.3g}nm<{cfg.min_crystallite_size_nm:g}nm"
