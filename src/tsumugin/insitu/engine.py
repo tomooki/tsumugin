@@ -1112,11 +1112,21 @@ def make_runner(
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
     :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
     :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など)
+    :raises InvalidHistogramSpecError: ``fixed_zero_deg`` が有限でない (発散した代表フレームの NaN)
     """
     from ..autorietveld.backends import normalize_backend, resolve_backend, resolve_recipe_builder
     from ..autorietveld.stagepolicy import check_freeze_threshold
 
     check_freeze_threshold(auto_freeze_minor_cells)
+    if fixed_zero_deg is not None and not math.isfinite(float(fixed_zero_deg)):
+        # 系列の入口で 1 回断る (各フレームの HistogramSpec で断ると全フレームが 1 つずつ失敗する)。
+        #   代表フレームのゼロ点が発散すると結果は NaN (② は null, #294)
+        from ..errors import InvalidHistogramSpecError
+
+        raise InvalidHistogramSpecError(
+            f"fixed_zero_deg が有限でない ({fixed_zero_deg!r}) — 代表フレームのゼロ点が発散しています。"
+            "代表フレームを回し直してください"
+        )
     key = normalize_backend(backend)
     fixed = {
         "background_peaks": tuple(background_peaks), "fixed_zero_deg": fixed_zero_deg,

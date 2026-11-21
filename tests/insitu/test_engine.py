@@ -1702,3 +1702,15 @@ def test_a_new_phase_with_a_diverged_axis_is_not_accepted():
                     {"alpha": 0.9, "new_delta": 0.1}, gof=3.3, n_obs=2000)
     pid = PhaseIdConfig(elements=("Ca", "Te", "O"), bic_acceptance=True, frac_min=0.03)
     assert _accept_new_phase(trial, "new_delta", 40.0, 33.0, 0.1, pid, base) is False
+
+
+def test_make_runner_refuses_a_non_finite_fixed_zero_up_front():
+    """発散した代表フレームのゼロ点 (NaN) は系列の入口で 1 回断る — 全フレームを 1 つずつ失敗させない。"""
+    from tsumugin.errors import InvalidHistogramSpecError
+    from tsumugin.insitu.engine import make_runner
+
+    with pytest.raises(InvalidHistogramSpecError, match="fixed_zero_deg"):
+        make_runner(
+            instrument_path="i.prm", radiation=None, geometry=None, backend="topas",
+            fixed_zero_deg=float("nan"),
+        )
