@@ -28,7 +28,7 @@ import math
 from typing import TYPE_CHECKING, Callable
 
 from ..model import FrameRietveldResult
-from .admissibility import pass_inadmissibility
+from .admissibility import pass_judge
 from .model import AnchorConfig, CrossoverChoice, Segment, SegmentPass
 
 if TYPE_CHECKING:  # 型注釈専用 — 実行時 import は遅延させ numpy-only を保つ
@@ -187,9 +187,18 @@ def select_crossover(
         tb = 0.0
         for j in inner:
             f, b = fr_[j], br_[j]
-            raw[j] = "forward" if f.rwp <= b.rwp else "backward"
-            f_bad, b_bad = unfit_f[j], unfit_b[j]
-            dirs[j] = ("forward" if b_bad else "backward") if f_bad != b_bad else raw[j]
+            old = "forward" if f.rwp <= b.rwp else "backward"  # 旧来の規則 (admissibility なし)
+            if not cfg.admissibility:
+                raw[j] = dirs[j] = old
+            else:
+                # raw = 失敗だけを避けた選択 (admissibility の効きを測る基準)。失敗の回避は
+                #   admissibility の「動き」に数えない
+                raw[j] = (
+                    ("forward" if b.refine_failed else "backward")
+                    if f.refine_failed != b.refine_failed else old
+                )
+                f_bad, b_bad = unfit_f[j], unfit_b[j]
+                dirs[j] = ("forward" if b_bad else "backward") if f_bad != b_bad else raw[j]
             tb += f.rwp if dirs[j] == "forward" else b.rwp
         moved = tuple(j for j in inner if dirs[j] != raw[j])
         return _finish("rwp_per_frame", tb, dirs, moved, crossover_frame=None)
@@ -306,7 +315,8 @@ def _best_candidate(
 
 
 def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
-    """区間の両アンカーの相名→PhaseSpec (結合ゲートと admissibility が共有する)。"""
+    """区間の両アンカーの相名→PhaseSpec (結合ゲート用; 左アンカー優先)。admissibility は各パスを
+    走らせたアンカー自身の仕様を使う (`admissibility.pass_judge`)。"""
     specs: dict[str, PhaseSpec] = {}
     for anc in (seg.left, seg.right):
         if anc is not None:
@@ -319,10 +329,11 @@ def _inadmissible(
     results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
     other: "Anchor | None", cfg: AnchorConfig,
 ) -> "dict[int, tuple[str, ...]]":
-    """パスの各フレームの非許容理由 (空タプル = 許容)。warm-start と同じ `pass_inadmissibility`。"""
+    """パスの各フレームの非許容理由 (空タプル = 許容)。"""
     if start is None:
         return {}
-    return {j: pass_inadmissibility(results[j], start, other, cfg) for j in inner if j in results}
+    judge = pass_judge(start, other, cfg)
+    return {j: judge(results[j]) for j in inner if j in results}
 
 
 def assemble_path(

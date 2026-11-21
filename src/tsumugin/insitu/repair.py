@@ -191,10 +191,13 @@ def detect_discontinuities(
             reasons.append("rwp_local_median")
 
         # 「収束せず」(#290) のフレームの分率 (ゴースト相を含みうる) は比べない: 自身なら見ない
-        #   (inadmissible で既に可視)、近傍なら**最寄りの収束したフレーム**を近傍にする
-        left = next((frames[k] for k in range(i - 1, -1, -1) if not frames[k].inadmissible), None)
-        right = next((frames[k] for k in range(i + 1, n) if not frames[k].inadmissible), None)
-        if 0 < i < n - 1 and not f.inadmissible and left is not None and right is not None:
+        #   (inadmissible で既に可視)、近傍なら**最寄りの使える (`usable`) フレーム**を近傍にする
+        #   (失敗フレームの空の分率を近傍平均に入れない)
+        left = right = None
+        if 0 < i < n - 1 and not f.inadmissible:
+            left = next((frames[k] for k in range(i - 1, -1, -1) if frames[k].usable), None)
+            right = next((frames[k] for k in range(i + 1, n) if frames[k].usable), None)
+        if left is not None and right is not None:
             names = set(f.phase_fractions) | set(left.phase_fractions) | set(right.phase_fractions)
             for name in sorted(names):
                 cur = float(f.phase_fractions.get(name, 0.0))

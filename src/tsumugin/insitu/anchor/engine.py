@@ -54,7 +54,9 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
     )
 
 
-def _anchor_inadmissibility(anchor: Anchor, cfg: AnchorConfig) -> tuple[str, ...]:
+def _anchor_inadmissibility(
+    anchor: Anchor, frame: FrameRietveldResult, cfg: AnchorConfig,
+) -> tuple[str, ...]:
     """アンカーフレーム自身の admissibility (#290)。結晶子サイズ (と opt-in の validity) だけ。
 
     アンカーは区間の出発値であり、ゴースト相がアンカーの相集合に入っていると区間ではなく
@@ -63,9 +65,7 @@ def _anchor_inadmissibility(anchor: Anchor, cfg: AnchorConfig) -> tuple[str, ...
     判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
     specs = {sp.phase_name: sp for sp in anchor.phase_specs}
-    return frame_inadmissibility(
-        _anchor_frame_result(anchor), {}, cfg, specs, significance_phases=frozenset()
-    )
+    return frame_inadmissibility(frame, {}, cfg, specs, significance_phases=frozenset())
 
 
 def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
@@ -236,7 +236,7 @@ def _run_anchored_sequential(
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
     # #290: アンカーフレーム自身も検める (ゴーストがアンカーの相集合に入ると区間側では見えない)
     for a in anchors:
-        reasons = _anchor_inadmissibility(a, cfg)
+        reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg)
         if not reasons:
             continue
         assembled[a.frame_index] = dataclasses.replace(
@@ -268,8 +268,10 @@ def _run_anchored_sequential(
         # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
         #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
         onset = choice.onset_frame
-        if onset is not None and onset in choice.unconverged:
-            later = [j for j in seg.frame_indices if j > onset and j not in choice.unconverged]
+        if onset is not None and not path[onset].usable:
+            # 「収束せず」(か失敗) の onset は同じ区間の次の使えるフレームへ (無ければ None —
+            #   appearances は後続の使えるフレームから取る)
+            later = [j for j in seg.frame_indices if j > onset and path[j].usable]
             onset = later[0] if later else None
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
@@ -371,8 +373,10 @@ def _collect_appearances(
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
-            if not fr.phase_usable(nm):
-                continue  # #290: その相 (かフレーム全体) が「収束せず」なら出現の根拠にしない
+            if not fr.usable:
+                # #290: 「収束せず」のフレームを出現の根拠にしない。判定は**フレーム単位** —
+                #   出現の根拠は相分率 (> 0) で、分率は相間で正規化されるので別の相の違反でも汚れる
+                continue
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue
             seen.add(nm)

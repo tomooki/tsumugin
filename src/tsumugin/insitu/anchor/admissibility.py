@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Callable, Mapping
 
 if TYPE_CHECKING:
     from ...autorietveld.model import PhaseSpec
@@ -36,7 +36,31 @@ if TYPE_CHECKING:
     from ..model import Cell, FrameRietveldResult
     from .model import AnchorConfig
 
-__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility"]
+__all__ = [
+    "frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility", "pass_judge", "reason_phase",
+]
+
+#: 理由の書式 (相に掛かる理由)。**書く側 (`frame_inadmissibility`) と読む側 (`reason_phase` →
+#: `FrameRietveldResult.phase_usable`) の契約はこの 3 つだけ** — 書式を変えるならここと両方を変える。
+#: ``size:<相>=…`` / ``insignificant:<相>=…`` / ``cell_drift:<相>.<a|b|c>=…``。それ以外の理由
+#: (``validity_failed``) はフレーム全体に掛かる。
+_PHASE_HEADS = (
+    lambda name: f"size:{name}=",
+    lambda name: f"insignificant:{name}=",
+    *(lambda name, ax=ax: f"cell_drift:{name}.{ax}=" for ax in "abc"),
+)
+
+
+def reason_phase(reason: str, phase_names: "tuple[str, ...]") -> "str | None":
+    """理由が掛かる相名 (フレーム全体の理由なら None)。相名に ``.``/``=`` を含みうる (``Fe`` と
+    ``Fe.bcc``) ので、**フレームの相名と完全に照合し最長一致**を採る。"""
+    best: "str | None" = None
+    for name in phase_names:
+        if reason.startswith(tuple(h(name) for h in _PHASE_HEADS)) and (
+            best is None or len(name) > len(best)
+        ):
+            best = name
+    return best
 
 _LENGTHS = ("a", "b", "c")
 
@@ -69,6 +93,25 @@ def crystallite_sizes_nm(res: object) -> dict[str, float]:
     return out
 
 
+def pass_judge(
+    start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
+) -> "Callable[[FrameRietveldResult], tuple[str, ...]]":
+    """パス (``start`` から伸ばした前方/後方) のフレームを判定する関数 — パスで一定の入力 (相の仕様・
+    両アンカーの格子・争点の相) を 1 度だけ組む。規則は `pass_inadmissibility` と同じ。"""
+    specs = {sp.phase_name: sp for sp in start.phase_specs}
+    start_cells = dict(start.refined_cells)
+    other_cells = dict(other.refined_cells) if other is not None else None
+    contested = (
+        frozenset(start.phase_names) ^ frozenset(other.phase_names)
+        if other is not None else frozenset()
+    )
+
+    def judge(fr: "FrameRietveldResult") -> tuple[str, ...]:
+        return frame_inadmissibility(fr, start_cells, cfg, specs, other_cells, contested)
+
+    return judge
+
+
 def pass_inadmissibility(
     fr: "FrameRietveldResult", start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
 ) -> tuple[str, ...]:
@@ -80,15 +123,7 @@ def pass_inadmissibility(
     - 格子の基準は区間を挟む両アンカー (``start`` と ``other``)
     - 有意性は区間の争点の相 (両アンカーに共通でない相; 片側区間は無し) だけ
     """
-    specs = {sp.phase_name: sp for sp in start.phase_specs}
-    other_cells = dict(other.refined_cells) if other is not None else None
-    contested = (
-        frozenset(start.phase_names) ^ frozenset(other.phase_names)
-        if other is not None else frozenset()
-    )
-    return frame_inadmissibility(
-        fr, dict(start.refined_cells), cfg, specs, other_cells, contested
-    )
+    return pass_judge(start, other, cfg)(fr)
 
 
 def frame_inadmissibility(

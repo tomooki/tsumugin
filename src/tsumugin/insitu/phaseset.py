@@ -478,9 +478,10 @@ def flag_nonmonotonic_fraction(
     :returns: `NonMonotonicReport` (`fractions` に判定した Scale 系列を含む)
     """
     fractions = tuple(float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames)
-    # 「収束せず」(#290) のフレームの分率 (ゴースト相を含みうる) は turning point に数えない。
-    #   `fractions` はフレームと 1:1 のまま返す (③ が値をフレームへ対応付ける契約)。
-    judged = tuple(v for v, f in zip(fractions, result.frames) if not f.inadmissible)
+    # 使えないフレーム (失敗 = 分率 0・「収束せず」(#290) = ゴースト相を含みうる) は turning point に
+    #   数えない (共有の述語 `usable`)。`fractions` はフレームと 1:1 のまま返す (③ が値をフレームへ
+    #   対応付ける契約)。
+    judged = tuple(v for v, f in zip(fractions, result.frames) if f.usable)
 
     if len(judged) < 3:
         return NonMonotonicReport(

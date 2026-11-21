@@ -609,16 +609,16 @@ def test_contested_phase_is_still_judged_for_significance():
 
 
 def test_anchor_is_not_judged_for_significance():
-    from tsumugin.insitu.anchor.engine import _anchor_inadmissibility
+    from tsumugin.insitu.anchor.engine import _anchor_frame_result, _anchor_inadmissibility
 
     a = Anchor(frame_index=0, axis_value=0.0, phase_specs=(ALPHA, GHOST),
                refined_cells={"alpha": CELL_A, "ghost": CELL_G}, rwp=9.0, gof=1.0,
                phase_weight_fractions={"alpha": 0.995, "ghost": 0.005},
                phase_weight_fraction_esd={"alpha": 0.001, "ghost": 0.001},
                crystallite_size_nm={"alpha": 80.0, "ghost": 80.0})
-    assert _anchor_inadmissibility(a, CFG) == ()
+    assert _anchor_inadmissibility(a, _anchor_frame_result(a), CFG) == ()
     small = dataclasses.replace(a, crystallite_size_nm={"alpha": 80.0, "ghost": 2.0})
-    assert _anchor_inadmissibility(small, CFG)[0].startswith("size:ghost")
+    assert _anchor_inadmissibility(small, _anchor_frame_result(small), CFG)[0].startswith("size:ghost")
 
 
 def test_failed_refinement_is_not_an_admissibility_violation():
@@ -754,14 +754,14 @@ def test_phase_onset_is_recorded_where_the_appearance_is():
     assert [a.frame_index for a in res.appearances if a.phase_name == "ghost"] == [2]
 
 
-def test_appearance_ignores_violations_of_other_phases():
-    """別の相の違反 (少数相が有意でない) では、新相の出現を遅らせない。"""
+def test_appearance_is_judged_per_frame():
+    """出現の根拠は相分率 (相間で正規化) なので、別の相の違反でも「収束せず」のフレームは使わない。"""
     from tsumugin.insitu.anchor.engine import _collect_appearances
 
     other = dataclasses.replace(_good_two(1), inadmissible=("size:alpha=2nm<5nm",))
     own = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
     assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), other, _good_two(2)), (),
-                                                        frozenset({"alpha"}), {})] == [1]
+                                                        frozenset({"alpha"}), {})] == [2]
     assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), own, _good_two(2)), (),
                                                         frozenset({"alpha"}), {})] == [2]
 
@@ -778,3 +778,85 @@ def test_discontinuity_uses_nearest_converged_neighbours():
     seq = SequentialRietveldResult(frames=(two(0, 0.1), two(1, 0.1, True), two(2, 0.6), two(3, 0.1)))
     flagged = {d.frame_index for d in detect_discontinuities(seq) if "fraction_deviation" in d.reasons}
     assert flagged == {2}
+
+
+
+# --- /code-review 第 6 巡 ----------------------------------------------------------------------
+
+def test_failed_side_is_not_counted_as_an_admissibility_move():
+    """同一相集合で後方が失敗: 前方を採るのは失敗の回避であって admissibility の「動き」ではない。"""
+    left = _anchor(1, (ALPHA,), {"alpha": CELL_A})
+    right = _anchor(3, (ALPHA,), {"alpha": CELL_A})
+    seg = Segment(left=left, right=right, frame_indices=(2,))
+    fwd = SegmentPass("forward", {2: _one(2, 2.0)})
+    nan_fail = dataclasses.replace(_fr(2, 1.0, ("alpha",), failed=True), rwp=float("nan"))
+    bwd = SegmentPass("backward", {2: nan_fail})
+    on = select_crossover(seg, fwd, bwd, CFG)
+    assert on.directions == {2: "forward"} and on.moved_frames == () and on.admissibility == "kept"
+    off = select_crossover(seg, fwd, bwd, AnchorConfig(admissibility=False))
+    assert off.moved_frames == () and off.admissibility == ""
+
+
+def test_onset_is_not_moved_onto_a_failed_frame():
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        size = {n: (1.0 if j == 1 and (n == "ghost" or not two) else 80.0) for n in names}
+        failed = j == 2 and two
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=float("inf") if failed else (10.0 if two else 20.0),
+            final_gof=float("inf") if failed else (1.0 if two else 2.0),
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": v} for n, v in size.items()},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(6)]
+
+    def identifier(frame):
+        j = int(frame.axis_value)
+        return (0.9, (ALPHA,)) if j == 0 else ((0.9, (ALPHA, GHOST)) if j == 5 else (0.1, (ALPHA,)))
+
+    ledger = Ledger()
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=identifier,
+                                  ledger=ledger, save_gpx=False)
+    (row,) = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
+    # 失敗した fit (frame 2) は経路選定で「使えない」と数えられ、onset はその先の使えるフレームになる
+    assert row["phase_onset_frame"] == 3 and not res.frames[3].inadmissible
+    assert [a.frame_index for a in res.appearances if a.phase_name == "ghost"] == [3]
+    assert res.frames[2].phase_names == ("alpha",)  # 失敗した後方の fit を採っていない
+
+
+def test_reason_phase_is_the_single_parser_for_the_reason_format():
+    """書く側 (frame_inadmissibility) の全種の理由を読む側 (reason_phase) が相へ帰属できる。"""
+    from tsumugin.insitu.anchor.admissibility import reason_phase
+
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.995, "ghost": 0.005},
+             wt_esd={"alpha": 0.001, "ghost": 0.001}, size={"alpha": 80.0, "ghost": 1.0},
+             cells={"alpha": (11.5, 10.0, 10.0, 90.0, 90.0, 90.0), "ghost": CELL_G})
+    reasons = frame_inadmissibility(fr, {"alpha": CELL_A}, AnchorConfig(require_frame_validity=True))
+    owners = {reason_phase(r, fr.phase_names) for r in reasons}
+    assert owners == {"alpha", "ghost"}
+    assert reason_phase("validity_failed", fr.phase_names) is None
+
+
+def test_oscillation_ignores_failed_frames_too():
+    """失敗フレーム (分率 0) も turning point に数えない (共有の述語 usable)。fractions は 1:1 のまま。"""
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import flag_nonmonotonic_fraction
+
+    def two(j, g):
+        return dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
+
+    failed = dataclasses.replace(_fr(2, 1.0, ("alpha", "ghost"), failed=True), phase_fractions={})
+    seq = SequentialRietveldResult(frames=(two(0, 0.2), two(1, 0.3), failed, two(3, 0.4), two(4, 0.5)))
+    report = flag_nonmonotonic_fraction(seq, "ghost", min_amplitude=0.05, max_turning_points=0)
+    assert len(report.fractions) == 5 and report.turning_points == 0
