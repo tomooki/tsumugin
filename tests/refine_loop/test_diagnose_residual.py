@@ -126,3 +126,9 @@ def test_deterministic():
 
 def test_empty_histograms():
     assert diagnose_residual(_result(), AnalysisInput((), ())) == []
+
+
+def test_a_nan_uiso_is_diverged():
+    """TOPAS は発散した Uiso を NaN で返す (#294) — 境界との比較が偽でも発散として拾う。"""
+    res = _result(atom_uiso={"P1": {"Cu": 0.01, "Ow": float("nan")}})
+    assert diagnose_residual(res, _inp())[0].diverged_uiso_labels == ("Ow",)

@@ -14,6 +14,7 @@ numpy 決定論 (NFR-102)。GSAS 非依存。
 
 from __future__ import annotations
 
+import math
 from typing import Mapping, Sequence
 
 import numpy as np
@@ -33,12 +34,14 @@ def _diverged_uiso(
     """Uiso が [0, 0.5] を外れる原子を (相名, ラベル) の昇順で返す (決定論)。
 
     相を落とさない — 原子ラベルは相の中でしか意味を持たず、同名ラベルが別の相にも居る。
+    非有限 (TOPAS は発散した Uiso を NaN で返す, #294) も外れとする — NaN は両方の境界との比較が
+    偽で、発散した原子だけが RestrictUiso の提案から漏れる。
     """
     return tuple(sorted(
         (phase, label)
         for phase, atoms in atom_uiso.items()
         for label, uiso in atoms.items()
-        if uiso < _UISO_MIN or uiso > _UISO_MAX
+        if not math.isfinite(float(uiso)) or uiso < _UISO_MIN or uiso > _UISO_MAX
     ))
 
 

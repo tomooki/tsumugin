@@ -1868,3 +1868,24 @@ def test_a_locked_previous_cif_moves_this_run_to_the_next_name(
         recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
     )
     assert Path(result.exported_cifs["PbSO4"]).name == "refined_PbSO4-1.cif"
+
+
+@pytest.mark.topas
+@_real
+def test_real_excluded_regions_keep_the_phase_columns_on_the_observed_grid(tmp_path):
+    """実 tc.exe: ``exclude`` があっても xdd_out と phase_out_X は同じ点を書く (除いた範囲の点も両方に
+    出る) — 相の列を点で繋ぐ照合 (`_check_same_grid`) が通り、計算パターンが返る。"""
+    result = eng.run_topas_rietveld(
+        [HistogramSpec(
+            data_path=str(_DATA / "PBSO4.XRA"), instrument_path=str(_DATA / "INST_XRY.PRM"),
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="GSAS",
+            excluded_regions=((40.0, 45.0), (100.0, 110.0)),
+        )],
+        [PhaseSpec(structure_path=str(_DATA / "PbSO4-Wyckoff.cif"), phase_name="PbSO4"),
+         PhaseSpec(structure_path=str(_DATA / "PbSO4-Wyckoff.cif"), phase_name="Second")],
+        recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),),
+        keep_project=str(tmp_path / "proj"),
+    )
+    (path,) = result.fit_pattern_paths
+    header = Path(path).read_text(encoding="utf-8").splitlines()[0]
+    assert header.endswith("ycalc[PbSO4]\tycalc[Second]")
