@@ -426,6 +426,55 @@ def test_a_file_error_on_the_patterns_does_not_drop_the_fit(
     assert result.fit_pattern_paths == (), "退避に失敗したのに別の段の Ycalc を名乗った"
     assert "PbSO4" in result.exported_cifs
     assert any(e.kind == "m12_fit_pattern_error" for e in ledger.entries)
+    # 途中のファイルを成果物に残さない (別々の段のファイルが空の fit_pattern_paths の横に並ぶ)
+    leftovers = [
+        p.name for p in Path(result.project_path).iterdir()
+        if p.name.startswith(("ycalc_", "accepted_", "fit_h"))
+    ]
+    assert leftovers == []
+
+
+def test_analyses_that_save_nothing_do_not_make_tc_write_patterns(
+    fake_tc, synthetic_cif, synthetic_data
+):
+    seen = fake_tc([(30.0, {})])
+    eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], save_gpx=False,
+    )
+    assert "xdd_out" not in seen[0] and "phase_out_X" not in seen[0]
+
+
+def test_a_phase_without_tchz_keeps_the_others_out_of_hist_profile():
+    """TCHZ を持たない相が 1 つでもあれば、残りの相の U..Y をヒストグラムの値と名乗らない。"""
+    from tsumugin.topas.inp import (
+        Param,
+        PhaseHistogramTerms,
+        TopasDocument,
+        TopasHistogram,
+        TopasPhase,
+    )
+    from tsumugin.topas.instrument import tchz_line
+    from tsumugin.topas.result_export import profile_maps
+
+    cell = {"a": Param(5.0)}
+    doc = TopasDocument(
+        histograms=(TopasHistogram(
+            data_path="d.xye",
+            phase_terms={
+                "A": PhaseHistogramTerms(peak_type=tchz_line(0, {"u": 0.01}, phase_key="A")),
+                "B": PhaseHistogramTerms(peak_type=None),
+            },
+        ),),
+        phases=(
+            TopasPhase(phase_name="A", space_group="Pm-3m", cell=cell),
+            TopasPhase(phase_name="B", space_group="Pm-3m", cell=cell),
+        ),
+    )
+    profiles, _, _, per_phase = profile_maps(doc, "")
+    assert "U" not in profiles[0]
+    assert per_phase["A"]["h0"]["U"] == pytest.approx(0.01 / GSAS_SIGMA_TO_TCHZ)
+    assert "B" not in per_phase
 
 
 def test_no_cif_is_built_when_nothing_is_saved(

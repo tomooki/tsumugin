@@ -330,10 +330,15 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 gpx_path=str(fd.get("gpx_path", "") or ""),
                 project_path=str(fd.get("project_path", "") or ""),
                 backend=str(fd.get("backend", "") or ""),
-                exported_cifs={
-                    str(k): str(v) for k, v in (fd.get("exported_cifs") or {}).items()
-                },
-                fit_pattern_paths=tuple(str(p) for p in (fd.get("fit_pattern_paths") or ())),
+                # 形の違う値 (手で編集した dict の [] や文字列) は空へ縮退する (隣の欄と同じ寛容さ)
+                exported_cifs=(
+                    {str(k): str(v) for k, v in fd["exported_cifs"].items()}
+                    if isinstance(fd.get("exported_cifs"), Mapping) else {}
+                ),
+                fit_pattern_paths=(
+                    tuple(str(p) for p in fd["fit_pattern_paths"])
+                    if isinstance(fd.get("fit_pattern_paths"), (list, tuple)) else ()
+                ),
             )
         )
     return SequentialRietveldResult(
