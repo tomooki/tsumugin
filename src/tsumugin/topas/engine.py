@@ -84,6 +84,7 @@ from .instrument import check_histogram_specs_supported, histogram_to_topas
 from .parse import (
     TopasRecords,
     is_nonfinite_token,
+    diverged_names_from_out,
     limit_hits_from_out,
     named_refined_esds_from_out,
     spherical_harmonics_blocks_from_out,
@@ -619,6 +620,9 @@ def run_topas_rietveld(
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
         po_divergence: dict[str, str] = {}  # 選択配向の名前 → 発散の警告 (解消するまで残す)
+        # 発散した名前 (受理した run で非有限、その後の受理 run で有限に戻っていない)。後の段で凍結
+        #   されても「固定した値」と読ませない (#294)
+        open_diverged: set[str] = set()
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
         for index, stage in enumerate(stages):
             before = doc
@@ -675,6 +679,8 @@ def run_topas_rietveld(
                     #   後の段で選択配向を凍結しても発散は解消しない — 後の受理段がそのブロックを
                     #   有限の値で精密化するまで警告を残す。
                     _track_po_divergence(po_divergence, carry_warnings, run.out_text)
+                    open_diverged -= set(named_refined_esds_from_out(run.out_text))
+                    open_diverged |= diverged_names_from_out(run.out_text)
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
@@ -902,8 +908,10 @@ def run_topas_rietveld(
         # 受理した run があれば、.out が空でも判定する (空 = 有限の精密化値が 1 つも無い — 解放した
         #   項を種の値のまま「精密化値」と名乗らない)。
         refined_esds = named_refined_esds_from_out(best_out) if best_stage is not None else None
-        preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, refined_esds)
-        profiles = profile_maps(doc, refined_esds)
+        preferred_orientation, crystallite_size_nm = _series_fixed_values(
+            doc, refined_esds, open_diverged
+        )
+        profiles = profile_maps(doc, refined_esds, open_diverged)
         diverged_warnings = (
             *_diverged_value_warnings(profiles, crystallite_size_nm, preferred_orientation),
             *po_divergence.values(),
@@ -1074,7 +1082,9 @@ _PO_EXPANDED_LINE = re.compile(
 
 
 def _series_fixed_values(
-    doc: TopasDocument, refined: "Mapping[str, float | None] | None" = None
+    doc: TopasDocument,
+    refined: "Mapping[str, float | None] | None" = None,
+    earlier_diverged: "frozenset[str] | set[str]" = frozenset(),
 ) -> "tuple[dict, dict]":
     """系列で固定する量の値 (#249): ``(preferred_orientation, crystallite_size_nm)``。
 
@@ -1100,28 +1110,31 @@ def _series_fixed_values(
             if terms.size_lorentzian is not None:
                 param = terms.size_lorentzian
                 value = carried.get(param.name, param.value) if param.name else param.value
-                if param.name and diverged(param.name, param.refine, refined):
+                if param.name and diverged(param.name, param.refine, refined, earlier_diverged):
                     value = math.nan
                 size.setdefault(phase_name, {})[f"h{index}"] = float(value)
             for line in terms.extras:
                 if not (match := _PO_EXPANDED_LINE.search(line)):
                     continue
-                tokens = match.group(2).split()
+                # 3 つ組の読み方は持ち越し (`topas.carry.po_coefficient_triples`) と共有
+                triples = po_coefficient_triples(line)
+                if triples is None:
+                    continue  # 3 つ組に揃わない行を、切り詰めて黙って読まない
                 # 係数の行は ``<項> <名前> <値>`` の 3 つ組 (名前の ``!`` = 固定)。発散した係数の
                 #   ブロックは持ち越されず前段の値のまま (`topas.carry`) なので、最後に受理した run で
                 #   解放していたのに有限値が無い係数は NaN (`result_export.diverged`; サイズと同じ規則)。
                 #   C ランタイムの非有限の綴りが行に残っていても NaN と読む (float() で落とさない)。
                 coefficients = {
-                    tokens[k]: (
+                    term: (
                         math.nan
-                        if is_nonfinite_token(tokens[k + 2])
+                        if is_nonfinite_token(value)
                         or diverged(
-                            tokens[k + 1].lstrip("!"), not tokens[k + 1].startswith("!"), refined
+                            name.lstrip("!"), not name.startswith("!"), refined, earlier_diverged
                         )
-                        else float(tokens[k + 2])
+                        else float(value)
                     )
-                    for k in range(0, len(tokens) - 2, 3)
-                    if tokens[k] not in SPHERICAL_HARMONIC_ORIGINS
+                    for term, name, value in triples
+                    if term not in SPHERICAL_HARMONIC_ORIGINS
                 }
                 orientation.setdefault(phase_name, {})[f"h{index}"] = {
                     "order": int(match.group(1)), "coefficients": coefficients,

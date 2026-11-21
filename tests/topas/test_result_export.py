@@ -369,6 +369,41 @@ def test_diverged_orientation_coefficients_are_warned_too():
     assert "fixed_preferred_orientation" in warnings[0]
 
 
+def test_a_value_that_diverged_and_was_frozen_later_is_still_nan(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """発散した値は、後の段で凍結 (``!``) されても「固定した値」ではない — NaN と警告のまま。
+    (凍結すると「解放していない」に見えるので、最後の run だけを見ると種が固定値として渡る)"""
+    calls: list[str] = []
+
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        calls.append(inp_text)
+        out_text = _fake_out(inp_text, 30.0 - len(calls), {})
+        if len(calls) == 2:  # displacement 段: ze0 が発散
+            out_text = re.sub(r"prm ze0 \S+", "prm ze0 -nan(ind)`", out_text)
+
+        class R:
+            pass
+
+        run = R()
+        run.out_text, run.results_text, run.stdout = out_text, _fake_results(out_text, 20.0), ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(
+            RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),
+            RefinementStage(label="S1", flags={"displacement": True}),
+            RefinementStage(label="S2", flags={"cell": True, "freeze_others": ["cell"]}),
+        ),
+    )
+    assert not any(s.reverted for s in result.stage_results)
+    assert result.hist_profile_refined[0]["Zero"] is False  # 最後は凍結されている
+    assert math.isnan(result.hist_profile[0]["Zero"]), "発散した後に凍結した値を固定値と名乗った"
+    assert any("h0.Zero" in w for w in result.validity.warnings)
+
+
 def test_a_po_block_that_diverges_on_first_expansion_is_warned(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):

@@ -95,7 +95,9 @@ def carry_refined_values(
             #   持ち越し値に残すと毎段「行き先の無い持ち越し値」(#218 の名前ずれの印) になる
             for _, coefficient, _ in po_coefficient_triples(line) or ():
                 carried.pop(coefficient.lstrip("!"), None)
-            warnings.append(f"{PO_DIVERGED}{name} (前段の値が無いので持ち越しません)")
+            warnings.append(
+                f"{PO_DIVERGED}{name} (発散した係数を前段の有限の値に戻せないので持ち越しません)"
+            )
         else:
             blocks[name] = patched
             warnings.append(f"{PO_DIVERGED}{name} (発散した係数は前段の値で持ち越します)")

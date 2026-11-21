@@ -267,15 +267,24 @@ def _tchz_entries(
     return entries
 
 
-def diverged(name: str, free: bool, refined: "Mapping[str, float | None] | None") -> bool:
+def diverged(
+    name: str,
+    free: bool,
+    refined: "Mapping[str, float | None] | None",
+    earlier: "frozenset[str] | set[str]" = frozenset(),
+) -> bool:
     """解放したのに、最後に受理した run の ``.out`` に有限の精密化値が無い (TOPAS が発散値を書いた) か。
 
     ``refined`` は `parse.named_refined_esds_from_out` の結果 (キー = 有限の精密化値がある名前)。
     None = 受理した run が無い (判定しない)。持ち越し (#218) は非有限を拾わないので、文書には前の値
     (種) が残っている — 読み手 (`profile_maps` / `engine._series_fixed_values`) はこれで NaN にし、
     種を「精密化値」と名乗らない。規則はここ 1 か所。
+
+    :param earlier: 前の受理段で発散し、その後も有限の値で精密化されていない名前
+        (`parse.diverged_names_from_out` を段ごとに積んだもの)。後の段で凍結されても (``!``) 発散した
+        値は「固定した値」ではない — 解放の印に関わらず発散と読む。
     """
-    return free and refined is not None and name not in refined
+    return name in earlier or (free and refined is not None and name not in refined)
 
 
 @dataclass(frozen=True)
@@ -291,7 +300,9 @@ class ProfileMaps:
 
 
 def profile_maps(
-    doc: TopasDocument, refined: "Mapping[str, float | None] | None"
+    doc: TopasDocument,
+    refined: "Mapping[str, float | None] | None",
+    earlier_diverged: "frozenset[str] | set[str]" = frozenset(),
 ) -> ProfileMaps:
     """装置プロファイルの欄を組む。
 
@@ -308,7 +319,7 @@ def profile_maps(
     esds = refined or {}
 
     def value_of(name: str, literal: float, free: bool) -> float:
-        if diverged(name, free, refined):
+        if diverged(name, free, refined, earlier_diverged):
             return math.nan
         return float(carried.get(name, literal))
 

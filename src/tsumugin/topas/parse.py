@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "TopasRecords",
     "background_values_from_out",
+    "diverged_names_from_out",
     "is_nonfinite_token",
     "limit_hits_from_out",
     "named_refined_esds_from_out",
@@ -219,6 +220,22 @@ def named_refined_esds_from_out(out_text: str) -> "dict[str, float | None]":
         name: esd if esd is not None and esd > 0.0 else None
         for name, _, esd in _named_refined(out_text)
     }
+
+
+#: 名前付きの値が**非有限**で書かれたもの (``name nan``` / ``name, -nan(ind)`_…`` / ``name 1.#QNAN0```)。
+_NAMED_NONFINITE = re.compile(r"(?<![\w!@.#])([A-Za-z_]\w*)[ \t]*,?[ \t]*([^\s,`]+)`")
+
+
+def diverged_names_from_out(out_text: str) -> frozenset[str]:
+    """精密化したのに TOPAS が非有限の値を書いた名前 (#294: 発散を段を跨いで覚えておくため)。
+
+    `named_refined_values_from_out` は非有限を拾わないので、発散した名前はそこから「無い」としか
+    分からない — 後の段で凍結されると「解放していない固定値」に見えてしまう。発散の事実をここで拾う。
+    """
+    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    return frozenset(
+        name for name, token in _NAMED_NONFINITE.findall(text) if is_nonfinite_token(token)
+    )
 
 
 def background_values_from_out(out_text: str) -> "list[tuple[float, ...] | None]":
