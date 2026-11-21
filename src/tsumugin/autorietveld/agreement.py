@@ -386,6 +386,9 @@ def _verdict(
         return make(UNDETERMINED, None, None, "片方が発散した (非有限の値)")
     if not finite_a and not finite_b:
         return make(UNDETERMINED, None, None, "両方が発散した (非有限の値)")
+    if not (finite_a and finite_b):
+        # esd の有無で分岐させない (NaN の差・z は比較で常に偽 — 判定と「最悪の組」を乱す)
+        return make(DISAGREE, None, None, "片方だけが発散した (非有限の値)")
     delta = float(value_a) - float(value_b)
     floor_ok = metric is not None and metric <= floor
 

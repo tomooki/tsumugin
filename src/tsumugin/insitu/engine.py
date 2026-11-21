@@ -65,6 +65,22 @@ def _child(
     return None if ctx is None else ctx.child(role=role, index=index, label=label)
 
 
+def _lattice_entry(
+    cell: "Sequence[float] | None", history: "Sequence[dict[str, float]]"
+) -> dict[str, float]:
+    """変化点判定の格子履歴の 1 点。代表相の格子が無ければ 0 (従来どおり)。
+
+    発散した軸を NaN で返した格子 (TOPAS, #294) は**直前の点を据え置く** — NaN を入れると差・中央値・
+    MAD がすべて NaN になり、以後 ``window`` フレームの格子ジャンプ判定が黙って止まる。
+    """
+    if cell is None:
+        cell = (0.0, 0.0, 0.0)
+    entry = {"a": float(cell[0]), "b": float(cell[1]), "c": float(cell[2])}
+    if all(math.isfinite(v) for v in entry.values()):
+        return entry
+    return dict(history[-1]) if history else {"a": 0.0, "b": 0.0, "c": 0.0}
+
+
 def _cell6(cell: Sequence[float]) -> Cell:
     """任意長の格子タプルを長さ 6 の (a,b,c,α,β,γ) へ整える (角度欠落は 90°)。"""
     vals = list(cell) + [90.0, 90.0, 90.0]
@@ -399,8 +415,7 @@ def _run_sequential_rietveld(
 
         # --- 変化点判定 (Rwp/格子ジャンプ) ---
         rwp_history.append(rwp)
-        rep_cell = cells.get(rep, (0.0, 0.0, 0.0, 90.0, 90.0, 90.0))
-        lattice_history.append({"a": rep_cell[0], "b": rep_cell[1], "c": rep_cell[2]})
+        lattice_history.append(_lattice_entry(cells.get(rep), lattice_history))
         signal = detect_changepoint(rwp_history, lattice_history, 0, config=cp_config)
 
         # --- 新相自動同定 (トリガ: 残差 S/N or 変化点 or Rwp 相対ジャンプ) ---
@@ -437,8 +452,7 @@ def _run_sequential_rietveld(
                     rwp = float(result.final_rwp)
                     cells = {name: _cell6(c) for name, c in result.refined_cells.items()}
                     # 採用後は代表相の格子履歴も更新 (rwp_history と対称, M3)
-                    _rc = cells.get(rep, (0.0, 0.0, 0.0, 90.0, 90.0, 90.0))
-                    lattice_history[-1] = {"a": _rc[0], "b": _rc[1], "c": _rc[2]}
+                    lattice_history[-1] = _lattice_entry(cells.get(rep), lattice_history[:-1])
                     rwp_history[-1] = rwp  # 採用後の Rwp で履歴を更新
 
         min_rwp = min(min_rwp, rwp)

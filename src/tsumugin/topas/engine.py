@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import itertools
 import math
 import re
 import shutil
@@ -57,8 +56,8 @@ from ..gpxstore import (
     GpxContext,
     ManifestEntry,
     active_context,
-    candidate_paths,
     plan_output,
+    sanitize_label,
     unlink_quietly,
     would_save,
 )
@@ -935,27 +934,28 @@ def run_topas_rietveld(
             if cif_dir
             else {}
         )
-        # 【この run の名前の古いファイルを残さない】: 同じ ``keep_project`` へ回し直して、この run が
-        #   計算パターン・CIF を書けなかった (受理した段が無い・まとめに失敗した) とき、この run の
-        #   ヒストグラム・相の名前 (``fit_h<i>.txt`` / ``refined_<相>.cif``) の前の run のファイルを消す
-        #   — 新しい INP/.out の横で別の fit を名乗らせない。名前で決まる自分のファイルだけで、利用者の
-        #   フォルダを glob で掃除はしない (前の run の ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
+        # 【この run の名前の古いファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この
+        #   書き手の名前の形 (``fit_h<数>.txt`` / この run の相の ``refined_<相>[-<数>].cif``) のファイルの
+        #   うち、この run が書かなかったもの (受理した段が無い・まとめに失敗した・CIF を成果物の外へ
+        #   書いた・その相を断った・ヒストグラムや相どうしの衝突が減った) を消す — 新しい INP/.out の横で
+        #   別の fit を名乗らせない。名前の形が合うものだけで、利用者のファイルは消さない (前の run の
+        #   ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
         if out_project:
             written = {Path(path).name.lower() for path in (*fit_pattern_paths, *exported_cifs.values())}
-            # 計算パターンの名前 ``fit_h<数>.txt`` はこの書き手だけの形 — ヒストグラムの数が減った
-            #   回し直し (joint → 単一) の ``fit_h1.txt`` も消す
-            for stale_fit in Path(out_project).glob("fit_h*.txt"):
-                if re.fullmatch(r"fit_h\d+\.txt", stale_fit.name) and stale_fit.name.lower() not in written:
-                    unlink_quietly(stale_fit)
-            if best_stage is None or export_cif_dir:
-                # 成果物の中へ CIF を書かなかった run: この run の相の名前 (相どうしの衝突の ``-1`` …
-                #   は相の数まで) の前の run の CIF を消す
-                for spec in phases:
-                    for stale_cif in itertools.islice(
-                        candidate_paths(out_project, f"refined_{spec.phase_name}", ".cif"),
-                        len(phases),
-                    ):
-                        unlink_quietly(stale_cif)
+            own = [re.compile(r"fit_h\d+\.txt", re.IGNORECASE)] + [
+                re.compile(
+                    re.escape(sanitize_label(f"refined_{spec.phase_name}")) + r"(?:-\d+)?\.cif",
+                    re.IGNORECASE,
+                )
+                for spec in phases
+            ]
+            try:
+                listing = list(Path(out_project).iterdir())
+            except OSError:
+                listing = []
+            for stale in listing:
+                if stale.name.lower() not in written and any(p.fullmatch(stale.name) for p in own):
+                    unlink_quietly(stale)
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —

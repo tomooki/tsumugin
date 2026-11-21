@@ -89,6 +89,16 @@ def test_a_diverged_cell_is_not_used_as_the_next_seed():
     assert seen_initial[2] == {"alpha": (14.8, 6.8, 8.0, 90.0, 90.0, 90.0)}
 
 
+def test_a_diverged_lattice_does_not_silence_changepoint_detection():
+    """発散した軸の NaN は格子履歴に入れない (直前の点を据え置く) — 中央値・MAD が NaN にならない。"""
+    from tsumugin.insitu.engine import _lattice_entry
+
+    history = [{"a": 5.0, "b": 5.0, "c": 5.0}]
+    assert _lattice_entry((float("nan"), 5.1, 5.1, 90, 90, 90), history) == history[-1]
+    assert _lattice_entry((5.2, 5.2, 5.2, 90, 90, 90), history) == {"a": 5.2, "b": 5.2, "c": 5.2}
+    assert _lattice_entry(None, history) == {"a": 0.0, "b": 0.0, "c": 0.0}
+
+
 def test_warm_start_disabled_passes_none():
     alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
     seen = []

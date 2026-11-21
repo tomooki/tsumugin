@@ -321,8 +321,10 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
         digits -= 1
         units = units_at(digits)
     if digits < min_decimals:
+        # 丸めた su をそのまま桁を足して書く (``0.0195`` → ``(2)`` → 4 桁で ``(200)``; 正確な su から
+        #   数え直すと ``(195)`` になり、上の丸めの規則が消える)
+        units *= 10 ** (min_decimals - digits)
         digits = min_decimals
-        units = units_at(digits)
     return f"{value:.{digits}f}({units})"
 
 

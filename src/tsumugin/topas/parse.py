@@ -97,13 +97,20 @@ def parse_records(text: str) -> TopasRecords:
             continue
         # 末尾の数値列を (値, esd) とみなし、その手前をキーとする。
         numeric_tail: list[float] = []
+        nonfinite_esd = (
+            len(rest) >= 3 and is_nonfinite_token(rest[-1]) and _to_float(rest[-2]) is not None
+        )
+        if nonfinite_esd:
+            # 【値は有限・esd だけ非有限】 (特異な行列で TOPAS が esd を ``-nan(ind)`` と書く): 記録を
+            #   落とさない — 値は精密化された。esd は「無い」(None) として返す
+            rest = rest[:-1]
         while rest and (parsed := _to_float(rest[-1])) is not None:
             numeric_tail.insert(0, parsed)
             rest = rest[:-1]
         if not rest or not numeric_tail:
             continue
         key = "/".join(rest)
-        esd = numeric_tail[1] if len(numeric_tail) > 1 else None
+        esd = numeric_tail[1] if len(numeric_tail) > 1 and not nonfinite_esd else None
         keyed.setdefault(name, {})[key] = (numeric_tail[0], esd)
     return TopasRecords(scalars=scalars, keyed=keyed)
 

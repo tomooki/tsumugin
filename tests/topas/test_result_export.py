@@ -545,6 +545,24 @@ def test_a_rerun_removes_stale_extra_histograms_and_cifs_it_did_not_write_into_t
     assert result.exported_cifs
 
 
+def test_an_in_project_rerun_removes_stale_collision_names_of_its_phases(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """前の run の相どうしの衝突名 (refined_<相>-1.cif) は、この run が書かなければ消す。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "refined_PbSO4-1.cif").write_text("previous run", encoding="ascii")
+    (project / "refined_Other.cif").write_text("not this run", encoding="ascii")
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert (project / "refined_PbSO4.cif").exists() and "PbSO4" in result.exported_cifs
+    assert not (project / "refined_PbSO4-1.cif").exists()
+    assert (project / "refined_Other.cif").exists(), "この run の相でない名前は消さない"
+
+
 def test_a_diverged_scale_does_not_block_the_structure_cif(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):
@@ -772,6 +790,9 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(0.12502, 0.0003, min_decimals=5) == "0.12502(30)"  # 1/8 (Fd-3m の 32e 等)
     assert _su_token(0.4812, 0.3, min_decimals=5) == "0.48120(30000)"  # 0.5(3) と書かない
     assert _su_token(0.2502, 0.002, min_decimals=5) == "0.25020(200)"  # 0.250 は 1/4 と読まれる
+    # 桁を足すのは**丸めた** su (正確な su から数え直して丸めの規則を消さない)
+    assert _su_token(1.0, 0.0195, min_decimals=4) == "1.0000(200)"
+    assert _su_token(1.0, 0.0125, min_decimals=4) == "1.0000(130)"
     # 1/3 の近くは su が大きくても 5 桁 (0.333(2) は SytSym が 1/3 と読み多重度が変わる)
     assert _su_token(0.3331, 0.002, min_decimals=5) == "0.33310(200)"
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない

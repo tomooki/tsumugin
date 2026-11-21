@@ -297,3 +297,13 @@ def test_named_refined_values_do_not_reach_across_line_breaks():
     from tsumugin.topas.parse import named_refined_values_from_out
 
     assert named_refined_values_from_out("   lam\n   -0.5`_0.1\n") == {}
+
+
+def test_a_finite_value_with_a_nonfinite_esd_keeps_its_record():
+    """特異な行列で TOPAS が esd を ``-nan(ind)`` と書いても、精密化した値の記録を落とさない (#294)。"""
+    tab = chr(9)
+    text = tab.join(["cell", "P", "a", "8.4821", "-nan(ind)"]) + chr(10)
+    text += tab.join(["cell", "P", "b", "5.40", "1.#IND00"]) + chr(10)
+    rec = parse_records(text)
+    assert rec.keyed["cell"]["P/a"] == (pytest.approx(8.4821), None)
+    assert rec.keyed["cell"]["P/b"] == (pytest.approx(5.40), None)
