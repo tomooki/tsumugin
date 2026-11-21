@@ -412,3 +412,11 @@ def test_an_undetermined_lattice_value_does_not_silence_the_lattice_check():
     # 現フレームの軸が決まっていなければ跳びを判定しない (NaN を漏らさない)
     sig = detect_changepoint(FLAT_RWP, JUMP_LATTICE[:-1] + [{"a": nan}], 0)
     assert "lattice_jump" not in sig.reasons and sig.z_lattice == 0.0
+
+
+def test_a_gap_of_undetermined_frames_is_not_read_as_a_jump():
+    """発散で飛ばしたフレームの後の差は 1 フレームあたりに直す — 滑らかな熱膨張の復帰を跳びと読まない。"""
+    nan = float("nan")
+    history = [{"a": 5.000 + 0.001 * i} for i in range(5)] + [{"a": nan}, {"a": nan}, {"a": 5.007}]
+    sig = detect_changepoint([10.0] * len(history), history, 0)
+    assert "lattice_jump" not in sig.reasons

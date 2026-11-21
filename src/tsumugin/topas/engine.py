@@ -987,6 +987,11 @@ def run_topas_rietveld(
         )
         if lost_scales:
             other_lost = [*other_lost, "phase_fractions", "phase_weight_fractions"]
+        # 構造の欄も結果の名前で名指す (TOPAS の prm 名だけだと ② の読み手がどの欄が null か引けない)
+        other_lost = [
+            *other_lost,
+            *_nan_structure_fields(refined_cells, atom_coords, atom_occupancy, atom_uiso),
+        ]
         diverged_warnings = _diverged_value_warnings(
             profiles, crystallite_size_nm, preferred_orientation, open_diverged, other_lost
         )
@@ -1209,6 +1214,39 @@ def _blank_diverged_structure(
                 atom_occupancy[name][label] = math.nan
             if label in atom_uiso.get(name, {}) and lost(name, f"beq.{label}", f"{base}_beq", site.beq):
                 atom_uiso[name][label] = math.nan
+
+
+def _nan_structure_fields(
+    refined_cells: "Mapping[str, Sequence[float]]",
+    atom_coords: "Mapping[str, Mapping[str, Sequence[float]]]",
+    atom_occupancy: "Mapping[str, Mapping[str, float]]",
+    atom_uiso: "Mapping[str, Mapping[str, float]]",
+) -> "list[str]":
+    """値が NaN の (決まっていない) 構造の欄の名前 (``<相>.cell.<軸>`` / ``<相>.<原子>.<x|y|z|occ|uiso>``)。
+
+    値で決める — `_blank_diverged_structure` が付けた NaN も、最後の run で発散して記録が NaN の値も。
+    """
+    out = [
+        f"{phase}.cell.{axis}"
+        for phase, cell in refined_cells.items()
+        for axis, value in zip(_CELL_ORDER, cell)
+        if math.isnan(float(value))
+    ]
+    out += [
+        f"{phase}.{label}.{axis}"
+        for phase, atoms in atom_coords.items()
+        for label, xyz in atoms.items()
+        for axis, value in zip(_COORD_AXES, xyz)
+        if math.isnan(float(value))
+    ]
+    for field, values in (("occ", atom_occupancy), ("uiso", atom_uiso)):
+        out += [
+            f"{phase}.{label}.{field}"
+            for phase, atoms in values.items()
+            for label, value in atoms.items()
+            if math.isnan(float(value))
+        ]
+    return out
 
 
 def _drop_esds_of_nan(

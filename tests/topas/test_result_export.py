@@ -1972,3 +1972,16 @@ def test_a_diverged_histogram_rwp_is_null_in_layer_2():
     )
     assert payload["histogram_rwp"] == [8.6, None]
     json.dumps(payload, allow_nan=False)
+
+
+def test_nan_structure_fields_are_named_by_their_result_field():
+    """発散の警告は構造の欄も結果の名前で名指す (TOPAS の prm 名だけだと ② の読み手がどの欄が null か
+    引けない)。値で決める — 付け直した NaN も、最後の run で記録が NaN の値も。"""
+    nan = float("nan")
+    names = eng._nan_structure_fields(
+        {"P": (5.0, nan, 5.0, 90.0, 90.0, 90.0)},
+        {"P": {"O1": (0.1, nan, 0.3)}},
+        {"P": {"O1": nan, "O2": 1.0}},
+        {"P": {"O2": nan}},
+    )
+    assert names == ["P.cell.b", "P.O1.y", "P.O1.occ", "P.O2.uiso"]

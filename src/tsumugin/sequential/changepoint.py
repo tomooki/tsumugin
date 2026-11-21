@@ -91,18 +91,22 @@ def _axis_diff_series(lattice_history: Sequence[Mapping[str, float]], key: str) 
     # 【決まっていない値は飛ばす】: 発散した軸 (TOPAS は NaN, #294) のフレームは差分に入れず、次の有限の
     #   値は**直前の有限の値**との差を採る — NaN が 1 つ入ると中央値/MAD が NaN になり、以後 window
     #   フレームの格子ジャンプ判定が黙って止まる
+    #   飛ばした分の差は**1 フレームあたり**に直す (k フレーム離れた差をそのまま 1 段の差と並べると、
+    #   滑らかな熱膨張でも発散の後の復帰フレームが跳びに見える)
     diffs: list[float] = []
     last: float | None = None
+    steps = 0
     for frame in lattice_history:
         if key not in frame:
             last = None  # 軸が無いフレームは連続対を切る (従来どおり)
             continue
         value = float(frame[key])
+        steps += 1
         if not math.isfinite(value):
             continue
         if last is not None:
-            diffs.append(value - last)
-        last = value
+            diffs.append((value - last) / steps)
+        last, steps = value, 0
     return diffs
 
 

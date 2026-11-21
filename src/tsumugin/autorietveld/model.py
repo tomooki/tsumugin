@@ -173,9 +173,16 @@ class InstrumentProfile:
 
     def __post_init__(self) -> None:
         # 【値は有限】: 標準試料の精密化で発散した項 (TOPAS は NaN, #294) を装置分解能として固定させない
-        #   (GSAS の種に NaN が入る・② の応答が json.dumps(allow_nan=False) で落ちる)
-        for key, value in self.values.items():
-            _finite(f"InstrumentProfile.values.{key} (標準試料の精密化で発散した項か)", float(value))
+        #   (GSAS の種に NaN が入る・② の応答が json.dumps(allow_nan=False) で落ちる)。領域の例外
+        #   (`TsumuginError` かつ ValueError) で断る — 抽出の呼び出し側が縮退できるように
+        from ..errors import UnsupportedHistogramSpecError
+
+        bad = sorted(str(k) for k, v in self.values.items() if not math.isfinite(float(v)))
+        if bad:
+            raise UnsupportedHistogramSpecError(
+                f"InstrumentProfile.values の {bad} が有限でない (標準試料の精密化で発散した項) — "
+                "装置分解能として固定できません。標準試料の精密化を見直してください"
+            )
 
     def to_dict(self) -> dict[str, object]:
         # 非有限の source_rwp (既定 NaN) / wavelength は null で出す — NaN のままだと

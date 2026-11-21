@@ -66,5 +66,10 @@ def test_a_diverged_value_cannot_become_an_instrument_profile():
 
     import pytest
 
-    with pytest.raises(ValueError, match="InstrumentProfile.values.W"):
+    from tsumugin.errors import TsumuginError
+
+    # 領域の例外 (抽出の呼び出し側が縮退できる) かつ ValueError (従来の受け手)
+    with pytest.raises(TsumuginError, match="'W'"):
         InstrumentProfile(values={"U": 1.0, "W": math.nan})
+    with pytest.raises(ValueError):
+        InstrumentProfile(values={"U": math.nan})
