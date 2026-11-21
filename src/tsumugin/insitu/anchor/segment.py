@@ -15,6 +15,7 @@ from ...gpxstore import child_context, gpx_context
 from ..engine import _artifact_of
 from .._warmstart import call_runner, seed_fractions
 from ..charge import alkali_fields
+from .admissibility import crystallite_sizes_nm
 from ..model import Cell, ChargeConstraintConfig, FrameRietveldResult, FrameSpec
 from .extract import AnchorRunner
 from .model import Anchor, Segment, SegmentPass
@@ -91,6 +92,10 @@ def _frame_result(
         n_obs=int(getattr(res, "n_obs", 0)),
         phase_weight_fractions=weight_fracs, phase_weight_fraction_esd=weight_frac_esd,
         cell_esd=cell_esd,
+        # #290: admissibility (結晶子サイズの下限) の入力。取れない相は載らない (判定しない)。
+        crystallite_size_nm={
+            n: v for n, v in crystallite_sizes_nm(res).items() if n in phase_names
+        },
         **alkali,  # type: ignore[arg-type]
         **_artifact_of(res),  # type: ignore[arg-type]
     )

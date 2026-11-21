@@ -254,6 +254,13 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   系列の途中でエンジンが混ざっていないかの検算に使う。
                 "project_path": str(f.project_path),
                 "backend": str(f.backend),
+                # 【#290 admissibility】: 相名→結晶子サイズ [nm] と、M10 で前方/後方のどちらも
+                #   条件を満たさなかった理由。**inadmissible が非空 = 「収束せず」** — 相集合・相分率を
+                #   結論に使わない。M9 逐次は検査しないので常に空 (キーは常に存在)。
+                "crystallite_size_nm": {
+                    k: finite_or_none(v) for k, v in f.crystallite_size_nm.items()
+                },
+                "inadmissible": list(f.inadmissible),
             }
             for f in result.frames
         ],

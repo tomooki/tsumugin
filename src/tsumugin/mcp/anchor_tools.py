@@ -140,6 +140,15 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 # FR-335: 結合ゲートの効き ("" 未適用 / kept / moved / no_valid_candidate)。
                 # "no_valid_candidate" は ③ が相集合を疑い直す手掛かりなので必ず出す。
                 "bond_gate": str(p.get("bond_gate", "")),
+                # #290 相ごとの admissibility ("" 未適用 / kept / moved / unconverged)・
+                # 不採用になった候補フレームと理由 (採られなかった側を含む)・「収束せず」のフレーム。
+                "admissibility": str(p.get("admissibility", "")),
+                "rejected": [
+                    {"frame": r["frame"], "direction": r["direction"],
+                     "reasons": list(r["reasons"])}
+                    for r in p.get("rejected", ())
+                ],
+                "unconverged_frames": list(p.get("unconverged_frames", ())),
             })
     return anchors, crossovers
 
@@ -179,6 +188,12 @@ def anchored_sequential(
         ``anchor_config.anchor_confidence_min`` 以上であること (既定 0.5 なので 1.0 で通る)
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
+        **相ごとの admissibility (#290, 既定 ON)**: ``admissibility`` (bool)・
+        ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = パスの出発アンカーの格子から
+        5%)・``min_weight_fraction`` (既定 0.01)・``significance_sigma`` (既定 3)・
+        ``require_frame_validity`` (既定 false, #210)。満たさない候補フレームは BIC 比較から外れ、
+        理由は ``crossovers[].rejected``、どちらのパスも満たさないフレームは ``frames[].inadmissible``
+        (非空 = 「収束せず」) に出る。
         ``max_workers`` (int, 既定 1) で互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に
         回す (#249) — **TOPAS の runner だけ** (結果は逐次とビット同一)。GSAS-II では逐次で回り ``warnings``
         に 1 行出る。未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
@@ -206,8 +221,8 @@ def anchored_sequential(
     :param runner: **注入/テスト用** callable ((frame, phases, initial_cells)→AutoRietveldResult)。
         JSON 越しには渡せない。明示指定時は instrument より優先
     :returns: M9 と同型の系列結果 dict (frames/phase_names/appearances/warnings; per-frame に出版値
-        重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**
-        を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
+        重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
+        ``admissibility``・``rejected``・``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
         ``{"error", "error_type"}`` (③ は LLM なので例外は回復不能)
     """
     from ..insitu.anchor.engine import run_anchored_sequential

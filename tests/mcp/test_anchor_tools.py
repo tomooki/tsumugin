@@ -305,3 +305,47 @@ def test_anchored_sequential_instrument_backend_reaches_topas(monkeypatch):
     assert "error" not in out, out
     assert calls
     assert {f["backend"] for f in out["frames"]} == {"topas"}
+
+
+def _ghost_runner(frame, phases, initial_cells):
+    """2 相の内側フレームでは cubic が 2 nm (#290 のゴースト) で BIC が良い。アンカー (frame 2) は健全。"""
+    import dataclasses
+
+    res = _stub_result(phases)
+    names = [p.phase_name for p in phases]
+    if len(names) == 1:
+        res = dataclasses.replace(res, final_gof=2.0, final_rwp=14.0)
+    ghost = len(names) == 2 and frame.axis_value != 2.0
+    return dataclasses.replace(res, crystallite_size_nm={
+        n: {"h0": 2.0 if (ghost and n == "cubic") else 80.0} for n in names
+    })
+
+
+def test_anchored_sequential_exposes_admissibility_rejections():
+    """★#290: 不採用理由 (crossovers[].rejected) と「収束せず」(frames[].inadmissible) が ③ に見えること。"""
+    frames = [_frame(i) for i in range(3)]
+    phases = [_phase("mono"), _phase("cubic")]
+    out = anchored_sequential(
+        frames, phases, anchor_table={"0": ["mono"], "2": ["mono", "cubic"]}, runner=_ghost_runner,
+    )
+    assert "error" not in out
+    c = out["crossovers"][0]
+    assert c["admissibility"] == "moved"
+    assert c["rejected"] and c["rejected"][0]["direction"] == "backward"
+    assert any(r.startswith("size:cubic") for r in c["rejected"][0]["reasons"])
+    assert c["unconverged_frames"] == []
+    f1 = out["frames"][1]
+    assert f1["phase_names"] == ["mono"]
+    assert f1["inadmissible"] == []
+    assert f1["crystallite_size_nm"] == {"mono": 80.0}
+
+
+def test_anchored_sequential_admissibility_is_configurable_from_json():
+    frames = [_frame(i) for i in range(3)]
+    phases = [_phase("mono"), _phase("cubic")]
+    out = anchored_sequential(
+        frames, phases, anchor_table={"0": ["mono"], "2": ["mono", "cubic"]}, runner=_ghost_runner,
+        anchor_config={"admissibility": False},
+    )
+    assert out["crossovers"][0]["admissibility"] == ""
+    assert out["frames"][1]["phase_names"] == ["mono", "cubic"]

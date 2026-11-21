@@ -13,21 +13,29 @@ bic は `AutoRietveldResult` に n_params/chi2 が無いため `chi2 ≈ gof²·
 n_params 推定 (base + per_phase·相数) で再構成する (operando `_frame_bic` と同式)。相数ペナルティのみが
 前方/後方比較を分けるため、n_params の絶対精度は不要。numpy-only。
 
+**相ごとの admissibility (#290)**: 比較の**前に**各候補フレームを `admissibility.frame_inadmissibility`
+で検め、非許容フレームの数が最小の候補だけを比べる (非許容が 0 で済む経路があれば、非許容な経路は
+BIC がいくら良くても勝てない)。どちらのパスも満たさないフレームは `CrossoverChoice.unconverged` に
+列挙し、`assemble_path` が `FrameRietveldResult.inadmissible` で「収束せず」と印を付ける。
+
 信頼性: 🔵 architecture.md §5 (経路選定, REQ-1009〜1011) / §6 (結合距離ゲート, FR-335/REQ-1013)。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import TYPE_CHECKING, Callable
 
 from ..model import FrameRietveldResult
+from .admissibility import frame_inadmissibility
 from .model import AnchorConfig, CrossoverChoice, Segment, SegmentPass
 
 if TYPE_CHECKING:  # 型注釈専用 — 実行時 import は遅延させ numpy-only を保つ
     from typing import Mapping
 
     from ...autorietveld.model import PhaseSpec, ValidityReport
+    from .model import Anchor
 
     BondChecker = Callable[..., "ValidityReport"]
 
@@ -119,37 +127,76 @@ def select_crossover(
     if not inner or (not have_f and not have_b):
         return CrossoverChoice(None, float("inf"), reason="empty")
 
-    # 片方向のみ (端点区間 or 片パス空) → 存在する方を全採用
+    # --- #290 相ごとの admissibility (比較の前に掛ける) ---
+    specs = _anchor_specs(seg)
+    bad_f = _inadmissible(fr_, inner, seg.left, specs, cfg)
+    bad_b = _inadmissible(br_, inner, seg.right, specs, cfg)
+    rejected = tuple(
+        {"frame": j, "direction": d, "reasons": list(bad[j])}
+        for j in inner
+        for d, bad in (("forward", bad_f), ("backward", bad_b))
+        if bad.get(j)
+    )
+
+    def _gate(status: str) -> str:
+        return status if cfg.admissibility else ""
+
+    # 片方向のみ (端点区間 or 片パス空) → 存在する方を全採用 (非許容は「収束せず」と印を付ける)
     if have_f != have_b:
-        src = fr_ if have_f else br_
+        src, bad = (fr_, bad_f) if have_f else (br_, bad_b)
         tb = sum(frame_bic(src[j], cfg) for j in inner if j in src)
-        return CrossoverChoice(None, tb, reason="single_direction")
+        unconverged = {j: bad[j] for j in inner if bad.get(j)}
+        return CrossoverChoice(
+            None, tb, reason="single_direction", rejected=rejected, unconverged=unconverged,
+            admissibility=_gate("unconverged" if unconverged else "kept"),
+        )
 
     left_names = frozenset(seg.left.phase_names) if seg.left is not None else frozenset()
     right_names = frozenset(seg.right.phase_names) if seg.right is not None else frozenset()
 
-    # 同一相集合 → 毎フレーム Rwp 最小 (パラメータ数同一で公平)
+    # 同一相集合 → 毎フレーム Rwp 最小 (パラメータ数同一で公平)。ただし許容な方を優先する。
     if left_names == right_names:
-        tb = sum(min(fr_[j].rwp, br_[j].rwp) for j in inner)
-        return CrossoverChoice(None, tb, reason="rwp_per_frame")
+        tb = 0.0
+        moved = False
+        unconverged = {}
+        for j in inner:
+            use_fwd = _rwp_pick(fr_[j], br_[j], bool(bad_f.get(j)), bool(bad_b.get(j)))
+            moved = moved or use_fwd != (fr_[j].rwp <= br_[j].rwp)
+            tb += fr_[j].rwp if use_fwd else br_[j].rwp
+            reasons = bad_f.get(j) if use_fwd else bad_b.get(j)
+            if reasons:
+                unconverged[j] = reasons
+        status = "unconverged" if unconverged else ("moved" if moved else "kept")
+        return CrossoverChoice(
+            None, tb, reason="rwp_per_frame", rejected=rejected, unconverged=unconverged,
+            admissibility=_gate(status),
+        )
 
     # 異相集合 → 総 bic 最小の crossover を全探索 (s = 前方採用する先頭フレーム数)
     new_phases = right_names - left_names
     fb = [frame_bic(fr_[j], cfg) for j in inner]
     bb = [frame_bic(br_[j], cfg) for j in inner]
     m = len(inner)
-    best_tb = float("inf")
-    best_s = 0
-    best_mono = False
     cands: list[tuple[int, float, bool]] = []
+    n_bad: list[int] = []
     for s in range(0, m + 1):
         tb = sum(fb[:s]) + sum(bb[s:])
         mono = _is_monotonic(inner, s, fr_, br_, new_phases)
         cands.append((s, tb, mono))
-        if tb < best_tb - 1e-9:
-            best_tb, best_s, best_mono = tb, s, mono
-        elif tb <= best_tb + cfg.bic_tie and mono and not best_mono:
-            best_s, best_mono = s, mono  # 同点内は単調な s を優先 (best_tb は据え置き)
+        n_bad.append(
+            sum(1 for j in inner[:s] if bad_f.get(j)) + sum(1 for j in inner[s:] if bad_b.get(j))
+        )
+    # 非許容フレームの数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
+    min_bad = min(n_bad)
+    allowed = [c for c in cands if n_bad[c[0]] == min_bad]
+    raw_s, _, _ = _best_candidate(cands, cfg)
+    best_s, best_tb, best_mono = _best_candidate(allowed, cfg)
+    if min_bad > 0:
+        adm_status = "unconverged"
+    elif n_bad[raw_s] > 0:
+        adm_status = "moved"
+    else:
+        adm_status = "kept"
 
     # --- FR-335 結合距離/配位数ゲート (REQ-1013) ---
     # bic は「相を増やせば残差は下がる」を罰するが、**増やした相の構造が物理的に有り得るか**は見ない。
@@ -160,11 +207,6 @@ def select_crossover(
         checker = bond_checker
         if checker is None:
             from ...autorietveld.validity import check_bond_validity as checker  # 遅延 import
-        specs = {}
-        for anc in (seg.left, seg.right):
-            if anc is not None:
-                for sp in anc.phase_specs:
-                    specs.setdefault(sp.phase_name, sp)
         cache: dict[tuple[str, int], bool] = {}
 
         def _ok(s: int) -> bool:
@@ -185,8 +227,9 @@ def select_crossover(
             # **並び順は「単調 → bic 昇順 → s 昇順」**: bic だけで並べると、僅差帯に非単調だが
             # bic 最小の候補があるとそれを掴み、相分率が増減を繰り返す非物理な経路を
             # ゲート ON のときだけ再導入してしまう (REQ-1011 の単調性 tie-break の回帰)。
+            # 走査は admissibility を満たす候補 (`allowed`) に限る — 結合ゲートが非許容な経路へ戻さない
             band = sorted(
-                ((tb, s, mono) for s, tb, mono in cands if tb <= best_tb + cfg.bic_tie),
+                ((tb, s, mono) for s, tb, mono in allowed if tb <= best_tb + cfg.bic_tie),
                 key=lambda t: (not t[2], t[0], t[1]),
             )
             bond_gate = "no_valid_candidate"
@@ -203,10 +246,61 @@ def select_crossover(
     # 動いたとき、best_tb をそのまま返すと**棄却した別経路の bic** を渡すことになる。③ は
     # `crossovers[].total_bic` で相数選定を検算すると教わっているため、食い違うと検算が狂う。
     adopted_tb = cands[best_s][1]
+    unconverged = {}
+    for idx, j in enumerate(inner):
+        reasons = (bad_f if idx < best_s else bad_b).get(j)
+        if reasons:
+            unconverged[j] = reasons
     return CrossoverChoice(
         crossover_frame=crossover_frame, total_bic=adopted_tb, onset_frame=onset_frame,
         monotonic=best_mono, reason="bic_crossover", bond_gate=bond_gate,
+        admissibility=_gate(adm_status), rejected=rejected, unconverged=unconverged,
     )
+
+
+def _best_candidate(
+    cands: "list[tuple[int, float, bool]]", cfg: AnchorConfig,
+) -> "tuple[int, float, bool]":
+    """候補 (s, 総 bic, 単調か) から bic 最小を選ぶ。同点 (bic_tie 以内) は単調な s を優先。
+
+    返す bic は**僅差帯の基準点** (raw bic 最小) — 単調性 tie-break で s が動いても据え置く。
+    """
+    best_s, best_tb, best_mono = cands[0]
+    for s, tb, mono in cands[1:]:
+        if tb < best_tb - 1e-9:
+            best_tb, best_s, best_mono = tb, s, mono
+        elif tb <= best_tb + cfg.bic_tie and mono and not best_mono:
+            best_s, best_mono = s, mono  # 同点内は単調な s を優先 (best_tb は据え置き)
+    return best_s, best_tb, best_mono
+
+
+def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
+    """区間の両アンカーの相名→PhaseSpec (結合ゲートと admissibility が共有する)。"""
+    specs: dict[str, PhaseSpec] = {}
+    for anc in (seg.left, seg.right):
+        if anc is not None:
+            for sp in anc.phase_specs:
+                specs.setdefault(sp.phase_name, sp)
+    return specs
+
+
+def _inadmissible(
+    results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
+    specs: "Mapping[str, PhaseSpec]", cfg: AnchorConfig,
+) -> "dict[int, tuple[str, ...]]":
+    """パスの各フレームの非許容理由 (空タプル = 許容)。格子のずれはパスの出発アンカーから測る。"""
+    start_cells = dict(start.refined_cells) if start is not None else {}
+    return {
+        j: frame_inadmissibility(results[j], start_cells, cfg, specs)
+        for j in inner if j in results
+    }
+
+
+def _rwp_pick(f: FrameRietveldResult, b: FrameRietveldResult, f_bad: bool, b_bad: bool) -> bool:
+    """同一相集合区間のフレーム選択: 許容な方を優先し、同格なら Rwp の小さい方 (True = 前方)。"""
+    if f_bad != b_bad:
+        return not f_bad
+    return f.rwp <= b.rwp
 
 
 def assemble_path(
@@ -222,15 +316,18 @@ def assemble_path(
         for j in inner:
             if j in src:
                 out[j] = src[j]
-        return out
-    if choice.reason == "rwp_per_frame":
+    elif choice.reason == "rwp_per_frame":
+        rejected = {(r["frame"], r["direction"]) for r in choice.rejected}
         for j in inner:
             f, b = fr_[j], br_[j]
-            out[j] = f if f.rwp <= b.rwp else b
-        return out
-    if choice.reason == "bic_crossover":
+            use_fwd = _rwp_pick(f, b, (j, "forward") in rejected, (j, "backward") in rejected)
+            out[j] = f if use_fwd else b
+    elif choice.reason == "bic_crossover":
         s = 0 if choice.crossover_frame is None else inner.index(choice.crossover_frame) + 1
         for idx, j in enumerate(inner):
             out[j] = fr_[j] if idx < s else br_[j]
-        return out
+    # #290: どちらのパスも満たさなかったフレームに「収束せず」の印を付ける (黙って最良を採らない)
+    for j, reasons in choice.unconverged.items():
+        if j in out:
+            out[j] = dataclasses.replace(out[j], inadmissible=tuple(reasons))
     return out

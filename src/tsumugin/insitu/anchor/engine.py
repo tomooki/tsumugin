@@ -227,7 +227,29 @@ def _run_anchored_sequential(
             "crossover_frame": choice.crossover_frame, "total_bic": choice.total_bic,
             "onset_frame": choice.onset_frame, "monotonic": choice.monotonic,
             "bond_gate": choice.bond_gate,
+            # #290: 相ごとの admissibility — 採られなかった側を含む非許容フレームと理由、
+            #   採用経路に残った「収束せず」のフレーム。③ が「なぜその相集合を採らなかったか」を
+            #   検算する根拠なので、選定の記録と同じ行に残す。
+            "admissibility": choice.admissibility,
+            "rejected": [
+                {"frame": r["frame"], "direction": r["direction"], "reasons": list(r["reasons"])}
+                for r in choice.rejected
+            ],
+            "unconverged_frames": sorted(choice.unconverged),
         })
+        span = f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]"
+        if choice.admissibility == "moved":
+            warnings.append(
+                f"{span}: admissibility (#290) が BIC 最良の経路を棄却しました — 非許容フレーム"
+                f" {sorted({r['frame'] for r in choice.rejected})} (結晶子サイズ/格子のずれ/"
+                "有意性)。理由は crossovers[].rejected"
+            )
+        elif choice.admissibility == "unconverged":
+            warnings.append(
+                f"{span}: admissibility (#290) — フレーム {sorted(choice.unconverged)} は前方/後方の"
+                "どちらのパスも条件を満たさず「収束せず」です (frames[].inadmissible)。"
+                "相集合・相分率を結論に使わず、相集合そのものを見直してください"
+            )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い
         if choice.bond_gate == "moved":
             warnings.append(
@@ -282,6 +304,8 @@ def _collect_appearances(
     appearances: list[PhaseAppearance] = []
     seen: set[str] = set()
     for fr in frame_results:
+        if fr.inadmissible:
+            continue  # #290: 「収束せず」のフレームを新相の出現の根拠にしない
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue

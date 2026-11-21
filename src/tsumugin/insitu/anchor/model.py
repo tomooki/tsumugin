@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -49,6 +50,22 @@ class AnchorConfig:
     :param max_workers: 互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に回す本数
         (#249)。**TOPAS の runner だけが並列にできる** (他は逐次に落として警告; 結果は逐次と同じ)。
         既定 1 (逐次)。
+    :param admissibility: パス比較の**前に**相ごとの admissibility を掛けるか (#290; 既定 True)。
+        BIC は相を足せば背景の合わせ残しまで吸うので、物理的にありえない相 (nm 級の結晶子・
+        格子の暴走・有意でない少数相) を含むパスを系統的に採る。満たさないフレームは比較から外し、
+        どちらのパスも満たさないフレームは ``FrameRietveldResult.inadmissible`` で「収束せず」と
+        明示する (黙って BIC 最良を採らない)。False で旧挙動。
+    :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0)。これ未満の相を含むフレームは
+        非許容。0 で無効。``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
+    :param max_cell_drift: 格子長 (a,b,c) の**パスの出発値** (前方=左アンカー / 後方=右アンカーの
+        精密化格子) からの相対ずれの上限 (既定 0.05 = 5%)。0 で無効。
+    :param min_weight_fraction: 多相フレームで各相に要する重量分率の下限 (既定 0.01 = 1 wt%)。
+        ``phase_weight_fractions`` を持たない相は判定しない。0 で無効。
+    :param significance_sigma: 多相フレームで各相に要する有意性 ``wt > k·esd`` の k (既定 3.0)。
+        esd が ``None`` (未決定) の相は下限だけで判定する。0 で無効。
+    :param require_frame_validity: フレームの ``validity_passed`` も admissibility に含めるか
+        (#210; 既定 False)。`check_validity` は格子を CIF 値と比べるので、operando で正当に
+        伸縮したフレームまで落とす (``require_anchor_validity`` と同じ理由で既定は課さない)。
     """
 
     anchor_confidence_min: float = 0.5
@@ -67,8 +84,25 @@ class AnchorConfig:
     bond_tol_hi: float = 1.3
     hysteresis_frames: int = 2
     max_workers: int = 1
+    admissibility: bool = True
+    min_crystallite_size_nm: float = 5.0
+    max_cell_drift: float = 0.05
+    min_weight_fraction: float = 0.01
+    significance_sigma: float = 3.0
+    require_frame_validity: bool = False
 
     def __post_init__(self) -> None:
+        for name in ("min_crystallite_size_nm", "max_cell_drift", "min_weight_fraction",
+                     "significance_sigma"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"AnchorConfig.{name} は 0 以上の有限値である必要があります: {value!r}")
+        if self.min_weight_fraction >= 1.0:
+            raise ValueError(
+                f"AnchorConfig.min_weight_fraction は 1 未満である必要があります: {self.min_weight_fraction!r}"
+            )
         if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
             raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
         if self.max_workers < 1:
@@ -205,6 +239,13 @@ class CrossoverChoice:
         既に結合妥当 / ``"moved"`` = 僅差帯で結合妥当な候補へ crossover を移した /
         ``"no_valid_candidate"`` = 僅差帯の全候補が結合不当だったため bic 最良を保持
         (**黙って不当経路を採らず ③ に疑う手掛かりを残す**)。
+    :param admissibility: 相ごとの admissibility (#290) の効き。``""`` = 未適用
+        (`AnchorConfig.admissibility=False`) / ``"kept"`` = 非許容フレームが無い、または採用経路に
+        影響しなかった / ``"moved"`` = 非許容フレームを避けて経路を変えた / ``"unconverged"`` =
+        どちらのパスも満たさないフレームがある (``unconverged`` に列挙)。
+    :param rejected: 区間で非許容だった候補フレーム (``{"frame", "direction", "reasons"}`` の列)。
+        採られなかった側も含む — ③ が「なぜその相集合を採らなかったか」を検算する根拠。
+    :param unconverged: 採用経路に残った非許容フレーム → 理由 (「収束せず」)。
     """
 
     crossover_frame: int | None
@@ -213,3 +254,6 @@ class CrossoverChoice:
     monotonic: bool = True
     reason: str = ""
     bond_gate: str = ""
+    admissibility: str = ""
+    rejected: tuple[Mapping[str, object], ...] = ()
+    unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict)

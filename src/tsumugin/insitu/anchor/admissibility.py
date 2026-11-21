@@ -1,0 +1,126 @@
+"""M10 相ごとの admissibility — パス比較の前に物理的にありえない相を含むフレームを外す (#290)。
+
+区間総 BIC は「残差が雑音である」と仮定するので、背景の合わせ残しのような系統残差がある系では
+**幅と位置が自由な相を足すだけで大きな尤度利得**が出る。実系列 (放射光 operando 180 フレーム) では
+36 フレームで、次のような「相」を含むパスが BIC で採られた:
+
+- 結晶子 1–3 nm (背景を曲げるだけの幅広い山) で 20–60 wt% を取る相
+- 格子が出発値から ~10% 暴走した相
+- 2 wt% で k·esd に届かない相
+
+これは罰則 (``per_phase_params``) の調整では直らない (#210: 必要な罰は 2 桁大きい)。選択規準に
+物理性を入れるしかないので、BIC の比較の**前に**フレームごとに次を検める:
+
+1. **結晶子サイズ** ≥ ``min_crystallite_size_nm`` (利用者が固定したサイズは判定しない)
+2. **格子長のずれ** ≤ ``max_cell_drift`` (パスの出発値 = そのパスを始めたアンカーの精密化格子から)
+3. **多相なら各相が有意**: 重量分率 > ``min_weight_fraction`` かつ > ``significance_sigma``·esd
+4. (opt-in) ``validity_passed``
+
+観測量が無いもの (サイズを返さない runner・重量分率の無いスタブ・出発格子の無い相) は**判定しない**
+— 判定できないことを「違反」と読むと、健全な経路を偽陰性で落とす。numpy 非依存の純関数。
+"""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING, Mapping
+
+if TYPE_CHECKING:
+    from ...autorietveld.model import PhaseSpec
+    from ..model import Cell, FrameRietveldResult
+    from .model import AnchorConfig
+
+__all__ = ["frame_inadmissibility", "crystallite_sizes_nm"]
+
+_LENGTHS = ("a", "b", "c")
+
+
+def crystallite_sizes_nm(res: object) -> dict[str, float]:
+    """runner 結果から相名→結晶子サイズ [nm] (ヒストグラムの最小) を取り出す。
+
+    TOPAS は ``crystallite_size_nm`` (nm, ``CS_L``)、GSAS は ``hap_size`` (µm) を持つ。両方あれば
+    TOPAS の値を優先する (GSAS 経路では空)。非有限・非正の値は「取れなかった」として載せない。
+    """
+    out: dict[str, float] = {}
+    sources = (
+        (getattr(res, "crystallite_size_nm", None) or {}, 1.0),
+        (getattr(res, "hap_size", None) or {}, 1000.0),  # µm → nm
+    )
+    for mapping, factor in sources:
+        for phase, per_hist in dict(mapping).items():
+            if phase in out:
+                continue
+            values = []
+            for v in dict(per_hist).values():
+                try:
+                    x = float(v) * factor
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(x) and x > 0:
+                    values.append(x)
+            if values:
+                out[str(phase)] = min(values)
+    return out
+
+
+def frame_inadmissibility(
+    fr: "FrameRietveldResult",
+    start_cells: "Mapping[str, Cell]",
+    cfg: "AnchorConfig",
+    specs: "Mapping[str, PhaseSpec] | None" = None,
+) -> tuple[str, ...]:
+    """フレームが満たさない admissibility 条件を理由文字列の列で返す (空 = 許容)。
+
+    :param fr: 前方/後方パスの 1 フレームの結果
+    :param start_cells: そのパスの出発値 (パスを始めたアンカーの精密化格子)
+    :param cfg: 閾値 (`AnchorConfig.admissibility` が False なら常に空)
+    :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る; None なら固定なしとみなす)
+    """
+    if not cfg.admissibility:
+        return ()
+    if fr.refine_failed:
+        return ("refine_failed",)
+    reasons: list[str] = []
+    specs = specs or {}
+    multi = len(fr.phase_names) > 1
+    for name in fr.phase_names:
+        # 1. 結晶子サイズの下限
+        size = fr.crystallite_size_nm.get(name)
+        spec = specs.get(name)
+        fixed = spec is not None and spec.fixed_crystallite_size_nm is not None
+        if cfg.min_crystallite_size_nm > 0 and size is not None and not fixed:
+            if size < cfg.min_crystallite_size_nm:
+                reasons.append(f"size:{name}={size:.3g}nm<{cfg.min_crystallite_size_nm:g}nm")
+        # 2. 格子の出発値からのずれ (長さのみ — 角の許容は相対量で書けない)
+        cell, start = fr.refined_cells.get(name), start_cells.get(name)
+        if cfg.max_cell_drift > 0 and cell is not None and start is not None:
+            for label, val, ref in zip(_LENGTHS, cell[:3], start[:3]):
+                if not ref or not math.isfinite(float(val)):
+                    continue
+                drift = (float(val) - float(ref)) / float(ref)
+                if abs(drift) > cfg.max_cell_drift:
+                    reasons.append(
+                        f"cell_drift:{name}.{label}={float(val):.4f} vs start {float(ref):.4f}"
+                        f" ({drift:+.1%}, tol {cfg.max_cell_drift:.0%})"
+                    )
+                    break
+        # 3. 多相の有意性 (重量分率)
+        if multi and name in fr.phase_weight_fractions:
+            wt = float(fr.phase_weight_fractions[name])
+            esd = fr.phase_weight_fraction_esd.get(name)
+            if cfg.min_weight_fraction > 0 and not wt > cfg.min_weight_fraction:
+                reasons.append(
+                    f"insignificant:{name}={wt:.2%}wt<=floor {cfg.min_weight_fraction:.2%}wt"
+                )
+            elif (
+                cfg.significance_sigma > 0 and esd is not None and math.isfinite(float(esd))
+                and not wt > cfg.significance_sigma * float(esd)
+            ):
+                reasons.append(
+                    f"insignificant:{name}={wt:.2%}wt<={cfg.significance_sigma:g}σ"
+                    f" (σ={float(esd):.2%}wt)"
+                )
+    # 4. validity (opt-in, #210)
+    if cfg.require_frame_validity and not fr.validity_passed:
+        reasons.append("validity_failed")
+    return tuple(reasons)

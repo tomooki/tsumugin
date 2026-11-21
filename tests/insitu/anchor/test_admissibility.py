@@ -1,0 +1,335 @@
+"""M10 相ごとの admissibility (#290) — パス比較の前に物理的にありえない相を含むフレームを外す。
+
+実系列 (放射光 operando 180 フレーム) で crossover 選択が BIC で採っていた 3 種の「相」を
+決定論スタブで再現する:
+
+- 結晶子 1–3 nm で 20–60 wt% を取る相 (背景の合わせ残しを幅の広い山が吸う)
+- 格子が出発値 (パスを始めたアンカー) から ~10% 暴走した相
+- 2 wt% で有意でない相 (k·esd 以下)
+
+どれも Rwp/BIC は良くなるので、admissibility が無いと BIC は必ずそちらを採る。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from tsumugin.autorietveld.model import PhaseSpec
+from tsumugin.insitu.anchor.admissibility import frame_inadmissibility
+from tsumugin.insitu.anchor.engine import run_anchored_sequential
+from tsumugin.insitu.anchor.model import Anchor, AnchorConfig, Segment, SegmentPass
+from tsumugin.insitu.anchor.select import assemble_path, select_crossover
+from tsumugin.insitu.model import FrameRietveldResult
+from tsumugin.store.ledger import Ledger
+
+ALPHA = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
+GHOST = PhaseSpec(structure_path="ghost.cif", phase_name="ghost")
+CELL_A = (10.0, 10.0, 10.0, 90.0, 90.0, 90.0)
+CELL_G = (8.0, 8.0, 8.0, 90.0, 90.0, 90.0)
+
+
+def _fr(j, gof, names, *, wt=None, wt_esd=None, size=None, cells=None, validity=True,
+        failed=False):
+    names = tuple(names)
+    return FrameRietveldResult(
+        frame_index=j, axis_value=float(j), data_path=f"f{j}.xye",
+        rwp=float("inf") if failed else 10.0 * gof, gof=float("inf") if failed else gof,
+        refined_cells=dict(cells) if cells is not None else {n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+        phase_fractions={n: 1.0 / len(names) for n in names},
+        phase_names=names, n_obs=2000,
+        phase_weight_fractions=dict(wt or {}), phase_weight_fraction_esd=dict(wt_esd or {}),
+        crystallite_size_nm=dict(size or {}),
+        validity_passed=validity, refine_failed=failed,
+    )
+
+
+def _anchor(frame, specs, cells):
+    return Anchor(frame_index=frame, axis_value=float(frame), phase_specs=tuple(specs),
+                  refined_cells=dict(cells), rwp=9.0, gof=1.0)
+
+
+def _seg(inner):
+    left = _anchor(min(inner) - 1, (ALPHA,), {"alpha": CELL_A})
+    right = _anchor(max(inner) + 1, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
+    return Segment(left=left, right=right, frame_indices=tuple(inner))
+
+
+def _good_two(j, gof=1.0):
+    return _fr(j, gof, ("alpha", "ghost"), wt={"alpha": 0.7, "ghost": 0.3},
+               wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 60.0})
+
+
+def _one(j, gof):
+    return _fr(j, gof, ("alpha",), wt={"alpha": 1.0}, wt_esd={"alpha": 0.0}, size={"alpha": 80.0})
+
+
+# --- frame_inadmissibility: 3 種の病理を個別に ------------------------------------------------
+
+CFG = AnchorConfig()
+
+
+def test_default_thresholds_are_the_issue_criteria():
+    """既定 = Issue #290 の後処理条件 (≥5 nm / >3 esd かつ >1 wt%) + 格子 5%。"""
+    assert CFG.admissibility is True
+    assert CFG.min_crystallite_size_nm == 5.0
+    assert CFG.significance_sigma == 3.0
+    assert CFG.min_weight_fraction == 0.01
+    assert CFG.max_cell_drift == 0.05
+    assert CFG.require_frame_validity is False
+
+
+def test_nanometre_crystallite_is_inadmissible():
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.6, "ghost": 0.4},
+             wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 2.0})
+    reasons = frame_inadmissibility(fr, {"alpha": CELL_A, "ghost": CELL_G}, CFG)
+    assert len(reasons) == 1 and reasons[0].startswith("size:ghost")
+
+
+def test_size_at_threshold_is_admissible():
+    fr = _fr(1, 1.0, ("alpha",), size={"alpha": 5.0})
+    assert frame_inadmissibility(fr, {"alpha": CELL_A}, CFG) == ()
+
+
+def test_fixed_crystallite_size_is_not_judged():
+    """利用者が固定したサイズ (ナノ相を意図して固定) は相の採否の根拠にしない。"""
+    fr = _fr(1, 1.0, ("alpha",), size={"alpha": 2.0})
+    nano = dataclasses.replace(ALPHA, fixed_crystallite_size_nm=2.0)
+    assert frame_inadmissibility(fr, {"alpha": CELL_A}, CFG, specs={"alpha": nano}) == ()
+
+
+def test_runaway_lattice_is_inadmissible():
+    """a=11.1 vs 出発値 10.1 (≈ +10%) の単斜晶 (実系列の 2 種目)。"""
+    start = (10.1, 7.0, 6.0, 90.0, 95.0, 90.0)
+    run = (11.1, 7.0, 6.0, 90.0, 95.0, 90.0)
+    fr = _fr(1, 1.0, ("alpha",), cells={"alpha": run}, size={"alpha": 80.0})
+    reasons = frame_inadmissibility(fr, {"alpha": start}, CFG)
+    assert len(reasons) == 1 and reasons[0].startswith("cell_drift:alpha.a")
+
+
+def test_lattice_drift_within_tolerance_is_admissible():
+    start = (10.1, 7.0, 6.0, 90.0, 95.0, 90.0)
+    fr = _fr(1, 1.0, ("alpha",), cells={"alpha": (10.4, 7.1, 6.0, 90.0, 95.0, 90.0)})
+    assert frame_inadmissibility(fr, {"alpha": start}, CFG) == ()
+
+
+def test_insignificant_minor_phase_is_inadmissible_by_esd():
+    """2 wt% だが esd 0.9 wt% (< 3σ) — 実系列の 3 種目。"""
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.98, "ghost": 0.02},
+             wt_esd={"alpha": 0.009, "ghost": 0.009})
+    reasons = frame_inadmissibility(fr, {}, CFG)
+    assert len(reasons) == 1 and reasons[0].startswith("insignificant:ghost")
+
+
+def test_minor_phase_below_floor_is_inadmissible_even_with_tiny_esd():
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.995, "ghost": 0.005},
+             wt_esd={"alpha": 0.0001, "ghost": 0.0001})
+    reasons = frame_inadmissibility(fr, {}, CFG)
+    assert len(reasons) == 1 and reasons[0].startswith("insignificant:ghost")
+
+
+def test_significant_minor_phase_is_admissible():
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.95, "ghost": 0.05},
+             wt_esd={"alpha": 0.005, "ghost": 0.005})
+    assert frame_inadmissibility(fr, {}, CFG) == ()
+
+
+def test_undetermined_esd_falls_back_to_the_floor_only():
+    """esd None (多相で未決定) は k·esd を検定できない → 下限 wt% だけで判定する。"""
+    fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.97, "ghost": 0.03},
+             wt_esd={"alpha": None, "ghost": None})
+    assert frame_inadmissibility(fr, {}, CFG) == ()
+
+
+def test_single_phase_is_never_insignificant():
+    fr = _fr(1, 1.0, ("alpha",), wt={"alpha": 1.0}, wt_esd={"alpha": 0.0})
+    assert frame_inadmissibility(fr, {}, CFG) == ()
+
+
+def test_missing_observables_are_not_judged():
+    """サイズ・重量分率・出発格子を持たない結果は判定しない (偽陰性で経路を落とさない)。"""
+    fr = _fr(1, 1.0, ("alpha", "ghost"), cells={})
+    assert frame_inadmissibility(fr, {}, CFG) == ()
+
+
+def test_validity_is_opt_in():
+    fr = _fr(1, 1.0, ("alpha",), validity=False)
+    assert frame_inadmissibility(fr, {}, CFG) == ()
+    reasons = frame_inadmissibility(fr, {}, AnchorConfig(require_frame_validity=True))
+    assert reasons == ("validity_failed",)
+
+
+def test_switch_off_restores_old_behaviour():
+    fr = _fr(1, 1.0, ("alpha", "ghost"), size={"alpha": 80.0, "ghost": 1.0})
+    assert frame_inadmissibility(fr, {}, AnchorConfig(admissibility=False)) == ()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("min_crystallite_size_nm", -1.0), ("max_cell_drift", -0.1),
+    ("min_weight_fraction", 1.5), ("significance_sigma", -2.0),
+    ("min_crystallite_size_nm", float("nan")),
+])
+def test_thresholds_are_validated(field, value):
+    with pytest.raises(ValueError):
+        AnchorConfig(**{field: value})
+
+
+def test_thresholds_reachable_from_json():
+    cfg = AnchorConfig.from_dict({"min_crystallite_size_nm": 3.0, "admissibility": False,
+                                  "max_cell_drift": 0.1, "min_weight_fraction": 0.02,
+                                  "significance_sigma": 2.0, "require_frame_validity": True})
+    assert cfg.min_crystallite_size_nm == 3.0 and cfg.admissibility is False
+    assert cfg.require_frame_validity is True
+
+
+# --- select_crossover: BIC 最良のゴースト経路を棄却する ---------------------------------------
+
+def test_crossover_rejects_ghost_path_that_bic_prefers():
+    """後方 (ghost 相あり) は全フレームで BIC が大きく良いが、ghost が 2 nm → 前方を採る。"""
+    inner = [2, 3, 4]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {j: _one(j, 2.0) for j in inner})
+    ghosty = {j: _fr(j, 1.0, ("alpha", "ghost"), wt={"alpha": 0.6, "ghost": 0.4},
+                     wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 2.0})
+              for j in inner}
+    bwd = SegmentPass("backward", ghosty)
+
+    old = select_crossover(seg, fwd, bwd, AnchorConfig(admissibility=False))
+    assert old.crossover_frame is None  # 旧挙動: 全フレーム後方 (ghost) を採る
+
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.crossover_frame == 4  # 全フレーム前方
+    assert choice.onset_frame is None
+    assert choice.admissibility == "moved"
+    assert choice.unconverged == {}
+    rejected = {(r["frame"], r["direction"]) for r in choice.rejected}
+    assert rejected == {(2, "backward"), (3, "backward"), (4, "backward")}
+    assert all(any(x.startswith("size:ghost") for x in r["reasons"]) for r in choice.rejected)
+    path = assemble_path(seg, fwd, bwd, choice)
+    assert all(path[j].phase_names == ("alpha",) and path[j].inadmissible == () for j in inner)
+
+
+def test_crossover_keeps_genuine_transition():
+    """真の新相 (大きな結晶子・有意) は従来通り BIC で onset が決まる。"""
+    inner = [2, 3, 4, 5]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {2: _one(2, 1.0), 3: _one(3, 1.0), 4: _one(4, 3.0), 5: _one(5, 3.5)})
+    bwd = SegmentPass("backward", {j: _good_two(j, 0.99) for j in inner})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.crossover_frame == 3 and choice.onset_frame == 4
+    assert choice.admissibility == "kept"
+    assert choice.rejected == ()
+
+
+def test_frame_with_no_admissible_path_is_unconverged_not_silently_best():
+    """両方向とも非許容のフレームは「収束せず」として明示する (黙って BIC 最良を採らない)。"""
+    inner = [2, 3]
+    seg = _seg(inner)
+    runaway = {"alpha": (11.2, 11.2, 11.2, 90.0, 90.0, 90.0)}
+    fwd = SegmentPass("forward", {2: _one(2, 1.0), 3: _fr(3, 2.0, ("alpha",), cells=runaway)})
+    bwd = SegmentPass("backward", {
+        2: _good_two(2, 1.5),
+        3: _fr(3, 1.0, ("alpha", "ghost"), wt={"alpha": 0.6, "ghost": 0.4},
+               wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 1.5}),
+    })
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.admissibility == "unconverged"
+    assert set(choice.unconverged) == {3}
+    path = assemble_path(seg, fwd, bwd, choice)
+    assert path[3].inadmissible and path[2].inadmissible == ()
+
+
+def test_rwp_per_frame_prefers_admissible_direction():
+    """同一相集合区間でも、Rwp の良い方が非許容なら許容な方を採る。"""
+    inner = [2]
+    left = _anchor(1, (ALPHA,), {"alpha": CELL_A})
+    right = _anchor(3, (ALPHA,), {"alpha": CELL_A})
+    seg = Segment(left=left, right=right, frame_indices=(2,))
+    fwd = SegmentPass("forward", {2: _fr(2, 2.0, ("alpha",), size={"alpha": 80.0})})
+    bwd = SegmentPass("backward", {2: _fr(2, 1.0, ("alpha",), size={"alpha": 1.0})})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    path = assemble_path(seg, fwd, bwd, choice)
+    assert path[2].gof == 2.0 and path[2].inadmissible == ()
+    assert choice.admissibility == "moved"
+    assert inner == [2]
+
+
+def test_single_direction_flags_inadmissible_frames():
+    left = _anchor(0, (ALPHA,), {"alpha": CELL_A})
+    seg = Segment(left=left, right=None, frame_indices=(1, 2), one_sided=True)
+    fwd = SegmentPass("forward", {1: _one(1, 1.0), 2: _fr(2, 1.0, ("alpha",), size={"alpha": 1.0})})
+    choice = select_crossover(seg, fwd, SegmentPass("backward", {}), CFG)
+    assert choice.admissibility == "unconverged" and set(choice.unconverged) == {2}
+    path = assemble_path(seg, fwd, SegmentPass("backward", {}), choice)
+    assert path[2].inadmissible and path[1].inadmissible == ()
+
+
+def test_lattice_drift_is_measured_from_the_pass_start_anchor():
+    """後方パスの格子は右アンカー、前方は左アンカーから測る (出発値)。"""
+    inner = [2]
+    seg = _seg(inner)
+    # 後方パスの ghost 相: 右アンカーの 8.0 → 8.9 (+11%)
+    drifted = _fr(2, 1.0, ("alpha", "ghost"), wt={"alpha": 0.7, "ghost": 0.3},
+                  wt_esd={"alpha": 0.01, "ghost": 0.01},
+                  cells={"alpha": CELL_A, "ghost": (8.9, 8.9, 8.9, 90.0, 90.0, 90.0)})
+    fwd = SegmentPass("forward", {2: _one(2, 3.0)})
+    choice = select_crossover(seg, fwd, SegmentPass("backward", {2: drifted}), CFG)
+    assert choice.onset_frame is None
+    assert any(x.startswith("cell_drift:ghost.a") for r in choice.rejected for x in r["reasons"])
+
+
+# --- engine: ledger / warnings / appearances --------------------------------------------------
+
+def test_engine_surfaces_rejections_in_ledger_and_warnings():
+    """不採用理由は ledger (m10_segment_choice) と系列 warnings に残り、ghost は appearance にならない。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        ghost_frame = two and j != 4
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if two else 20.0, final_gof=1.0 if two else 2.0,
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": 2.0 if (n == "ghost" and ghost_frame) else 80.0}
+                                 for n in names},
+        )
+
+    from tsumugin.insitu.model import FrameSpec
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+
+    def identifier(frame):
+        j = int(frame.axis_value)
+        if j == 0:
+            return (0.9, (ALPHA,))
+        if j == 4:
+            return (0.9, (ALPHA, GHOST))
+        return (0.1, (ALPHA,))
+
+    ledger = Ledger()
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=identifier,
+                                  cfg=AnchorConfig(), ledger=ledger, save_gpx=False)
+    for j in (1, 2, 3):
+        assert res.frames[j].phase_names == ("alpha",)
+    choices = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
+    assert choices and choices[0]["admissibility"] == "moved"
+    assert {r["frame"] for r in choices[0]["rejected"]} == {1, 2, 3}
+    assert any("admissibility" in w and "#290" in w for w in res.warnings)
+
+
+def test_unconverged_frames_are_not_evidence_of_a_new_phase():
+    """「収束せず」のフレームを新相の出現 (appearance) の根拠にしない。"""
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+
+    flagged = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
+    frames = (_one(0, 1.0), flagged, _good_two(2))
+    apps = _collect_appearances(frames, (), frozenset({"alpha"}), {})
+    assert [(a.phase_name, a.frame_index) for a in apps] == [("ghost", 2)]

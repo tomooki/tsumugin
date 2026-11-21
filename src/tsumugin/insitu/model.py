@@ -482,6 +482,14 @@ class FrameRietveldResult:
     :param backend: このフレームを**実際に**精密化したエンジン (``"gsasii"`` / ``"topas"``,
         #249)。"" = 不明 (属性を持たない注入スタブ)。系列の途中でエンジンが混ざっていないかを
         ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
+    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最小)。GSAS は
+        `AutoRietveldResult.hap_size` (µm) を、TOPAS は ``crystallite_size_nm`` (``CS_L``) を換算する。
+        相ごと欠落 = 取れなかった (スタブ・失敗フレーム)。M10 の admissibility (#290) の入力。
+    :param inadmissible: M10 の相ごとの admissibility (#290) で**このフレームが満たさなかった条件**
+        (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` / ``"insignificant:<相>=…"`` /
+        ``"validity_failed"`` / ``"refine_failed"``)。**非空 = 「収束せず」** — 前方/後方のどちらの
+        パスも条件を満たさなかったフレームで、相集合・相分率を結論に使ってはならない。空 = 違反なし
+        (または検査していない: M9 逐次は検査しない)。
     """
 
     frame_index: int
@@ -511,6 +519,8 @@ class FrameRietveldResult:
     gpx_path: str = ""
     project_path: str = ""
     backend: str = ""
+    crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
+    inadmissible: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
