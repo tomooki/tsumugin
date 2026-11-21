@@ -39,7 +39,7 @@ from .parse import (
     spherical_harmonics_blocks_from_out,
 )
 
-__all__ = ["PO_DIVERGED", "carry_refined_values"]
+__all__ = ["PO_DIVERGED", "carry_refined_values", "po_coefficient_triples"]
 
 #: 発散した (非有限の) 選択配向の係数についての持ち越しの警告の頭。engine はこの頭で拾って
 #: validity の警告へ渡す (文言の言い換えで拾い漏らさない・別の選択配向の警告を拾わない)。
@@ -91,6 +91,10 @@ def carry_refined_values(
         patched = _patch_nonfinite_coefficients(line, previous.get(name))
         if patched is None:
             del blocks[name]
+            # 同じブロックの有限の係数も持ち越さない — 短い形の行には係数の宣言が無いので、
+            #   持ち越し値に残すと毎段「行き先の無い持ち越し値」(#218 の名前ずれの印) になる
+            for _, coefficient, _ in po_coefficient_triples(line) or ():
+                carried.pop(coefficient.lstrip("!"), None)
             warnings.append(f"{PO_DIVERGED}{name} (前段の値が無いので持ち越しません)")
         else:
             blocks[name] = patched
@@ -130,7 +134,7 @@ def _current_po_lines(histograms: "Sequence[TopasHistogram]") -> "dict[str, str]
     return lines
 
 
-def _coefficient_triples(line: str) -> "list[list[str]] | None":
+def po_coefficient_triples(line: str) -> "list[list[str]] | None":
     """係数展開形の ``{ <項> <名前> <値> … }`` を 3 つ組の列に。短い形 (係数が無い) なら None。"""
     match = _PO_COEFFICIENTS.search(line)
     if match is None:
@@ -143,8 +147,8 @@ def _coefficient_triples(line: str) -> "list[list[str]] | None":
 
 def _patch_nonfinite_coefficients(line: str, previous: "str | None") -> "str | None":
     """``line`` の非有限の係数を ``previous`` (前段の行) の同じ名前の値に戻した行。戻せなければ None。"""
-    triples = _coefficient_triples(line)
-    before = _coefficient_triples(previous) if previous else None
+    triples = po_coefficient_triples(line)
+    before = po_coefficient_triples(previous) if previous else None
     if triples is None or before is None:
         return None
     old = {name.lstrip("!"): value for _, name, value in before}

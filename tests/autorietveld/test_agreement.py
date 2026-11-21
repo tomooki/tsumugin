@@ -400,6 +400,19 @@ def test_per_phase_profiles_are_compared_too():
     assert profile.worst is not None and profile.worst.key == "p.h0.U"
 
 
+def test_profiles_held_per_histogram_vs_per_phase_are_named_incomparable():
+    """多相の TOPAS (U..Y は phase_profile) と GSAS (hist_profile) の比較で U..Y を黙って落とさない。"""
+    a, b = _result(), _result()
+    a = AutoRietveldResult(**{**a.__dict__, "hist_profile": ({"U": 1.0, "Zero": 0.01},)})
+    b = AutoRietveldResult(**{
+        **b.__dict__, "hist_profile": ({"Zero": 0.01},),
+        "phase_profile": {"p": {"h0": {"U": 1.2}}},
+    })
+    pair = _cmp(a, b)
+    profile = next(c for c in pair.classes if c.param_class == "profile")
+    assert profile.n_incomparable == 1
+
+
 def test_a_diverged_profile_term_is_undetermined_not_a_disagreement_nor_agreement():
     """TOPAS は解放したのに発散した項を NaN で返す (#294)。NaN を数として比べると偽の DISAGREE
     (z が NaN)、比較不能にすると発散した開始点が一致の側に数えられる — 「決まっていない」。"""

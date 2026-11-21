@@ -621,6 +621,21 @@ def _profile_items(
                 )
                 continue
             out.append(item)
+    # 【置き場所が違う項を黙って落とさない】: 片方がヒストグラムに、もう片方が相ごとに持つ項
+    #   (多相の TOPAS fit と GSAS / 単相の fit) は組にできない — 比較不能として名指す
+    #   (クラス判定を汚さず、件数に「比べられなかった」ことが残る)。
+    for h, (pa, pb) in enumerate(zip(a.hist_profile, b.hist_profile)):
+        for only_here, other, side in ((set(pa) - set(pb), b, "b"), (set(pb) - set(pa), a, "a")):
+            per_phase = {
+                key for per_hist in other.phase_profile.values() for key in per_hist.get(f"h{h}", {})
+            }
+            for key in sorted(only_here & per_phase):
+                out.append(ParameterAgreement(
+                    param_class=PROFILE, key=f"hist{h}.{key}", value_a=None, value_b=None,
+                    esd_a=None, esd_b=None, delta=None, z=None, metric=None,
+                    floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
+                    note=f"{side} は相ごと (phase_profile) に持つ — 組にできない",
+                ))
     return out
 
 

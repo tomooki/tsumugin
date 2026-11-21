@@ -61,7 +61,7 @@ from ..gpxstore import (
 )
 from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
-from .carry import PO_DIVERGED, carry_refined_values
+from .carry import PO_DIVERGED, carry_refined_values, po_coefficient_triples
 from .cell_layers import (
     apply_cell_layers,
     cell_displacement_reference_warnings,
@@ -86,6 +86,7 @@ from .parse import (
     is_nonfinite_token,
     limit_hits_from_out,
     named_refined_esds_from_out,
+    spherical_harmonics_blocks_from_out,
     parse_out_metrics,
     parse_records,
     refined_values_from_out,
@@ -617,7 +618,7 @@ def run_topas_rietveld(
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
-        best_po_divergence: tuple[str, ...] = ()
+        po_divergence: dict[str, str] = {}  # 選択配向の名前 → 発散の警告 (解消するまで残す)
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
         for index, stage in enumerate(stages):
             before = doc
@@ -670,10 +671,10 @@ def run_topas_rietveld(
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
                     # 発散した選択配向 (#294): 係数が一度も展開されていない相は結果の
-                    #   preferred_orientation に載らないので、持ち越しの警告を validity にも渡す
-                    best_po_divergence = tuple(
-                        w for w in carry_warnings if w.startswith(PO_DIVERGED)
-                    )
+                    #   preferred_orientation に載らないので、持ち越しの警告を validity にも渡す。
+                    #   後の段で選択配向を凍結しても発散は解消しない — 後の受理段がそのブロックを
+                    #   有限の値で精密化するまで警告を残す。
+                    _track_po_divergence(po_divergence, carry_warnings, run.out_text)
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
@@ -905,7 +906,7 @@ def run_topas_rietveld(
         profiles = profile_maps(doc, refined_esds)
         diverged_warnings = (
             *_diverged_value_warnings(profiles, crystallite_size_nm, preferred_orientation),
-            *best_po_divergence,
+            *po_divergence.values(),
         )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(
@@ -963,6 +964,25 @@ def run_topas_rietveld(
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
         )
+
+
+def _track_po_divergence(
+    open_warnings: "dict[str, str]", carry_warnings: "Sequence[str]", out_text: str
+) -> None:
+    """受理した段の持ち越しの警告と .out から、発散した選択配向の警告の一覧を更新する。
+
+    この段の .out で**解放した係数があり**全係数が有限のブロックは解消 (前の段の発散の警告を消す)、
+    この段で発散したブロックは警告を足す。凍結した (全係数 ``!``) ブロック・.out に無いブロックは
+    前の状態のまま — 凍結は発散を解消しない。
+    """
+    for name, line in spherical_harmonics_blocks_from_out(out_text).items():
+        triples = po_coefficient_triples(line) or []
+        refined_here = any(not coefficient.startswith("!") for _, coefficient, _ in triples)
+        if refined_here and not any(map(is_nonfinite_token, line.split())):
+            open_warnings.pop(name, None)
+    for warning in carry_warnings:
+        if warning.startswith(PO_DIVERGED):
+            open_warnings[warning[len(PO_DIVERGED):].split(" ", 1)[0]] = warning
 
 
 def _diverged_value_warnings(
