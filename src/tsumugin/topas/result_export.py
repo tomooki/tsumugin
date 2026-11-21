@@ -201,7 +201,7 @@ def collect_pattern_outputs(
                 #   黙って 0 にしない
                 if path.is_file() and path.stat().st_size > 0:
                     rows = _read_rows(path, 2)
-                    if not rows and path.stat().st_size > 0:
+                    if not rows:
                         raise ValueError(f"{path.name} に読める行がありません")
                     _check_same_grid(pattern, rows, path.name)
                     phases.append({xi: (value,) for xi, (_, value) in rows.items()})

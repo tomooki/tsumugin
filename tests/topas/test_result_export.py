@@ -369,6 +369,52 @@ def test_diverged_orientation_coefficients_are_warned_too():
     assert "fixed_preferred_orientation" in warnings[0]
 
 
+def test_a_po_block_that_diverges_on_first_expansion_is_warned(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """係数が一度も展開されていない相で発散すると preferred_orientation に載らない — 黙らず警告する。"""
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        out_text = _fake_out(inp_text, 20.0, {})
+        out_text = re.sub(
+            r"PO_Spherical_Harmonics\((\w+), 4\)",
+            lambda m: f"PO_Spherical_Harmonics({m.group(1)}, 4 load sh_Cij_prm {{ "
+            f"y00 !{m.group(1)}_c00 1.0 y20 {m.group(1)}_c20 -nan(ind)` }} )",
+            out_text,
+        )
+
+        class R:
+            pass
+
+        run = R()
+        run.out_text, run.results_text, run.stdout = out_text, _fake_results(out_text, 20.0), ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True,
+                                                   "preferred_orientation": 4}),),
+    )
+    assert any("選択配向" in w and "発散" in w for w in result.validity.warnings)
+
+
+def test_mcp_dict_turns_a_diverged_po_coefficient_into_null_not_a_json_error():
+    import json
+
+    from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
+    from tsumugin.mcp.rietveld_tools import _result_to_dict
+    from tsumugin.refine_loop.action import AnalysisInput
+
+    result = AutoRietveldResult(
+        stage_results=(), final_rwp=10.0, final_gof=1.0, refined_cells={},
+        validity=ValidityReport(passed=True),
+        preferred_orientation={"P": {"h0": {"order": 4, "coefficients": {"y20": float("nan")}}}},
+    )
+    payload = _result_to_dict(result, AnalysisInput(histograms=(), phases=()))
+    json.dumps(payload, allow_nan=False)
+    assert payload["preferred_orientation"]["P"]["h0"] == {"order": 4, "coefficients": {"y20": None}}
+
+
 def test_cif_cells_come_only_from_this_fit_not_the_fallbacks():
     """`refined_cells` は記録の無い相・発散した軸を参照格子/出発値で埋める — CIF にはこの fit で
     TOPAS が返した格子の相だけを渡す。"""

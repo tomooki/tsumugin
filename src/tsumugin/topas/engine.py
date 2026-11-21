@@ -617,6 +617,7 @@ def run_topas_rietveld(
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
+        best_po_divergence: tuple[str, ...] = ()
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
         for index, stage in enumerate(stages):
             before = doc
@@ -668,6 +669,9 @@ def run_topas_rietveld(
                     best_stage = index  # この段の Ycalc を最後にまとめる (段番号付きの名前)
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
+                    # 発散した選択配向 (#294): 係数が一度も展開されていない相は結果の
+                    #   preferred_orientation に載らないので、持ち越しの警告を validity にも渡す
+                    best_po_divergence = tuple(w for w in carry_warnings if "選択配向" in w)
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
@@ -897,8 +901,9 @@ def run_topas_rietveld(
         refined_esds = named_refined_esds_from_out(best_out) if best_stage is not None else None
         preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, refined_esds)
         profiles = profile_maps(doc, refined_esds)
-        diverged_warnings = _diverged_value_warnings(
-            profiles, crystallite_size_nm, preferred_orientation
+        diverged_warnings = (
+            *_diverged_value_warnings(profiles, crystallite_size_nm, preferred_orientation),
+            *best_po_divergence,
         )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(

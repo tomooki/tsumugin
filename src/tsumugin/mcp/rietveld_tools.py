@@ -201,8 +201,18 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             {str(k): finite_or_none(v) if v is not None else None for k, v in esds.items()}
             for esds in result.hist_profile_esd
         ],
+        # 係数は発散すると NaN (#294) — null にする (JSON は非有限を書けず応答全体が error になる)
         "preferred_orientation": {
-            phase: {hkey: dict(value) for hkey, value in per_hist.items()}
+            phase: {
+                hkey: {
+                    **dict(value),
+                    "coefficients": {
+                        str(k): finite_or_none(float(v))
+                        for k, v in dict(value.get("coefficients") or {}).items()  # type: ignore[union-attr]
+                    },
+                }
+                for hkey, value in per_hist.items()
+            }
             for phase, per_hist in (result.preferred_orientation or {}).items()
         },
         "crystallite_size_nm": {
