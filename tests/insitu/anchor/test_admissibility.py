@@ -167,7 +167,7 @@ def test_switch_off_restores_old_behaviour():
 
 @pytest.mark.parametrize("field,value", [
     ("min_crystallite_size_nm", -1.0), ("max_cell_drift", -0.1),
-    ("min_weight_fraction", 1.5), ("significance_sigma", -2.0),
+    ("min_weight_fraction", -0.5), ("significance_sigma", -2.0),
     ("min_crystallite_size_nm", float("nan")),
 ])
 def test_thresholds_are_validated(field, value):

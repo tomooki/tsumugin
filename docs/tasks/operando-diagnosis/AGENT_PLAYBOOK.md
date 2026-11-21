@@ -260,7 +260,7 @@ anchored_sequential(frames, phases,
 - **M10 でも BIC は物理的にありえない相を採りうる** (#290): 背景の合わせ残しを結晶子 1–3 nm の幅広い
   「相」や格子の暴走した相が吸うと BIC は必ず良くなる (実系列 180 フレーム中 36)。M10 は比較の前に
   相ごとの admissibility (結晶子 ≥ 5 nm・格子がパス出発アンカーから ±5%・多相なら各相 > 1 wt% かつ
-  > 3 esd; `anchor_config` で変更可) を掛ける。`crossovers[].rejected` に不採用の理由、
+  > 3 esd; `anchor_config` で変更可。`min_weight_fraction` は **wt% 基準** で Scale ではない) を掛ける。`crossovers[].rejected` に不採用の理由、
   `frames[i].inadmissible` が非空のフレームは**「収束せず」** — 相分率を結論に使わず相集合を見直す。
 
 - **bic でも偽相が残るなら結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは

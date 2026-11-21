@@ -190,7 +190,7 @@ def anchored_sequential(
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
         **相ごとの admissibility (#290, 既定 ON)**: ``admissibility`` (bool)・
         ``min_crystallite_size_nm`` (既定 5)・``max_cell_drift`` (既定 0.05 = パスの出発アンカーの格子から
-        5%)・``min_weight_fraction`` (既定 0.01)・``significance_sigma`` (既定 3)・
+        5%)・``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**)・``significance_sigma`` (既定 3)・
         ``require_frame_validity`` (既定 false, #210)。満たさない候補フレームは BIC 比較から外れ、
         理由は ``crossovers[].rejected``、どちらのパスも満たさないフレームは ``frames[].inadmissible``
         (非空 = 「収束せず」) に出る。

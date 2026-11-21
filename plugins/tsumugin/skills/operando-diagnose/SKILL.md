@@ -215,7 +215,8 @@ repair_frames(result, frames, phases,
 全域に広がらない。`crossovers[].total_bic` で相数選定を検算できる。呼び方は `insitu` skill 手順 3′。
 
 **bic の比較の前に相ごとの admissibility が掛かる** (#290, 既定 ON): 結晶子 ≥ 5 nm・格子がパスの出発
-アンカーから ±5% 以内・多相なら各相 > 1 wt% かつ > 3 esd。背景の合わせ残しを nm 級の幅広い「相」が
+アンカーから ±5% 以内・多相なら各相 > 1 wt% かつ > 3 esd (`min_weight_fraction` は **wt% 基準**
+— Scale 基準の `auto_freeze_minor_cells` とは座標系が違う)。背景の合わせ残しを nm 級の幅広い「相」が
 吸って BIC で勝つ病理 (実系列 180 フレーム中 36) を止める。診断では次を読む:
 
 - `crossovers[].rejected` — 不採用になった候補フレームと理由 (採られなかった側も含む)。

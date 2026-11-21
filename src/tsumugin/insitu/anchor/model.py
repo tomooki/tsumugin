@@ -59,7 +59,8 @@ class AnchorConfig:
         非許容。0 で無効。``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
     :param max_cell_drift: 格子長 (a,b,c) の**パスの出発値** (前方=左アンカー / 後方=右アンカーの
         精密化格子) からの相対ずれの上限 (既定 0.05 = 5%)。0 で無効。
-    :param min_weight_fraction: 多相フレームで各相に要する重量分率の下限 (既定 0.01 = 1 wt%)。
+    :param min_weight_fraction: 多相フレームで各相に要する**重量分率 (wt%, Scale ではない)** の下限
+        (既定 0.01 = 1 wt%)。
         ``phase_weight_fractions`` を持たない相は判定しない。0 で無効。
     :param significance_sigma: 多相フレームで各相に要する有意性 ``wt > k·esd`` の k (既定 3.0)。
         esd が ``None`` (未決定) の相は下限だけで判定する。0 で無効。
@@ -99,10 +100,6 @@ class AnchorConfig:
                 raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"AnchorConfig.{name} は 0 以上の有限値である必要があります: {value!r}")
-        if self.min_weight_fraction >= 1.0:
-            raise ValueError(
-                f"AnchorConfig.min_weight_fraction は 1 未満である必要があります: {self.min_weight_fraction!r}"
-            )
         if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
             raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
         if self.max_workers < 1:

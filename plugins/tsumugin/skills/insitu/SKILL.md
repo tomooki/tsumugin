@@ -413,7 +413,7 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 |---|---|---|
 | `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm。`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない (意図したナノ相) |
 | `max_cell_drift` | 0.05 | 格子長 a,b,c がパスの出発値 (前方=左アンカー / 後方=右アンカーの精密化格子) から ±5% 以内 |
-| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 多相なら各相の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ) |
+| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 多相なら各相の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
 | `require_frame_validity` | false | `validity_passed` も課す (#210)。`check_validity` は格子を CIF 値と比べるので operando では既定 OFF |
 | `admissibility` | true | false で旧挙動 (BIC だけ) |
 
