@@ -637,7 +637,9 @@ def repair_frames(
             )
         else:
             run = _default_gsas_runner(SequentialConfig(two_theta_limits=limits))
-    except (ValueError, TypeError, KeyError, IndexError) as exc:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        # AttributeError も (sequential_rietveld / anchored_sequential と同じ F-final-1 安全網): instrument の
+        # 入れ子のゴミは `.get`/`.items` で AttributeError になる — ② は例外を送出しない。
         return {"error": str(exc), "error_type": type(exc).__name__}
     # 【系列と同じエンジンで修復する (#249)】: 採否は rwp_before (系列のエンジン) と rwp_after
     #   (runner のエンジン) の比較なので、エンジンが違うと判断が無効になる。GSAS を起こす前に止める。

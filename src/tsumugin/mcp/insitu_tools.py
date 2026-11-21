@@ -927,8 +927,14 @@ def sequential_rietveld(
             # 併用不可を**層の相の検査より先に**言う: 先に綴りの検査が走ると、出るはずの相を層に書いた ③ に
             # 「綴り違い」と答えてしまい、直した次の呼び出しで初めて本当の理由に当たる。① の入口でも止まるが、
             # run_sequential_rietveld は try の外なので ② はここで縮退させる。
+            # TOPAS のときだけ (GSAS では cell_layers 自体が未実装で、そちらが本当の理由)。
+            from ..autorietveld.backends import normalize_backend
+
+            backend_name = instrument.get("backend") if isinstance(instrument, Mapping) else None
             refuse_phase_id_with_cell_layers(
-                pid, isinstance(instrument, Mapping) and instrument.get("cell_layers") is not None
+                pid,
+                isinstance(instrument, Mapping) and instrument.get("cell_layers") is not None
+                and isinstance(backend_name, str) and normalize_backend(backend_name) == "topas",
             )
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,

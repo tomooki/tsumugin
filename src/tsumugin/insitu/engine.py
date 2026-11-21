@@ -1086,17 +1086,16 @@ def check_series_layer_phases(
             "cell_layers を系列に配るときは series_phase_names (系列で使いうる全相名のリスト) が必要です — "
             "層の相はフレームの相集合へ絞って使うので、綴り違いを系列全体の相名に対してしか検出できません"
         )
-    if isinstance(series_phase_names, str):
-        raise ValueError(
-            f"series_phase_names は相名のリストである必要があります (裸の文字列は 1 文字ずつに分かれます): "
-            f"{series_phase_names!r}"
-        )
+    from ..autorietveld.cell_layers import _phase_names
     from ..errors import TopasInputError
     from ..topas.cell_layers import layer_phase_problems
 
-    if isinstance(layered_phase_names, str):
-        raise ValueError(f"layered_phase_names は相名のリストである必要があります: {layered_phase_names!r}")
-    problems = layer_phase_problems(cell_layers, series_phase_names, layered_phase_names)
+    # 相名のリストの検査は層の phases と同じもの (裸の文字列・非文字列の要素を拒否)
+    allowed = _phase_names("series_phase_names", series_phase_names)
+    required = None if layered_phase_names is None else _phase_names(
+        "layered_phase_names", layered_phase_names
+    )
+    problems = layer_phase_problems(cell_layers, allowed, required)
     if problems:
         raise TopasInputError(
             "cell_layers の指定を受け付けられません (系列の全相に対する検査) — " + "; ".join(problems)
@@ -1205,15 +1204,19 @@ def make_runner(
         )
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
+    # 光学系を 1 度だけ正規化する: 入口の箱の検査とフレームの HistogramSpec (下流は enum の同一性で
+    # 透過/反射を判定する) が同じ値を見るように (文字列のまま渡ると前者は反射・後者は透過と読む)。
+    from ..autorietveld.model import Geometry
+
+    geometry = Geometry(geometry)
     check_series_cell_layers(cell_layers)
     check_series_layer_phases(cell_layers, series_phase_names, layered_phase_names)
     if cell_layers is not None:
         # 光学系ごとの箱 (#295) も回す前に (反射の ±2 mm は光学系を知るここでしか掛けられない)。
-        from ..autorietveld.model import Geometry
         from ..errors import TopasInputError
         from ..topas.cell_layers import displacement_box_problem
 
-        box_problem = displacement_box_problem(cell_layers, Geometry(geometry))
+        box_problem = displacement_box_problem(cell_layers, geometry)
         if box_problem:
             raise TopasInputError(f"系列に配る cell_layers の {box_problem}")
 

@@ -1332,6 +1332,12 @@ def test_sequential_rietveld_cell_layers_with_phase_id_is_an_error_dict(monkeypa
     )
     out = sequential_rietveld(frames, initial, phase_id={"elements": ["Ca"]}, runner=injected)
     assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
+    # GSAS (既定) では cell_layers 自体が未実装 — 併用不可より先にそちらを答える
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca"]},
+        instrument={"path": "x.instprm", "cell_layers": _FIXED_LAYERS},
+    )
+    assert out["error_type"] == "UnsupportedHistogramSpecError", out
     # 同定を無効 (elements 空) にすれば通る
     ok = sequential_rietveld(
         frames, initial, phase_id={"elements": []},

@@ -1293,3 +1293,13 @@ def test_repair_frames_cell_layers_still_catch_a_misspelled_layer_phase(monkeypa
                     "cell_layers": layers},
     )
     assert out["error_type"] == "TopasInputError" and "gama" in out["error"], out
+
+
+def test_repair_frames_nested_junk_in_instrument_is_an_error_dict(monkeypatch):
+    """instrument の入れ子のゴミ (`.get` を持たない値) も例外でなく error dict (② は例外を送出しない)。"""
+    result, frames, phases = _repair_inputs()
+    out = repair_frames(
+        result, frames, phases, two_theta_limits=[2.0, 18.0],
+        instrument=["x.instprm"],  # dict でない (③ の取り違え) → `.get` で AttributeError
+    )
+    assert out.get("error_type") == "AttributeError", out

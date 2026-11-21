@@ -1771,3 +1771,37 @@ def _series_hist():
         data_path="d.xye", instrument_path="i.instprm", radiation=Radiation.XRAY_SYNCHROTRON,
         geometry=Geometry.DEBYE_SCHERRER, data_format="XYE", cell_layers=_series_stack(),
     )
+
+
+def test_orphan_mixed_with_other_problems_is_not_a_candidate_refusal():
+    """置き忘れに他の問題 (綴り違い・光学系) が混ざるときは通常の TopasInputError — 候補の棄却に見せない。"""
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Radiation
+    from tsumugin.errors import CellLayerOrphanPhaseError, TopasInputError
+    from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+    tof = replace(_series_hist(), radiation=Radiation.NEUTRON_TOF)
+    with pytest.raises(TopasInputError) as info:
+        check_cell_layer_specs([tof], ["mono", "cubic", "tetra", "Al", "mp-123"])
+    assert not isinstance(info.value, CellLayerOrphanPhaseError)
+
+
+def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
+    """文字列の光学系も入口の箱の検査とフレームの HistogramSpec で同じ (反射) に読む。"""
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.errors import TopasInputError
+    from tsumugin.insitu.engine import make_runner
+
+    captured = _capture_topas(monkeypatch)
+    kw = dict(backend="topas", instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+              series_phase_names=["mono", "cubic", "tetra", "Al"])
+    with pytest.raises(TopasInputError, match="反射"):
+        make_runner(geometry="bragg_brentano", cell_layers=replace(_series_stack(), entry_displacement_mm=3.0), **kw)
+    runner = make_runner(geometry="debye_scherrer", cell_layers=_series_stack(), **kw)
+    runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0),
+           [PhaseSpec(structure_path="mono.cif", phase_name="mono"),
+            PhaseSpec(structure_path="Al.cif", phase_name="Al")], None)
+    assert captured["histograms"][0].geometry is Geometry.DEBYE_SCHERRER

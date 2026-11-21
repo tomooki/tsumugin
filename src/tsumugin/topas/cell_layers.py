@@ -113,7 +113,10 @@ def layer_phase_problems(
 ) -> list[str]:
     """`layer_phase_mismatch` を利用者向けの文に (空 = 食い違いなし)。"""
     names = sorted(set(allowed))
-    unknown, orphans = layer_phase_mismatch(stack, names, required)
+    return _format_layer_phase_mismatch(*layer_phase_mismatch(stack, names, required), names)
+
+
+def _format_layer_phase_mismatch(unknown: "list[str]", orphans: "list[str]", names: "list[str]") -> list[str]:
     problems = []
     if unknown:
         problems.append(
@@ -142,14 +145,17 @@ def check_cell_layer_specs(
     """
     names = set(phase_names)
     problems: list[str] = []
-    orphaned = False
+    orphan_problems = 0  # problems のうち「どの層にも属さない相」の件数
     for index, spec in enumerate(histograms):
         stack = spec.cell_layers
         if stack is None:
             continue
         where = f"ヒストグラム {index}"
-        problems.extend(f"{where}: {p}" for p in layer_phase_problems(stack, names))
-        orphaned = orphaned or bool(layer_phase_mismatch(stack, names)[1])
+        unknown, orphans = layer_phase_mismatch(stack, names)
+        problems.extend(
+            f"{where}: {p}" for p in _format_layer_phase_mismatch(unknown, orphans, sorted(names))
+        )
+        orphan_problems += bool(orphans)
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
@@ -173,9 +179,11 @@ def check_cell_layer_specs(
                 "外してください (Bruker の反射参照も使っていません)"
             )
     if problems:
-        # どの層にも属さない相があれば専用の型で (逐次解析の相追加トライアルが「その候補の棄却」として
+        # どの層にも属さない相だけなら専用の型で (逐次解析の相追加トライアルが「その候補の棄却」として
         # 捕まえる; 自動同定で入る相は層に書けない — #289)。TopasInputError の子なので従来の捕まえ方とも互換。
-        error = CellLayerOrphanPhaseError if orphaned else TopasInputError
+        # 置き忘れ**だけ**のときに限る — 他の問題 (綴り違い・µ・光学系) を「候補の棄却」に見せない。
+        only = 0 < orphan_problems == len(problems)
+        error = CellLayerOrphanPhaseError if only else TopasInputError
         raise error("cell_layers の指定を受け付けられません — " + "; ".join(problems))
 
 
