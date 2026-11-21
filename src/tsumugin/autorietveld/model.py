@@ -1328,6 +1328,12 @@ def coerce_coord_esd(values: object) -> CoordEsd:
     return out  # type: ignore[return-value]
 
 
+#: `AutoRietveldResult.hist_profile` の軸発散のキー (TOPAS 経路, #294)。TOPAS の
+#: ``Simple_Axial_Model`` = **フィラメント長 [mm]** で、GSAS の ``SH/L`` (無次元) とは別の量 —
+#: 単位を読む側 (`claims`) と書く側 (`topas.result_export`) が同じ名前を参照する。
+AXIAL_PROFILE_KEY = "Simple_Axial_Model"
+
+
 @dataclass(frozen=True)
 class AutoRietveldResult:
     """自動 Rietveld 解析の総合結果。
