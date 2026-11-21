@@ -755,7 +755,7 @@ def auto_rietveld(
         **電池セルの層補正 (TOPAS 専用)**: ``histograms[]`` の ``cell_layers`` (`CellLayerStack.to_dict`
         形: ``layers`` [{name, thickness_mm, phases, areal_loading_mg_cm2 | packing_fraction | material |
         mu_cm, pore_fill, additives}] をビーム入射側から順に・``radius_mm`` (必須)・``incidence_deg``・
-        ``entry_displacement_mm`` [透過: 相のある層の |s_k| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は出発値 ±2 mm) / 反射 ±2 mm]・``refine_displacement``・``terms``)。
+        ``entry_displacement_mm`` [透過: |s₀| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は旧 ±2 mm と出発値 ±2 mm の包絡) / 反射 ±2 mm]・``refine_displacement``・``terms``)。
         **全相をどれか 1 つの層に置く**。
         既定レシピに ``cell_displacement`` 段 (入射面の変位 s₀) が入る。既知格子の集電体 1 相を
         ``refine_cell: false`` にして内部標準にすること (s₀ は全相共通の格子のずれと縮退する)。返り値の

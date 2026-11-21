@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Iterable, Mapping, Sequence
 
@@ -76,8 +76,8 @@ DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 #: DISPLACEMENT_LIMIT_MM) だったが、透過の operando セルでは窓の箔が回折計中心から 3.4–3.7 mm 上流にあるのが
 #: 普通で (#295, 窓と電極の間に電解液のスペースがある)、最上流の層から積み重ねを書けなかった。透過のずれの
 #: 厳密式は正弦定理で sinΔ = (s/R)·sin2θ/sinω なので、1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6
-#: (x = s/(R sinω))。誤差は**この比だけ**で決まるので、箱は**相のある層 (散乱面) の**入射面と出射面に
-#: |s| ≤ max(x_max·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``) を掛ける (`entry_displacement_bounds`)。
+#: (x = s/(R sinω))。誤差は**この比だけ**で決まるので、s₀ の箱を
+#: ±max(x_max·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``) にする (`entry_displacement_bounds`)。
 #: x_max = 10/280 (D8 の R = 280 mm で 10 mm) なら x³/6 < 5e-4° (`tests/autorietveld/test_cell_layers.py` が
 #: ω = 15–90°・R = 140/280/500 mm で固定)。光学系を知らない `CellLayerStack` 自体は |s₀| ≤ max(x_max·R, 2)
 #: だけを検める (光学系ごとの箱は `topas.cell_layers.check_cell_layer_specs` / `apply_cell_layers` と系列の
@@ -86,14 +86,14 @@ TRANSMISSION_DISPLACEMENT_RATIO = 10.0 / 280.0
 
 #: 反射の s₀ の箱 [mm]。反射の -2(s/R)cosθ は入射側の幾何も動く 1 次式で、透過のような厳密な正弦定理の
 #: 形を持たない。2 mm を超える試料高さのずれは「変位」ではなく取り付けの誤り (`ZERO_POINT_LIMIT_DEG` と
-#: 同じ論法) なので Rowles の箱のまま。透過の箱の値もこれを下回らない (斜入射 ω < 11.5° 用の床。そこでは
-#: 1 次式の誤差は従来どおり。ただし層厚ぶんの s₀ の範囲は狭まる)。
+#: 同じ論法) なので Rowles の箱のまま。透過の箱もこれを下回らない (斜入射 ω < 11.5° 用の床。そこでは
+#: 1 次式の誤差は従来どおり)。
 REFLECTION_DISPLACEMENT_LIMIT_MM = 2.0
 
-#: 精密化で s₀ が**出発値から**動ける幅 [mm]。s₀ は全相共通の格子のずれとほぼ縮退する (内部標準が無いと
-#: 格子に吸われる) ので、箱を広げた (#295) ことで自由精密化の s₀ が ±10 mm まで漂わないよう、精密化の
-#: ``min``/``max`` は「出発値 ± これ」と箱の共通部分にする。出発値 (実測した窓の位置) を数 mm に置けることと、
-#: 精密化で旧 ±2 mm 以上は動かないことを両立させる。
+#: 精密化で s₀ が動ける幅 [mm]。s₀ は全相共通の格子のずれとほぼ縮退する (内部標準が無いと格子に吸われる)
+#: ので、箱を広げた (#295) ことで自由精密化の s₀ が ±10 mm まで漂わないよう、精密化の ``min``/``max`` は
+#: 「旧 ±これ と 出発値 ±これ の包絡」と箱の共通部分にする (`CellLayerStack.refine_bounds`)。出発値 (実測した
+#: 窓の位置) を数 mm に置けることと、精密化が旧来の範囲と出発値の近傍しか動かないことを両立させる。
 DISPLACEMENT_REFINE_WINDOW_MM = 2.0
 
 #: 箱の比較の許容 [mm]。TOPAS の ``.out`` は s₀ を ``%.8f`` で書くので、箱の端に張り付いた精密化値を
@@ -367,10 +367,6 @@ class CellLayerStack:
     entry_displacement_mm: float = 0.0
     refine_displacement: bool = True
     terms: "frozenset[str] | None" = None
-    scattering_layers: "tuple[str, ...] | None" = field(default=None, compare=False, repr=False)
-    """箱 (`entry_displacement_bounds`) を測る散乱層の名前。None = 相のある層。**導出値で直列化しない** —
-    `restricted_to` が絞る前の相のある層を残し、フレームの相集合で箱が変わらないようにする (同じ固定 s₀ が
-    あるフレームでは通り別のフレームでは弾かれる、を作らない)。"""
 
     def __post_init__(self) -> None:
         s = "CellLayerStack"
@@ -398,7 +394,7 @@ class CellLayerStack:
         if abs(_finite(f"{s}.entry_displacement_mm", self.entry_displacement_mm)) > outer + _BOX_TOLERANCE_MM:
             raise ValueError(
                 f"{s}.entry_displacement_mm は ±{outer:.4g} mm の範囲である必要があります (光学系ごとの箱は"
-                f"さらに狭い: 透過は相のある層の |s| ≤ max({TRANSMISSION_DISPLACEMENT_RATIO:.4g}·R·sinω, "
+                f"さらに狭い: 透過は |s₀| ≤ max({TRANSMISSION_DISPLACEMENT_RATIO:.4g}·R·sinω, "
                 f"{REFLECTION_DISPLACEMENT_LIMIT_MM:g}) mm・反射 ±{REFLECTION_DISPLACEMENT_LIMIT_MM:g} mm): "
                 f"{self.entry_displacement_mm!r}"
             )
@@ -415,14 +411,13 @@ class CellLayerStack:
             object.__setattr__(self, "terms", frozenset(self.terms))
 
     def entry_displacement_bounds(self, transmission: bool) -> tuple[float, float]:
-        """光学系ごとの s₀ の箱 ``(lo, hi)`` [mm] (#295)。TOPAS の ``min``/``max`` と入口の検査が共有する。
+        """光学系ごとの s₀ の箱 ``(lo, hi)`` [mm] (#295)。入口の検査と TOPAS の ``min``/``max`` が共有する。
 
-        透過: **相のある層** (散乱面) の入射面と出射面が |s| ≤ box に入る s₀ の範囲、
-        box = max(``TRANSMISSION_DISPLACEMENT_RATIO``·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)
-        (1 次式の誤差は比 s/(R sinω) だけで決まり、下流ほど s₀ から離れるので最も深い散乱面まで測る)。
-        反射: s₀ に ±``REFLECTION_DISPLACEMENT_LIMIT_MM`` (#295 以前と同じ; 試料高さの取り付け誤差の箱)。
-
-        :raises ValueError: 相のある層が厚く離れすぎていて全部が箱に収まる s₀ が無い
+        透過: ±max(``TRANSMISSION_DISPLACEMENT_RATIO``·R·sinω, ``REFLECTION_DISPLACEMENT_LIMIT_MM``)。
+        反射: ±``REFLECTION_DISPLACEMENT_LIMIT_MM`` (#295 以前と同じ)。**s₀ (先頭層の入射面) だけ**に掛ける —
+        層の積み重ねの位置で変えると、フレームの相集合 (`restricted_to`) や代表フレームの層の書き方で箱が
+        変わってしまう。下流の層は層厚の和だけ s₀ から離れるが、1 次式の誤差は x³ で効くので、箱を 1 割
+        越えても誤差は 1.33 倍 (7e-4° 未満; R = 280 mm・ω = 90° なら 1 割 = 1 mm で電池セルの積み重ねの典型)。
         """
         if not transmission:
             return (-REFLECTION_DISPLACEMENT_LIMIT_MM, REFLECTION_DISPLACEMENT_LIMIT_MM)
@@ -430,38 +425,21 @@ class CellLayerStack:
             TRANSMISSION_DISPLACEMENT_RATIO * self.radius_mm * math.sin(math.radians(self.incidence_deg)),
             REFLECTION_DISPLACEMENT_LIMIT_MM,
         )
-        # s_k − s₀ (符号の規約は `layer_displacements_mm` の 1 か所)。測るのは**散乱する層 (相のある層) の
-        # 入射面と出射面**だけ — 電解液・外装などの純吸収体は回折しないので 1 次式の誤差に関わらない。
-        entries = self.layer_displacements_mm(True, entry=0.0)
-        scattering = (
-            {layer.name for layer in self.layers if layer.phases}
-            if self.scattering_layers is None else set(self.scattering_layers)
-        )
-        offsets = [
-            face
-            for layer, entry in zip(self.layers, entries) if layer.name in scattering
-            for face in (entry, entry - layer.thickness_mm)
-        ] or [0.0]  # 相のある層が無い積み重ね (純吸収体だけ) は s₀ 自体で測る
-        lo, hi = -box - min(offsets), box - max(offsets)
-        if lo > hi:
-            raise ValueError(
-                f"CellLayerStack: 相のある層が厚く離れすぎていて ({max(offsets) - min(offsets):g} mm) 全部が箱 "
-                f"±{box:.4g} mm (R = {self.radius_mm:g} mm, ω = {self.incidence_deg:g}°) に収まりません"
-            )
-        return (lo, hi)
+        return (-box, box)
 
     def refine_bounds(self, transmission: bool) -> tuple[float, float, float]:
-        """精密化での s₀ の ``(出発値, min, max)`` [mm]。``min``/``max`` = 箱 ∩ (出発値 ± ``DISPLACEMENT_REFINE_WINDOW_MM``)。
+        """精密化での s₀ の ``(出発値, min, max)`` [mm]。
 
-        出発値は箱の内へ寄せた値 (箱の端の精密化値を ``.out`` の ``%.8f`` で読み戻すと許容の分だけ外に出うる)。
-        INP に書く値と結果に報告する値の両方がこれを使う (書いた値と報告した値を食い違わせない)。
+        ``min``/``max`` = 箱 ∩ (旧 ±``DISPLACEMENT_REFINE_WINDOW_MM`` と 出発値 ± 同じ幅 の包絡)。s₀ は格子と
+        縮退するので、箱を広げても自由精密化は旧来の範囲 (と出発値の近傍) しか動かさない。包絡なので出発値の
+        見当が外れていても 0 側へは戻れ、出発値が 0 なら旧 ±2 mm と同じ。出発値は箱の内へ寄せた値 (箱の端の
+        精密化値を ``.out`` の ``%.8f`` で読み戻すと許容の分だけ外に出うる) — INP に書く値と結果に報告する値の
+        両方がこれを使う。
         """
         lo, hi = self.entry_displacement_bounds(transmission)
         start = min(max(self.entry_displacement_mm, lo), hi)
-        return (
-            start,
-            max(lo, start - DISPLACEMENT_REFINE_WINDOW_MM), min(hi, start + DISPLACEMENT_REFINE_WINDOW_MM),
-        )
+        w = DISPLACEMENT_REFINE_WINDOW_MM
+        return (start, max(lo, min(-w, start - w)), min(hi, max(w, start + w)))
 
     def entry_displacement_problem(self, transmission: bool) -> str:
         """s₀ が光学系ごとの箱の外なら理由 (内なら ``""``)。"""
@@ -470,7 +448,7 @@ class CellLayerStack:
         if lo - _BOX_TOLERANCE_MM <= s0 <= hi + _BOX_TOLERANCE_MM:
             return ""
         optics = (
-            f"透過 (R = {self.radius_mm:g} mm, ω = {self.incidence_deg:g}°; 相のある層の変位 |s| ≤ "
+            f"透過 (R = {self.radius_mm:g} mm, ω = {self.incidence_deg:g}°; |s₀| ≤ "
             f"max({TRANSMISSION_DISPLACEMENT_RATIO:.4g}·R·sinω, {REFLECTION_DISPLACEMENT_LIMIT_MM:g}) mm)"
             if transmission else
             "反射 (-2(s/R)cosθ は 1 次式で、これを超える試料高さのずれは取り付けの誤り)"
@@ -509,12 +487,7 @@ class CellLayerStack:
             if any(p not in keep for p in layer.phases) else layer
             for layer in self.layers
         )
-        if layers == self.layers:
-            return self
-        scattering = self.scattering_layers
-        if scattering is None:
-            scattering = tuple(layer.name for layer in self.layers if layer.phases)
-        return replace(self, layers=layers, scattering_layers=scattering)
+        return self if layers == self.layers else replace(self, layers=layers)
 
     @property
     def phase_layers(self) -> dict[str, int]:

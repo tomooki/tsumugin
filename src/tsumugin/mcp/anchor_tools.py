@@ -249,11 +249,11 @@ def anchored_sequential(
             if anchor_table is None:
                 used = set(names)
             else:
-                # 表は上で検めた (catalog に無い名前は KeyError)。範囲外フレームの行は精密化されないので
-                # 数えず、念のため catalog と交わる名前だけを数える。
-                used = {p.phase_name for p in base} | ({
+                # 表は上で検めた (範囲内の行の catalog に無い名前は KeyError)。範囲外フレームの行は
+                # 精密化されないので数えない。
+                used = {p.phase_name for p in base} | {
                     n for k, row in anchor_table.items() if 0 <= int(k) < len(frame_specs) for n in row
-                } & set(catalog))
+                }
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
                 series_phase_names=names, layered_phase_names=sorted(used),

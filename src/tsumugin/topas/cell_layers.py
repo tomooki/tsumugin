@@ -121,11 +121,8 @@ def layer_phase_problems(
 
 
 def displacement_box_problem(stack: "CellLayerStack", geometry: Geometry) -> str:
-    """s₀ が光学系ごとの箱 (#295) の外なら理由 (内なら ``""``)。積み重ねが箱に収まらないときも理由を返す。"""
-    try:
-        return stack.entry_displacement_problem(geometry is not Geometry.BRAGG_BRENTANO)
-    except ValueError as exc:
-        return str(exc)
+    """s₀ が光学系ごとの箱 (#295) の外なら理由 (内なら ``""``)。"""
+    return stack.entry_displacement_problem(geometry is not Geometry.BRAGG_BRENTANO)
 
 
 def check_cell_layer_specs(
@@ -405,8 +402,8 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
-        # 箱は光学系ごと (#295): 透過は相のある層の |s| ≤ max((10/280)·R·sinω, 2) mm (1 次式との差が 5e-4° 未満)、
-        # 反射は ±2 mm。精密化はさらに出発値 ±2 mm に絞る (s₀ は格子と縮退するので漂わせない)。
+        # 箱は光学系ごと (#295): 透過は |s₀| ≤ max((10/280)·R·sinω, 2) mm (1 次式との差が 5e-4° 未満)、
+        # 反射は ±2 mm。精密化は旧 ±2 mm と出発値 ±2 mm の包絡に絞る (s₀ は格子と縮退するので漂わせない)。
         start, lo, hi = stack.refine_bounds(transmission)
         shared.append(Param(
             start, refine=False, name=cell_displacement_name(index),

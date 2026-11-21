@@ -93,6 +93,16 @@ class TopasInputError(TsumuginError, ValueError):
     """
 
 
+class CellLayerOrphanPhaseError(TopasInputError):
+    """電池セルの層補正 (``cell_layers``) を持つ系列で、精密化する相がどの層にも属さないとき。
+
+    送出元は系列の runner (`insitu.engine.make_runner`) で、精密化の前に出す。系列の初期相は runner を
+    作る時点で検めるので、ここで出るのは**新相の試行** (自動同定で入る MP 由来の相は層に書けない) の候補。
+    逐次解析の相追加トライアルはこれを `DuplicateAtomLabelError` と同じく**その候補の棄却**として捕まえ、
+    系列は止めない (それまでのフレームの精密化を失わない)。
+    """
+
+
 class LedgerIntegrityError(TsumuginError):
     """永続 ledger (JSONL) の破損を検出したときに送出 (EDGE-003 / NFR-105)。
 

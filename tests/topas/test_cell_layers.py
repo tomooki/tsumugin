@@ -303,11 +303,11 @@ def test_apply_refuses_a_start_value_outside_the_box(tmp_path):
 
 
 def test_a_window_upstream_refines_around_its_measured_offset(tmp_path):
-    """窓が 3.6 mm 上流のセル (#295): 出発値を箱の内に置け、精密化は出発値 ±2 mm に留まる。"""
+    """窓が 3.6 mm 上流のセル (#295): 出発値を箱の内に置け、精密化は旧 ±2 mm と出発値 ±2 mm の包絡に留まる。"""
     spec = _spec(_stack(entry_displacement_mm=3.6))
     check_cell_layer_specs([spec], ["Cu", "N", "Al"])
     released = apply_stage(_apply(tmp_path, spec)[0], RefinementStage("S", {"cell_displacement": True}))
-    assert "prm cl_h0_sd 3.6 min 1.6 max 5.6" in released.render()
+    assert "prm cl_h0_sd 3.6 min -2.0 max 5.6" in released.render()
 
 
 def test_edge_value_read_back_is_written_inside_min_max(tmp_path):

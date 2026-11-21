@@ -1732,3 +1732,27 @@ def test_sequential_refuses_phase_id_with_cell_layers_before_any_frame(monkeypat
         run_sequential_rietveld(frames, phases, config=SequentialConfig(
             phase_id=PhaseIdConfig(elements=("K", "Mn", "Fe", "C", "N"))), runner=runner)
     assert "histograms" not in captured
+
+
+def test_candidate_outside_every_cell_layer_rejects_only_that_candidate():
+    """層補正の系列で新相候補がどの層にも属さない (#289) のは、その候補の棄却 — 包んだ runner で
+    `check_phase_id_with_cell_layers` を抜けても、それまでのフレームの精密化を失わない。"""
+    from tsumugin.errors import CellLayerOrphanPhaseError
+
+    res = _dup_label_series(["dup", "good"], exc=CellLayerOrphanPhaseError("相 ['dup'] が層に無い"))
+    assert len(res.frames) == 4
+    assert [a.phase_name for a in res.appearances] == ["good"]
+    refused = [e for e in res.ledger.entries if e.kind == "m9_phaseid_trial_refused"]
+    assert refused[0].payload["error_type"] == "CellLayerOrphanPhaseError"
+    assert any("dup" in w and "cell_layers" in w and "重複" not in w for w in res.warnings), res.warnings
+
+
+def test_series_runner_raises_the_orphan_error_before_running(monkeypatch):
+    """系列の runner は層に無い相を精密化の前に `CellLayerOrphanPhaseError` で止める (試行の棄却に使う型)。"""
+    from tsumugin.errors import CellLayerOrphanPhaseError
+
+    runner, captured = _series_runner(monkeypatch)
+    phases = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n) for n in ("mono", "Al", "mp-123")]
+    with pytest.raises(CellLayerOrphanPhaseError, match="mp-123"):
+        runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0), phases, None)
+    assert "histograms" not in captured
