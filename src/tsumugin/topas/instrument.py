@@ -59,7 +59,7 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from ..autorietveld.model import BackgroundPeak, Geometry, HistogramSpec, Radiation
-from .inp import Param, TopasHistogram
+from .inp import _NUMBER, Param, TopasHistogram
 
 __all__ = [
     "GSAS_SIGMA_TO_TCHZ",
@@ -75,6 +75,8 @@ __all__ = [
     "tchz_gaussian_width_sq_min",
     "tchz_line",
     "tchz_values",
+    "tchz_width_sq_tolerance",
+    "toggle_tchz_declarations",
     "tof_peak_type",
     "write_xye",
 ]
@@ -599,6 +601,14 @@ def histogram_to_topas(
             seed, note = repair_tchz_seed(seed, (float(span.min()), float(span.max())))
             if note:
                 seed_notes = (f"ヒストグラム {index}: {note}",)
+    two_theta_span = None
+    if not instrument.is_tof:
+        measured = x
+        if spec.two_theta_limits is not None:
+            low, high = spec.two_theta_limits
+            measured = x[(x >= low) & (x <= high)]
+        if measured.size:
+            two_theta_span = (float(measured.min()), float(measured.max()))
 
     # 【計算格子は必ず明示する】: TOPAS の既定は
     #   ``x_calculation_step too small or not defined`` で異常終了することがある — 実測で
@@ -613,6 +623,7 @@ def histogram_to_topas(
         preamble=tuple(preamble),
         profile_seed=seed,
         seed_notes=seed_notes,
+        two_theta_span=two_theta_span,
         background=Param(0.0, refine=True),
         background_coeffs=background_coeffs,
         two_theta_limits=spec.two_theta_limits,
@@ -702,11 +713,13 @@ def _tchz_gaussian_floor(tag: str) -> str:
     """
     big_u = f"(pku{tag} + pkz{tag})"
     v = f"pkv{tag}"
+    # 【単項マイナスは比較より弱い】 (実測): ``-v > x`` は ``-(v > x)`` と読まれて常に偽になり、
+    #   頂点の分岐が一度も効かなかった (端点でしか幅² ≥ 0 にならない)。``(0 - v)`` と書く。
     ta, tb = "Tan(X1 Deg .5)", "Tan(X2 Deg .5)"
     fa = f"-({big_u} {ta}^2 + {v} {ta})"
     fb = f"-({big_u} {tb}^2 + {v} {tb})"
     vertex = (
-        f"IF And({big_u} > 0, -{v} > 2 {big_u} {ta}, -{v} < 2 {big_u} {tb}) "
+        f"IF And({big_u} > 0, (0 - {v}) > 2 {big_u} {ta}, (0 - {v}) < 2 {big_u} {tb}) "
         f"THEN {v}^2 / (4 Max({big_u}, 1e-12)) ELSE {fa} ENDIF"
     )
     return f"(Max(Max({fa}, {fb}), {vertex}) - pkz{tag})"
@@ -731,9 +744,22 @@ def _tchz_w_bounds(tag: str) -> str:
     )
 
 
-_TCHZ_DECLARATION = re.compile(
-    r"(?<=[(,])\s*!?(pk([uvwzxy])\w*)\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)"
-)
+#: TCHZ の**宣言** = マクロ引数の ``名前, 値`` (``(`` か ``,`` の直後で ``,`` が続く名前)。
+#: 下限式 (`_tchz_gaussian_floor`) の中の参照は名前の直後に ``,`` を置かないので当たらない。
+#: 解放/凍結 (`toggle_tchz_declarations`) と値の読み取り (`tchz_values`) が**同じ定義**を使う。
+_TCHZ_NAME = r"(?<=[(,])(\s*)(!?)(pk([uvwzxy])\w*)(?=\s*,)"
+_TCHZ_DECLARATION = re.compile(_TCHZ_NAME + rf"\s*,\s*({_NUMBER})")
+
+
+def toggle_tchz_declarations(line: str, keys: "Sequence[str]", enable: bool) -> str:
+    """TCHZ 行の ``keys`` (``u``,``v``,… ) の宣言だけ ``!`` を付け外しする (式中の参照は触らない)。"""
+    def substitute(match: "re.Match[str]") -> str:
+        space, _, name, key = match.groups()
+        if key not in keys:
+            return match.group(0)
+        return f"{space}{'' if enable else '!'}{name}"
+
+    return re.sub(_TCHZ_NAME, substitute, line)
 
 
 def tchz_values(
@@ -746,7 +772,7 @@ def tchz_values(
     if "TCHZ_Peak_Type(" not in peak_type:
         return None
     values: dict[str, float] = {}
-    for name, key, number in _TCHZ_DECLARATION.findall(peak_type):
+    for _, _, name, key, number in _TCHZ_DECLARATION.findall(peak_type):
         values[key] = float((carried or {}).get(name, float(number)))
     return values
 
@@ -769,6 +795,22 @@ def tchz_gaussian_width_sq_min(
     if big_u > 0 and ta < -v / (2 * big_u) < tb:
         candidates.append(q(-v / (2 * big_u)))
     return min(candidates)
+
+
+#: 幅² の許容: 係数の桁に対する相対値と絶対の床 [度²]。tc.exe の下限式に張り付いた解は真の最小が
+#: 0 で、.out の有効数字で丸めた値・下限を評価した時点の u,v と最終値のずれで負の端数が出る。
+#: 1e-4 は FWHM² の 0.01% — 分解能関数として区別できない。
+_WIDTH_SQ_REL_TOL = 1e-4
+_WIDTH_SQ_ABS_TOL = 1e-12
+
+
+def tchz_width_sq_tolerance(
+    u: float, v: float, w: float, z: float, two_theta_range: "tuple[float, float]"
+) -> float:
+    """幅² を「負」と判定しない許容 (正の数)。種の修復と結果の検査が同じ値を使う。"""
+    high_t = math.tan(math.radians(max(two_theta_range) / 2))
+    magnitude = abs(u) * high_t**2 + abs(v) * high_t + abs(w) + abs(z) * (1 + high_t**2)
+    return max(_WIDTH_SQ_ABS_TOL, _WIDTH_SQ_REL_TOL * magnitude)
 
 
 def tof_peak_type(
@@ -873,22 +915,25 @@ def repair_tchz_seed(
 
     - **範囲の全域で負**: u, v, w, z の符号を反転する。``Abs`` の下では**同じピーク形**なので
       フィットは変わらない (GSAS の装置ファイルの U,V,W が全部負 = 符号の取り違えと同じ)
-    - **範囲の一部で負**: w を最小値ぶん持ち上げる (= INP 側の下限と同じ値)。形は変わるが、
-      幅が 0 を通る折れ曲がった分解能関数で始めない
+    - **範囲の一部で負**: w を最小値ぶん持ち上げる (= INP 側の下限と同じ値)。**全角度で幅が
+      広がる** (負の区間だけでなく) — 意図した代償: 折れ曲がった (幅が 0 を通る) 分解能関数は
+      どの補正でも元の装置を再現しないので、``profile`` 段で動ける物理側の出発点を優先した。
+      GSAS は分散を負の区間だけ 0.001 へ丸めるので、この場合の 2 エンジンの Rwp は一致しない
+    - 許容 (`tchz_width_sq_tolerance`) 以内の負は丸めとして直さない (毎フレーム警告しない)
     """
     values = {key: float(seed.get(key, _TCHZ_DEFAULTS[key])) for key in ("u", "v", "w", "z")}
     u, v, w, z = (values[key] for key in ("u", "v", "w", "z"))
     minimum = tchz_gaussian_width_sq_min(u, v, w, z, two_theta_range)
-    if minimum >= 0:
+    if minimum >= -tchz_width_sq_tolerance(u, v, w, z, two_theta_range):
         return dict(seed), None
     maximum = -tchz_gaussian_width_sq_min(-u, -v, -w, -z, two_theta_range)
     repaired = dict(seed)
     before = f"u,v,w = {u:.4g}, {v:.4g}, {w:.4g}"
     low, high = sorted(two_theta_range)
     if maximum < 0:
-        for key in ("u", "v", "w", "z"):
-            if key in repaired:
-                repaired[key] = -repaired[key]
+        # 【4 項すべてを書く】: 種に無い項は既定値 (w=0.003 など) で判定したので、反転も既定値ごと
+        #   行う — 種にある項だけ反転すると別の形になる。
+        repaired.update({key: -value for key, value in values.items()})
         how = "符号を反転しました (TCHZ は幅を Abs で計算するのでピーク形は同じ)"
     else:
         repaired["w"] = w - minimum

@@ -78,6 +78,7 @@ from .instrument import (
     histogram_to_topas,
     tchz_gaussian_width_sq_min,
     tchz_values,
+    tchz_width_sq_tolerance,
 )
 from .parse import (
     TopasRecords,
@@ -804,7 +805,7 @@ def run_topas_rietveld(
                 extra_warnings=(
                     *unsupported_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
                 ),
-                extra_checks=_gaussian_width_checks(doc, histograms, work),
+                extra_checks=_gaussian_width_checks(doc),
             ),
             n_obs=_count_observations(histograms, work),
             phase_fractions=phase_fractions,
@@ -1198,31 +1199,20 @@ def _count_observations(histograms: Sequence[HistogramSpec], workdir: Path) -> i
     """
     total = 0
     for index, spec in enumerate(histograms):
-        x = _observed_x(workdir, index, spec)
-        if x is None:
+        path = workdir / f"hist{index}.xye"
+        if not path.is_file():
             continue
+        x = np.array(
+            [float(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
+        )
         mask = np.ones(x.shape, dtype=bool)
+        if spec.two_theta_limits is not None:
+            low, high = spec.two_theta_limits
+            mask &= (x >= low) & (x <= high)
         for low, high in spec.excluded_regions:
             mask &= ~((x >= low) & (x <= high))
         total += int(mask.sum())
     return total
-
-
-def _observed_x(workdir: Path, index: int, spec: HistogramSpec) -> "np.ndarray | None":
-    """自分で書き出した ``hist<i>.xye`` の x をレンジ制限で切ったもの (無ければ ``None``)。
-
-    除外区間は切らない (点数は呼び手が除く。幅²の検査は範囲の端だけを見る)。
-    """
-    path = workdir / f"hist{index}.xye"
-    if not path.is_file():
-        return None
-    x = np.array(
-        [float(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
-    )
-    if spec.two_theta_limits is not None:
-        low, high = spec.two_theta_limits
-        x = x[(x >= low) & (x <= high)]
-    return x
 
 
 _COORD_AXES = ("x", "y", "z")
@@ -1403,15 +1393,7 @@ def _validity(
     return report
 
 
-#: 幅² の数値誤差の許容 [度²] (絶対の床) と、係数の桁に対する相対の許容。tc.exe の下限式に
-#: 張り付いた解は真の最小が 0 で、.out の有効数字で丸めた値から計算し直すと負の端数が出る。
-_GAUSSIAN_WIDTH_SQ_TOL = 1e-12
-_GAUSSIAN_WIDTH_SQ_REL_TOL = 1e-6
-
-
-def _gaussian_width_checks(
-    doc: TopasDocument, histograms: Sequence[HistogramSpec], workdir: Path
-) -> "tuple[tuple[str, bool, str], ...]":
+def _gaussian_width_checks(doc: TopasDocument) -> "tuple[tuple[str, bool, str], ...]":
     """採用した TCHZ のガウス幅² が測定範囲で ≥ 0 か (#291)。
 
     INP 側では ``w`` に幅² ≥ 0 の下限式を張る (`topas.instrument._tchz_w_bounds`) が、TOPAS は
@@ -1419,17 +1401,14 @@ def _gaussian_width_checks(
     動かすと下限は効かない。TCHZ は幅を ``Sqrt(Abs(…))`` で計算するので負の幅² でも当てはまり、
     Rwp からは見えない。そこで最後に採用した値 (持ち越し済み) を Python 側でも検める。
 
-    範囲は自分で書き出した ``hist<i>.xye`` の 2θ をレンジ制限で切ったもの (`_count_observations`
-    と同じ読み方)。TOF (TCHZ でない) と読めないヒストグラムは検査しない。
+    範囲は `TopasHistogram.two_theta_span` (INP を組むときに測った 2θ 両端 = TOPAS の
+    ``X1``/``X2``)。TOF (TCHZ でない) と範囲の無いヒストグラムは検査しない。
     """
     checks: list[tuple[str, bool, str]] = []
-    for index, (hist, spec) in enumerate(zip(doc.histograms, histograms)):
-        if hist.is_tof:
+    for index, hist in enumerate(doc.histograms):
+        span = hist.two_theta_span
+        if hist.is_tof or span is None:
             continue
-        x = _observed_x(workdir, index, spec)
-        if x is None or x.size == 0:
-            continue
-        span = (float(x.min()), float(x.max()))
         for phase_name, terms in hist.phase_terms.items():
             values = tchz_values(terms.peak_type or "", doc.carried_values)
             if not values or not {"u", "v", "w", "z"} <= set(values):
@@ -1437,23 +1416,20 @@ def _gaussian_width_checks(
             minimum = tchz_gaussian_width_sq_min(
                 values["u"], values["v"], values["w"], values["z"], span
             )
-            # 【許容は係数の桁に比例させる】: 下限に張り付いた解の真の最小は 0 で、.out の丸めた
-            #   値から計算し直すと負の端数が出る (絶対値の許容だと物理的な解を落とす)。
-            high_t = math.tan(math.radians(span[1] / 2))
-            magnitude = (
-                abs(values["u"]) * high_t**2 + abs(values["v"]) * high_t + abs(values["w"])
-                + abs(values["z"]) * (1 + high_t**2)
+            # 【許容は係数の桁に比例させる】: 下限に張り付いた解の真の最小は 0 で、丸めた値から
+            #   計算し直すと負の端数が出る (絶対値の許容だと物理的な解を落とす)。
+            ok = minimum >= -tchz_width_sq_tolerance(
+                values["u"], values["v"], values["w"], values["z"], span
             )
-            ok = minimum >= -max(_GAUSSIAN_WIDTH_SQ_TOL, _GAUSSIAN_WIDTH_SQ_REL_TOL * magnitude)
             checks.append((
                 f"TCHZ ガウス幅² ≥ 0 ({phase_name}, h{index})",
                 ok,
                 f"2θ {span[0]:g}–{span[1]:g}° での最小 {minimum:.4g} 度² "
                 f"(u={values['u']:.4g}, v={values['v']:.4g}, w={values['w']:.4g}, z={values['z']:.4g})"
                 + ("" if ok else (
-                    " — 負の幅² は TOPAS が Abs で当てはめた非物理な分解能関数。profile 段が revert "
-                    "されていれば出発値 (装置ファイルの U,V,W からの種付け) が既に負なので、装置ファイルを"
-                    "確かめてください"
+                    " — 負の幅² は TOPAS が Abs で当てはめた非物理な分解能関数。w の下限は w を解放した"
+                    "段でしか効かない (TOPAS は固定パラメータに min/max を掛けない) ので、profile 段を"
+                    " ['U'] や ['U','V'] のように w 抜きで解放していないか確かめ、w も解放してください"
                 )),
             ))
     return tuple(checks)

@@ -31,6 +31,7 @@ from tsumugin.topas.instrument import (
     GSAS_SIGMA_TO_TCHZ,
     tchz_gaussian_width_sq_min,
     tchz_values,
+    tchz_width_sq_tolerance,
     write_xye,
 )
 
@@ -157,21 +158,35 @@ def test_real_negative_seed_is_repaired_and_profile_stage_is_accepted(tmp_path):
     assert len(gauss) == 1 and gauss[0][1] is True, result.validity.checks
 
 
-def test_real_floor_pulls_a_negative_start_to_nonnegative_width(tmp_path):
-    """★実 tc.exe: 下限式そのものの検証 — 全域負の値を INP に直接書いても、tc.exe の解は幅² ≥ 0。
+@pytest.mark.parametrize(
+    "start",
+    [
+        # 全域負 (#291 の CeO2 と同じ形)。下限を外すと tc.exe は負のまま収束する
+        # (実測: u,v,w = -0.0040, 0.0019, -0.0030, Rwp 7.17)
+        pytest.param((-0.004, 0.002, -0.003), id="all-negative"),
+        # 頂点 (2θ≈19°) だけが下限を決める出発値。下限式の頂点の分岐を ``-v > …`` と書いていた
+        # ときは TOPAS が ``-(v > …)`` と読んで分岐が効かず、端点の値で止まって頂点で幅² < 0 の
+        # まま収束した (実測: qmin = -0.0021, w が LIMIT_MIN)
+        pytest.param((0.05, -0.02, 0.0005), id="vertex-binding"),
+    ],
+)
+def test_real_floor_pulls_a_start_to_nonnegative_width(tmp_path, start):
+    """★実 tc.exe: 下限式そのものの検証 — 出発値を INP に直接書いても、tc.exe の解は幅² ≥ 0。
 
-    種付けの修復 (Python 側) を通らない出発値で、``w`` の ``min = …`` が tc.exe の中で効くことを
-    見る。下限を外すと tc.exe は負のまま収束する (実測: u,v,w = -0.0040, 0.0019, -0.0030,
-    Rwp 7.17 = #291 の CeO2 と同じ形)。
+    種付けの修復 (Python 側) を通らない出発値で、``w`` の ``min = …`` が tc.exe の中で効くことを見る。
     """
     _, project = _profile_run(tmp_path, _instprm(*_TRUE.values()))
     inp = (project / "stage1.inp").read_text()
-    negative = inp
-    for key, value in (("u", -_TRUE["u"]), ("v", -_TRUE["v"]), ("w", -_TRUE["w"])):
-        negative = re.sub(rf"(pk{key}\w*), [-+0-9.eE]+", rf"\g<1>, {value!r}", negative, count=1)
-    assert _gauss_min(_tchz(negative)) < 0  # 出発値は本当に全域負
-    run = run_tc(negative, workdir=project, basename="negative_start")
-    assert _gauss_min(_tchz(run.out_text)) >= -1e-9
+    edited = inp
+    for key, value in zip(("u", "v", "w"), start):
+        edited = re.sub(rf"(pk{key}\w*), [-+0-9.eE]+", rf"\g<1>, {value!r}", edited, count=1)
+    assert _gauss_min(_tchz(edited)) < 0  # 出発値は本当に範囲のどこかで負
+    run = run_tc(edited, workdir=project, basename="edited_start")
+    values = tchz_values(_tchz(run.out_text))
+    minimum = _gauss_min(_tchz(run.out_text))
+    assert minimum >= -tchz_width_sq_tolerance(
+        values["u"], values["v"], values["w"], values["z"], _RANGE
+    ), (values, minimum)
 
 
 def test_real_profile_stage_with_zero_u_seed_runs(tmp_path):

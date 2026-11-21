@@ -37,11 +37,13 @@ from dataclasses import replace
 from typing import Mapping, Sequence
 
 from ..autorietveld.model import (
+    PREFERRED_ORIENTATION_MAX_ORDER,
     SPHERICAL_HARMONIC_ORIGINS,
     RefinementStage,
     element_rank_labels,
 )
 from ..errors import TsumuginError
+from .instrument import toggle_tchz_declarations
 from .inp import (
     DEFAULT_SCALE,
     Param,
@@ -137,11 +139,9 @@ _TOF_WIDTH_NAMES = ("tofw1", "tofw2")
 #: 球面調和の既定次数 (GSAS 側 `engine._apply_stage` の `Pref.Ori.` 既定と揃える)。
 _PO_DEFAULT_ORDER = 4
 
-#: tc.exe が受け付ける球面調和の最大次数 (#292)。**TOPAS 7 は ``sh_order`` 10 以上で
-#: ``Abnormal program termination``** (2026-11-21 実測: Fm-3m・Pm-3・P4/mmm・P6/mmm・P-1 の
-#: どれも 8 は完走・10/12/… は異常終了)。立方晶に限らない。固定の選択配向
-#: (`model.FixedPreferredOrientation`) も 2–8 に制限している。
-PO_MAX_ORDER = 8
+#: tc.exe が受け付ける球面調和の最大次数 (#292; 実測と根拠は `model.PREFERRED_ORIENTATION_MAX_ORDER`)。
+#: 固定の選択配向と同じ定数 — 片方だけ上げると「段で精密化できるが系列で固定できない」次数が出る。
+PO_MAX_ORDER = PREFERRED_ORIENTATION_MAX_ORDER
 
 _PROFILE_NAMES = {"profile": ("u", "v", "w"), "profile_lorentzian": ("x", "y")}
 
@@ -346,14 +346,9 @@ def _toggle_profile_names(hist: TopasHistogram, keys: tuple[str, ...], enable: b
     for phase_name, term in terms.items():
         if not term.peak_type:
             continue
-        line = term.peak_type
-        for key in keys:
-            line = re.sub(
-                rf"(?<=[(,])(\s*)!?(pk{key}\w*)(?=\s*,)",
-                lambda m: f"{m.group(1)}{'' if enable else '!'}{m.group(2)}",
-                line,
-            )
-        terms[phase_name] = term.with_updates(peak_type=line)
+        terms[phase_name] = term.with_updates(
+            peak_type=toggle_tchz_declarations(term.peak_type, keys, enable)
+        )
     return hist.with_updates(phase_terms=terms)
 
 

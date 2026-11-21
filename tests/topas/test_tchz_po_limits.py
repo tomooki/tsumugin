@@ -251,7 +251,10 @@ def test_solution_pinned_on_the_floor_is_not_failed_by_rounding(
     [
         ({"u": 0.004, "v": -0.002, "w": 0.003}, None),
         # 全域で負 → 符号反転 (Abs の下で同じピーク形)
-        ({"u": -0.004, "v": 0.002, "w": -0.003}, {"u": 0.004, "v": -0.002, "w": 0.003}),
+        ({"u": -0.004, "v": 0.002, "w": -0.003},
+         {"u": 0.004, "v": -0.002, "w": 0.003, "z": 0.0}),
+        # 種に無い項 (w) も既定値 (0.003) ごと反転する — 種にある項だけ反転すると別の形になる
+        ({"u": -1.0, "v": -0.5}, {"u": 1.0, "v": 0.5, "w": -0.003, "z": 0.0}),
     ],
 )
 def test_repair_tchz_seed_flips_an_all_negative_seed(seed, expected):
@@ -260,6 +263,14 @@ def test_repair_tchz_seed_flips_an_all_negative_seed(seed, expected):
         assert repaired == seed and note is None
     else:
         assert repaired == pytest.approx(expected) and note and "符号を反転" in note
+
+
+def test_repair_tchz_seed_ignores_rounding_below_zero():
+    """真の最小が 0 の種 (丸めで -1e-15 程度) を直さない・警告しない (毎フレームの空警告を防ぐ)。"""
+    u, v = 0.01, -0.004
+    seed = {"u": u, "v": v, "w": v * v / (4 * u) - 1e-15}
+    repaired, note = repair_tchz_seed(seed, (20.0, 40.0))
+    assert note is None and repaired == seed
 
 
 def test_repair_tchz_seed_lifts_w_for_a_partly_negative_seed():
