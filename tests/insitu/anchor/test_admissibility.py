@@ -362,3 +362,14 @@ def test_engine_warns_about_unconverged_frames():
                                   save_gpx=False)
     assert res.frames[2].inadmissible
     assert any("収束せず" in w and "[2]" in w for w in res.warnings)
+
+
+def test_rwp_per_frame_does_not_prefer_a_failed_fit_over_a_converged_inadmissible_one():
+    seg = Segment(left=_anchor(1, (ALPHA,), {"alpha": CELL_A}), right=_anchor(3, (ALPHA,), {"alpha": CELL_A}),
+                  frame_indices=(2,))
+    fwd = SegmentPass("forward", {2: _fr(2, 1.0, ("alpha",), failed=True)})
+    bwd = SegmentPass("backward", {2: _fr(2, 1.0, ("alpha",), size={"alpha": 1.0})})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    path = assemble_path(seg, fwd, bwd, choice)
+    assert not path[2].refine_failed and path[2].inadmissible  # 収束した fit を採り、印を付ける
+    assert choice.total_bic < float("inf")

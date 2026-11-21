@@ -165,7 +165,9 @@ def select_crossover(
         tb = 0.0
         adopted: dict[int, tuple[str, ...]] = {}
         for j in inner:
-            use_fwd = _rwp_pick(fr_[j], br_[j], bool(bad_f.get(j)), bool(bad_b.get(j)))
+            # 精密化の失敗も「使えない」と数える (収束した非許容の fit より失敗を優先しない)
+            use_fwd = _rwp_pick(fr_[j], br_[j], bool(bad_f.get(j)) or fr_[j].refine_failed,
+                                bool(bad_b.get(j)) or br_[j].refine_failed)
             tb += fr_[j].rwp if use_fwd else br_[j].rwp
             adopted[j] = (bad_f if use_fwd else bad_b).get(j, ())
         return _with_adm(CrossoverChoice(None, tb, reason="rwp_per_frame"), adopted)
@@ -294,10 +296,14 @@ def assemble_path(
                 out[j] = src[j]
         return _mark(out, choice)
     if choice.reason == "rwp_per_frame":
-        rejected = {(r["frame"], r["direction"]) for r in choice.rejected}  # OFF では空 = 旧規則
+        rejected = {(r["frame"], r["direction"]) for r in choice.rejected}
+        on = bool(choice.admissibility)  # OFF (""): 旧規則 (Rwp 最小) のまま
         for j in inner:
             f, b = fr_[j], br_[j]
-            use_fwd = _rwp_pick(f, b, (j, "forward") in rejected, (j, "backward") in rejected)
+            use_fwd = _rwp_pick(
+                f, b, (j, "forward") in rejected or (on and f.refine_failed),
+                (j, "backward") in rejected or (on and b.refine_failed),
+            )
             out[j] = f if use_fwd else b
         return _mark(out, choice)
     if choice.reason == "bic_crossover":

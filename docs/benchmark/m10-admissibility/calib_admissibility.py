@@ -62,7 +62,7 @@ RECIPE = (
     RefinementStage("S2", {"profile": ["U", "V", "W"]}),
     *((RefinementStage("S3", {"size_strain": True}),) if os.environ.get("CAL_SIZE", "1") == "1" else ()),
 )
-cfg = AnchorConfig()
+cfg = AnchorConfig(admissibility=True)  # 既定 OFF なので明示する
 rows = []
 WTS = [float(x) for x in os.environ.get("CAL_WTS", "0,0.005,0.01,0.02,0.05,0.10").split(",")]
 SEEDS = [int(x) for x in os.environ.get("CAL_SEEDS", "1,2,3,4").split(",")]

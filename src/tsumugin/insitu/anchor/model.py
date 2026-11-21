@@ -54,7 +54,8 @@ class AnchorConfig:
         — 実系列での検証を経て既定を決める)。BIC は相を足せば背景の合わせ残しまで吸うので、物理的に
         ありえない相 (nm 級の結晶子・格子の暴走・有意でない少数相) を含むパスを系統的に採る。True で、
         非許容なフレームを含む経路は許容な経路がある限り勝てず、どちらのパスも満たさないフレームは
-        ``FrameRietveldResult.inadmissible`` で「収束せず」と明示する。False は旧挙動とビット同一。
+        ``FrameRietveldResult.inadmissible`` で「収束せず」と明示する。False は経路の選定・組立・台帳が
+        旧挙動とビット同一 (出力には ``crystallite_size_nm`` / 空の ``inadmissible`` の欄が増えるだけ)。
     :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0; 全相)。0 で無効。
         ``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
     :param max_cell_drift: 格子長 (a,b,c) の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの
