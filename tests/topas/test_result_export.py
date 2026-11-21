@@ -502,10 +502,13 @@ def test_a_file_error_on_the_patterns_does_not_drop_the_fit(
     """ウイルス対策が生の出力を掴んでいる等の ``OSError`` で精密化を捨てない (CIF と同じ規律)。"""
     from tsumugin.store import Ledger
 
+    from tsumugin.topas import result_export
+
     def locked(*_args):
         raise PermissionError("locked by another process")
 
-    monkeypatch.setattr(eng, "collect_pattern_outputs", locked)
+    # 実際のまとめ処理の途中で落とす (後始末はまとめ処理自身の責務 — ここで残骸が無いことを見る)
+    monkeypatch.setattr(result_export, "_read_rows", locked)
     fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821})])
     ledger = Ledger()
     result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES, ledger=ledger)
@@ -652,12 +655,50 @@ def test_a_stage_whose_patterns_tc_did_not_write_is_recorded_not_silent(
     assert errors and "書いていません" in errors[0]["error"]
 
 
-def _without_outputs(run_tc):
+def test_a_phase_tc_wrote_no_file_for_contributes_zero_and_is_noted(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """範囲に計算点の無い少数相は tc.exe が相のファイルを書かないことがある — 1 相のために
+    ヒストグラムの図を捨てず、その相の寄与 0 でまとめて事実を ledger に残す。"""
+    from tsumugin.store import Ledger
+
+    fake_tc([(30.0, {})])
+    monkeypatch.setattr(eng, "run_tc", _without_outputs(eng.run_tc, pattern="ycalc_*_p1.txt"))
+    ledger = Ledger()
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="Major"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="Minor")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"), ledger=ledger,
+    )
+    (path,) = result.fit_pattern_paths
+    header, rows = _read_fit(path)
+    assert all(row[header.index("ycalc[Minor]")] == 0.0 for row in rows)
+    assert any(row[header.index("ycalc[Major]")] > 0.0 for row in rows)
+    notes = [e.payload for e in ledger.entries if e.kind == "m12_fit_pattern_note"]
+    assert notes and "Minor" in notes[0]["notes"][0]
+
+
+def test_an_export_cif_dir_left_empty_says_why(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    """頼まれた export_cif_dir を受理した段が無いせいで空にしたら、理由を ledger に残す。"""
+    from tsumugin.store import Ledger
+
+    fake_tc([(None, {})])
+    ledger = Ledger()
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES[:1],
+        export_cif_dir=str(tmp_path / "cifs"), ledger=ledger,
+    )
+    assert dict(result.exported_cifs) == {}
+    assert any(e.kind == "m12_cif_export_error" for e in ledger.entries)
+
+
+def _without_outputs(run_tc, pattern: str = "ycalc_*"):
     """偽 tc.exe の後で、書かれた計算パターンを消す (tc.exe が書かなかった状況を作る)。"""
 
     def wrapped(inp_text, *, workdir, **kwargs):
         run = run_tc(inp_text, workdir=workdir, **kwargs)
-        for path in Path(workdir).glob("ycalc_*"):
+        for path in Path(workdir).glob(pattern):
             path.unlink()
         return run
 

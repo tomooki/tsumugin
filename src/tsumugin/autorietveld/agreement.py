@@ -373,7 +373,11 @@ def _verdict(
             verdict=v, note=note,
         )
 
-    if value_a is None or value_b is None:
+    # 非有限 (NaN) も「値が無い」: TOPAS の hist_profile は解放したのに発散した項を NaN で返す
+    #   (#294) — NaN を数として比べると z も差も NaN になり DISAGREE と読まれる。
+    if value_a is None or value_b is None or not (
+        math.isfinite(float(value_a)) and math.isfinite(float(value_b))
+    ):
         return make(INCOMPARABLE, None, None, "片方に値が無い")
     delta = float(value_a) - float(value_b)
     floor_ok = metric is not None and metric <= floor
@@ -582,8 +586,11 @@ def _profile_items(
             # 【解放の非対称】: 片方だけが解放した項は「凍結していた」であって
             #   「試したが決まらなかった」ではない。区別できるのは解放フラグがあるからで、
             #   esd の有無だけでは同じに見える。
-            if bool(ra.get(key, False)) != bool(rb.get(key, False)) and not is_agreement(
-                item.verdict
+            #   値が無い (発散して NaN) 項は比較不能のまま — 解放の非対称と読まない。
+            if (
+                bool(ra.get(key, False)) != bool(rb.get(key, False))
+                and not is_agreement(item.verdict)
+                and item.verdict != INCOMPARABLE
             ):
                 out.append(
                     ParameterAgreement(

@@ -805,17 +805,20 @@ def run_topas_rietveld(
             #   書いていない・読めない行で例外が出ても、tc.exe が収束した精密化は捨てない (CIF の
             #   書き出しと同じ規律)。理由は ledger に残し計算パターンは空 (途中のファイルの後始末は
             #   `collect_pattern_outputs` 自身が行う)。
+            pattern_notes: list[str] = []
             try:
-                fit_patterns = collect_pattern_outputs(work, doc, best_stage)
+                fit_patterns = collect_pattern_outputs(work, doc, best_stage, pattern_notes)
             except Exception as exc:  # noqa: BLE001
                 if ledger is not None:
                     ledger.append(
                         "m12_fit_pattern_error",
                         {"stage": best_stage, "error": f"{type(exc).__name__}: {exc}"[:200]},
                     )
-        if want_patterns and not fit_patterns:
-            # まとめなかった (受理した段が無い・まとめに失敗した) ときの生の出力も成果物に残さない
-            #   (まとめた場合は `collect_pattern_outputs` 自身が消している)。
+            if pattern_notes and ledger is not None:
+                ledger.append("m12_fit_pattern_note", {"stage": best_stage, "notes": pattern_notes})
+        elif want_patterns:
+            # 受理した段が無い: 生の出力を成果物に残さない (まとめた・まとめに失敗した場合は
+            #   `collect_pattern_outputs` 自身が消している)。
             discard_pattern_outputs(work)
         # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
         #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
@@ -847,6 +850,12 @@ def run_topas_rietveld(
         #   捨てるだけの I/O をしない)。
         #   受理した段が無い解析も組まない (精密化後の値が無い — 出発値を「精密化後」と名乗らない)。
         cif_dir = (export_cif_dir or out_project) if best_results else ""
+        if export_cif_dir and not best_results and ledger is not None:
+            # 頼まれた書き出しを黙って空にしない (書き出しの失敗と区別できるよう理由を残す)
+            ledger.append(
+                "m12_cif_export_error",
+                {"phase": None, "error": "受理した段が無いので精密化後の構造がありません"},
+            )
         exported_cifs = (
             export_refined_cifs(
                 cif_dir,

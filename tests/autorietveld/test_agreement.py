@@ -381,6 +381,26 @@ def test_asymmetric_profile_release_downgrades_to_shared_subset():
     assert pair.verdict in (SAME_ON_SHARED_SUBSET, SAME_SOLUTION)
 
 
+def test_a_diverged_profile_term_is_incomparable_not_a_disagreement():
+    """TOPAS は解放したのに発散した項を NaN で返す (#294)。NaN を数として比べると DISAGREE に
+    なり (z が NaN)、解放フラグが違えば ASYMMETRIC になる — どちらでもなく比較不能。"""
+    a = _result()
+    b = _result()
+    a = AutoRietveldResult(
+        **{**a.__dict__, "hist_profile": ({"Zero": 0.012},),
+           "hist_profile_refined": ({"Zero": False},), "hist_profile_esd": ({"Zero": None},)}
+    )
+    b = AutoRietveldResult(
+        **{**b.__dict__, "hist_profile": ({"Zero": float("nan")},),
+           "hist_profile_refined": ({"Zero": True},), "hist_profile_esd": ({"Zero": None},)}
+    )
+    pair = _cmp(a, b)
+    profile = next(c for c in pair.classes if c.param_class == "profile")
+    assert (profile.n_incomparable, profile.n_asymmetric) == (1, 0)
+    assert profile.verdict != DISAGREE
+    json.dumps(pair.to_dict(), allow_nan=False)
+
+
 # ---------------------------------------------------------------------------
 # 決定論 / JSON
 # ---------------------------------------------------------------------------

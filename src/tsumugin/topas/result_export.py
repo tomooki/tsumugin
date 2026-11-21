@@ -139,10 +139,18 @@ def _token_value(token: str) -> "float | None":
         return math.nan if ("nan" in lowered or "inf" in lowered) else None
 
 
-def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "tuple[str, ...]":
+def collect_pattern_outputs(
+    workdir: Path,
+    doc: TopasDocument,
+    stage: int,
+    notes: "list[str] | None" = None,
+) -> "tuple[str, ...]":
     """段 ``stage`` (最後に受理した段) の出力を ``fit_h<i>.txt`` へまとめる。
 
-    相の寄与は相の x 範囲だけ書かれるので、範囲外は 0 (その点の寄与は実際に 0)。**例外でも**
+    相の寄与は相の x 範囲だけ書かれるので、範囲外は 0 (その点の寄与は実際に 0)。**相のファイルが
+    丸ごと無い**相 (範囲に計算点が 1 つも無い少数相など) も寄与 0 として残りをまとめ、その事実を
+    ``notes`` に足す (呼び出し側が ledger に残す — 1 相のために全ヒストグラムの図を捨てない)。
+    ヒストグラムのファイル (``xdd_out``) が無ければ例外 (観測・計算そのものが無い)。**例外でも**
     段の生の出力は全て消し (成果物の複製に乗せない)、まとめ終えていない ``fit_h<i>.txt`` も残さない
     (1 本でも欠けたら空 — ヒストグラム順の索引がずれる歯抜けを返さない)。
 
@@ -154,16 +162,23 @@ def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "t
     try:
         for index in range(len(doc.histograms)):
             xdd_path = work / _raw_xdd(stage, index)
-            phase_paths = [
-                work / _raw_phase(stage, index, k) for k in range(len(doc.phases))
-            ]
-            missing = [p.name for p in (xdd_path, *phase_paths) if not p.is_file()]
-            if missing:
+            if not xdd_path.is_file():
                 # 受理した段なのに tc.exe が書いていない — 黙って空にせず理由を上げる
                 #   (呼び出し側が ledger ``m12_fit_pattern_error`` に残す)。
-                raise FileNotFoundError(f"tc.exe が計算パターンを書いていません: {missing}")
+                raise FileNotFoundError(f"tc.exe が計算パターンを書いていません: {xdd_path.name}")
             pattern = _read_rows(xdd_path, 4)
-            phases = [_read_rows(path, 1) for path in phase_paths]
+            phases: list[dict[int, tuple[float, ...]]] = []
+            for k, phase in enumerate(doc.phases):
+                path = work / _raw_phase(stage, index, k)
+                if path.is_file():
+                    phases.append(_read_rows(path, 1))
+                    continue
+                phases.append({})
+                if notes is not None:
+                    notes.append(
+                        f"h{index} の相 {phase.phase_name!r} の寄与を tc.exe が書いていません"
+                        " (範囲に計算点が無い相か) — 寄与 0 としてまとめました"
+                    )
             header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
                 f"ycalc[{phase.phase_name}]" for phase in doc.phases
             ]
