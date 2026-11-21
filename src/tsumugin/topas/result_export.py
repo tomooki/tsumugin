@@ -89,10 +89,14 @@ def with_pattern_outputs(doc: TopasDocument, stage: int) -> TopasDocument:
     return doc.with_updates(histograms=tuple(histograms))
 
 
-def discard_pattern_outputs(workdir: Path) -> None:
-    """段の生の出力を全て消す (成果物の複製に乗せない)。消せないファイルは放っておく
-    (後始末の失敗でフィットを落とさない)。"""
+def discard_pattern_outputs(workdir: Path, keep_stage: "int | None" = None) -> None:
+    """段の生の出力を消す (成果物の複製に乗せない)。``keep_stage`` の段 (最後に受理した段) の分は
+    残す — 段のループの中で revert した段・置き換わった段の分をその都度消し、作業ディレクトリに
+    1 段分しか溜めない。消せないファイルは放っておく (後始末の失敗でフィットを落とさない)。"""
+    keep = f"{_RAW_PREFIX}s{keep_stage}_" if keep_stage is not None else None
     for path in Path(workdir).glob(f"{_RAW_PREFIX}*.txt"):
+        if keep is not None and path.name.startswith(keep):
+            continue
         try:
             path.unlink()
         except OSError:
@@ -280,7 +284,15 @@ def profile_maps(
                 per_phase.setdefault(name, {})[f"h{index}"] = {
                     k: v for k, (v, _, _) in found.items()
                 }
-        distinct = {tuple(sorted(found.items())) for found in phase_entries.values()}
+        # NaN どうしは等しくないので、比べるときだけ NaN を同じ印にする (同じく発散した相を
+        #   「値が違う」と読んで、一致している有限の項まで落とさない)。
+        distinct = {
+            tuple(sorted(
+                (key, ("nan" if math.isnan(value) else value, free, esd))
+                for key, (value, free, esd) in found.items()
+            ))
+            for found in phase_entries.values()
+        }
         if len(distinct) == 1 and all(phase_entries.values()):
             # 【全相で同じときだけヒストグラムの値と名乗る】: 単相、または解放していない (種のまま)。
             #   TCHZ を持たない相が 1 つでもあれば名乗らない (残りの相の値をヒストグラムの値にしない)。
@@ -336,7 +348,7 @@ def export_refined_cifs(
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import candidate_paths
+    from ..gpxstore import candidate_paths, publish_unique
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -408,7 +420,8 @@ def export_refined_cifs(
                 tmp.replace(path)
                 used.add(path.name.lower())
             else:
-                path = _claim(out_dir, f"{stem_prefix}{name}", tmp)
+                # 名前は書き終えてから原子的に確保する (並行する fit と上書きし合わない; GSAS と共有)
+                path = publish_unique(tmp, out_dir, f"{stem_prefix}{name}", ".cif")
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")
@@ -419,21 +432,3 @@ def export_refined_cifs(
                     pass  # 後始末の失敗でフィットを落とさない (GSAS 経路と同じ)
     return exported
 
-
-def _claim(directory: Path, stem: str, tmp: Path) -> Path:
-    """``tmp`` を上書きしない名前へ移す (GSAS 経路の ``export_cif_dir`` と同じ名前の付け方 —
-    `gpxstore.unique_path`: 同じ相は同じ名前・``-1`` …)。
-
-    「空いているか見てから書く」は並行する fit (マルチスタートの並列実行) が同じ名前を選び
-    互いに上書きする — 名前は `gpxstore.claim_unique_path` で原子的に確保する (GSAS と共有)。
-    """
-    from ..gpxstore import claim_unique_path
-
-    candidate = claim_unique_path(directory, stem, ".cif")
-    try:
-        tmp.replace(candidate)
-    except BaseException:
-        # 確保した空のファイルを正規の名前で残さない (書きかけの CIF を残さないのと同じ規律)
-        candidate.unlink(missing_ok=True)
-        raise
-    return candidate

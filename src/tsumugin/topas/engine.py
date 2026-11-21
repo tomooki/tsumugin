@@ -84,6 +84,7 @@ from .instrument import check_histogram_specs_supported, histogram_to_topas
 from .parse import (
     TopasRecords,
     limit_hits_from_out,
+    named_refined_values_from_out,
     parse_out_metrics,
     parse_records,
     refined_values_from_out,
@@ -667,6 +668,9 @@ def run_topas_rietveld(
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
+            if want_patterns:
+                # revert・失敗した段、置き換わった前の受理段の生の出力はその都度消す (1 段分だけ溜める)
+                discard_pattern_outputs(work, keep_stage=best_stage)
             if decision.is_noop:
                 # 【無言 no-op】: 段を適用したのに rwp/gof/母数がビット同一 = 何も精密化して
                 #   いない。**revert はしない** (検出のみ) — 効かない理由 (解放先が無い /
@@ -866,7 +870,7 @@ def run_topas_rietveld(
         #   常にこの run のファイルだけを指す。
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
-        preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
+        preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, best_out)
         hist_profile, hist_profile_refined, hist_profile_esd, phase_profile = profile_maps(
             doc, best_out
         )
@@ -943,7 +947,7 @@ _PO_EXPANDED_LINE = re.compile(
 )
 
 
-def _series_fixed_values(doc: TopasDocument) -> "tuple[dict, dict]":
+def _series_fixed_values(doc: TopasDocument, out_text: str = "") -> "tuple[dict, dict]":
     """系列で固定する量の値 (#249): ``(preferred_orientation, crystallite_size_nm)``。
 
     代表フレームの結果をそのまま系列の固定値へ渡せるよう、入力 (`PhaseSpec.fixed_preferred_orientation`
@@ -953,9 +957,14 @@ def _series_fixed_values(doc: TopasDocument) -> "tuple[dict, dict]":
 
     - 選択配向: 係数展開形の行 (`topas.carry` が精密化値で書き換えたもの)。短い形 (係数が一度も
       持ち越されていない) は載せない — 値が無いものを 0 と報告しない
-    - 結晶子サイズ [nm]: ``CS_L`` の値 (持ち越し値が優先)
+    - 結晶子サイズ [nm]: ``CS_L`` の値 (持ち越し値が優先)。解放したのに最後に受理した run の
+      ``.out`` に有限の精密化値が無い (TOPAS が nan を書いた) ときは NaN — 持ち越しは非有限を
+      拾わないので文書に残る前の値を「精密化値」と名乗らない (`result_export.profile_maps` と同じ)
+
+    :param out_text: 最後に受理した run の ``.out`` ("" = 受理した run が無い)
     """
     carried = doc.carried_values
+    refined_finite = named_refined_values_from_out(out_text) if out_text else {}
     orientation: dict[str, dict[str, dict[str, object]]] = {}
     size: dict[str, dict[str, float]] = {}
     for index, hist in enumerate(doc.histograms):
@@ -963,6 +972,8 @@ def _series_fixed_values(doc: TopasDocument) -> "tuple[dict, dict]":
             if terms.size_lorentzian is not None:
                 param = terms.size_lorentzian
                 value = carried.get(param.name, param.value) if param.name else param.value
+                if param.refine and param.name and out_text and param.name not in refined_finite:
+                    value = math.nan
                 size.setdefault(phase_name, {})[f"h{index}"] = float(value)
             for line in terms.extras:
                 if not (match := _PO_EXPANDED_LINE.search(line)):

@@ -262,6 +262,50 @@ def test_a_released_value_topas_did_not_report_finitely_is_nan_not_the_seed(
     assert profile["U"] == pytest.approx(_PROFILE_REFINED["pku0_PbSO4"] / GSAS_SIGMA_TO_TCHZ)
 
 
+def test_a_diverged_crystallite_size_is_nan_not_the_seed(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """結晶子サイズも同じ: 解放したのに .out に有限値が無ければ、残った種を系列の固定値として渡さない。"""
+    fake_tc([(30.0, {}), (20.0, {"strl_PbSO4_h0": 0.01})])  # csl は有限値が書かれていない
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(_STRUCTURE_STAGES[0], RefinementStage(label="S1", flags={"size_strain": True})),
+    )
+    assert math.isnan(result.crystallite_size_nm["PbSO4"]["h0"])
+
+
+def test_phases_that_diverged_alike_still_share_the_finite_terms():
+    """NaN どうしは等しくない — 比べるときに同じ印にして、一致している有限の項まで落とさない。"""
+    from tsumugin.topas.inp import (
+        Param,
+        PhaseHistogramTerms,
+        TopasDocument,
+        TopasHistogram,
+        TopasPhase,
+    )
+    from tsumugin.topas.instrument import tchz_line
+    from tsumugin.topas.result_export import profile_maps
+
+    cell = {"a": Param(5.0)}
+    line = tchz_line(0, {"u": 0.01}, refine=True, phase_key="S")  # 同じ名前 = 共有の形
+    doc = TopasDocument(
+        histograms=(TopasHistogram(
+            data_path="d.xye",
+            phase_terms={"A": PhaseHistogramTerms(peak_type=line),
+                         "B": PhaseHistogramTerms(peak_type=line)},
+        ),),
+        phases=(
+            TopasPhase(phase_name="A", space_group="Pm-3m", cell=cell),
+            TopasPhase(phase_name="B", space_group="Pm-3m", cell=cell),
+        ),
+        carried_values={"pku0_S": 0.02},  # 受理した段の .out から持ち越した値 (`topas.carry`)
+    )
+    # u だけ有限の精密化値、他の解放した項は .out に有限値が無い (nan)
+    profiles, _, _, _ = profile_maps(doc, "r_wp 5\n pku0_S 0.02`_0.001\n")
+    assert profiles[0]["U"] == pytest.approx(0.02 / GSAS_SIGMA_TO_TCHZ)
+    assert math.isnan(profiles[0]["W"])
+
+
 def test_no_cif_when_no_stage_was_accepted(fake_tc, synthetic_cif, synthetic_data, tmp_path):
     fake_tc([(None, {})])
     result = _run(
@@ -498,7 +542,7 @@ def test_phases_whose_names_fold_together_do_not_overwrite_each_other(
 
 
 def test_a_failed_move_does_not_leave_an_empty_cif_under_the_real_name(tmp_path, monkeypatch):
-    from tsumugin.topas.result_export import _claim
+    from tsumugin.gpxstore import publish_unique
 
     tmp = tmp_path / "w.partial"
     tmp.write_text("mine", encoding="ascii")
@@ -508,20 +552,20 @@ def test_a_failed_move_does_not_leave_an_empty_cif_under_the_real_name(tmp_path,
 
     monkeypatch.setattr(Path, "replace", locked)
     with pytest.raises(PermissionError):
-        _claim(tmp_path, "X", tmp)
+        publish_unique(tmp, tmp_path, "X", ".cif")
     assert not (tmp_path / "X.cif").exists()
 
 
 def test_export_cif_dir_claims_a_name_another_writer_took_in_between(tmp_path):
     """名前は排他作成で原子的に確保する: 既に取られた名前 (並行する fit が先に確保した・壊れた
     シンボリックリンクのように存在確認では見えない名前) は上書きせず次の番号へ。"""
-    from tsumugin.topas.result_export import _claim
+    from tsumugin.gpxstore import publish_unique
 
     (tmp_path / "X.cif").write_text("other writer", encoding="ascii")
     (tmp_path / "X-1.cif").write_text("third writer", encoding="ascii")
     tmp = tmp_path / "w.partial"
     tmp.write_text("mine", encoding="ascii")
-    path = _claim(tmp_path, "X", tmp)
+    path = publish_unique(tmp, tmp_path, "X", ".cif")
     assert path.name == "X-2.cif"
     assert path.read_text(encoding="ascii") == "mine"
     assert (tmp_path / "X.cif").read_text(encoding="ascii") == "other writer"
@@ -541,6 +585,34 @@ def test_claim_unique_path_does_not_spin_on_a_name_exists_cannot_see(tmp_path, m
 
     monkeypatch.setattr("builtins.open", guarded_open)
     assert claim_unique_path(tmp_path, "X", ".cif").name == "X-1.cif"
+
+
+def test_claim_skips_a_name_pending_deletion_but_gives_up_on_an_unwritable_folder(
+    tmp_path, monkeypatch
+):
+    """Windows の削除待ちの名前 (PermissionError) は次の番号へ。全ての名前が拒まれる (書けない
+    置き場所) なら際限なく回らずに上げる。"""
+    from tsumugin import gpxstore
+
+    pending = tmp_path / "X.cif"
+    real_open = open
+
+    def pending_open(path, mode="r", *args, **kwargs):
+        if Path(path) == pending and "x" in mode:
+            raise PermissionError(path)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", pending_open)
+    assert gpxstore.claim_unique_path(tmp_path, "X", ".cif").name == "X-1.cif"
+
+    def refused(path, mode="r", *args, **kwargs):
+        if "x" in mode:
+            raise PermissionError(path)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", refused)
+    with pytest.raises(PermissionError):
+        gpxstore.claim_unique_path(tmp_path, "Y", ".cif")
 
 
 def test_a_stage_whose_patterns_tc_did_not_write_is_recorded_not_silent(

@@ -105,13 +105,40 @@ def claim_unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
     失敗する名前も含めて) 次の番号へ進む。呼び出し側は確保したファイルを中身で置き換える
     (失敗したら確保した空のファイルを消す)。
     """
+    refused = 0
     for candidate in candidate_paths(directory, stem, suffix):
         try:
             with open(candidate, "x", encoding="utf-8"):
                 return candidate
         except FileExistsError:
             continue
+        except PermissionError:
+            # Windows: 削除待ち (別のプロセスが開いたまま消された) の名前も作れない — 次の番号へ。
+            #   ただし置き場所そのものに書けないなら全ての名前で同じになるので、際限なく回らない。
+            refused += 1
+            if refused >= _CLAIM_PERMISSION_LIMIT:
+                raise
     raise AssertionError("unreachable")  # candidate_paths は無限列
+
+
+#: `claim_unique_path` が PermissionError の名前を飛ばす上限 (書けない置き場所で回り続けない)。
+_CLAIM_PERMISSION_LIMIT = 64
+
+
+def publish_unique(tmp: "str | Path", directory: "str | Path", stem: str, suffix: str) -> Path:
+    """書き終えた ``tmp`` を、上書きしない名前 (`claim_unique_path`) へ移して返す。
+
+    **中身を書き終えてから名前を確保する** — 先に確保すると、書いている間 (と、その間にプロセスが
+    殺されたとき) 正規の名前に空のファイルが残る。移動に失敗したら確保した空のファイルを消す。
+    両エンジンの ``export_cif_dir`` の書き出しが共有する。
+    """
+    candidate = claim_unique_path(directory, stem, suffix)
+    try:
+        Path(tmp).replace(candidate)
+    except BaseException:
+        candidate.unlink(missing_ok=True)
+        raise
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -628,6 +655,7 @@ __all__ = [
     "series_context",
     "candidate_paths",
     "claim_unique_path",
+    "publish_unique",
     "unique_path",
     "would_save",
 ]
