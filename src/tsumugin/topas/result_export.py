@@ -46,6 +46,7 @@ __all__ = [
     "diverged",
     "export_refined_cifs",
     "is_own_output",
+    "is_pattern_name",
     "profile_maps",
     "source_symops",
     "stale_outputs",
@@ -172,6 +173,11 @@ OWN_CIF_MARK = "# tsumugin: refined structure from TOPAS (#294)"
 _OWN_NAME = re.compile(
     rf"{re.escape(_FIT_PREFIX)}\d+\.txt|{re.escape(_CIF_STEM)}.*\.cif", re.IGNORECASE
 )
+
+
+def is_pattern_name(name: str) -> bool:
+    """この書き手の計算パターンの名前 (``fit_h<数>.txt``) か — 名前の形の唯一の定義 (`_FIT_PREFIX`)。"""
+    return re.fullmatch(rf"{re.escape(_FIT_PREFIX)}\d+\.txt", name, re.IGNORECASE) is not None
 
 
 def is_own_output(path: "str | Path") -> bool:

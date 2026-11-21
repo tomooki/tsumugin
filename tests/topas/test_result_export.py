@@ -2073,3 +2073,26 @@ def test_a_user_file_with_the_pattern_name_is_not_overwritten(
     assert (project / "fit_h0.txt").read_text(encoding="ascii") == "exported from another program"
     assert result.fit_pattern_paths == ()
     assert any("利用者の同名ファイル" in w for w in result.validity.warnings)
+
+
+def test_a_requested_cif_export_without_an_accepted_stage_is_explained_in_validity(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """export_cif_dir を頼んだのに受理した段が無い — ledger が無くても validity に理由を残す。"""
+    fake_tc([(None, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], export_cif_dir=str(tmp_path / "cifs"),
+    )
+    assert result.exported_cifs == {}
+    assert any("受理した段が無い" in w for w in result.validity.warnings)
+
+
+def test_nan_weight_fractions_with_finite_scales_are_named():
+    """尺度は有限でも wt% が非有限 (MVW の胞体積の発散) なら、重量分率の欄を発散の警告に名指す。"""
+    from tsumugin.topas.result_export import ProfileMaps
+
+    warnings = eng._diverged_value_warnings(
+        ProfileMaps((), (), (), {}, {}, {}), {}, {}, frozenset({"P_a"}), ["phase_weight_fractions"]
+    )
+    assert warnings and "phase_weight_fractions" in warnings[0]

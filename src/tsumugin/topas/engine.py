@@ -111,6 +111,7 @@ from .result_export import (
     diverged,
     export_refined_cifs,
     is_own_output,
+    is_pattern_name,
     profile_maps,
     stale_outputs,
     source_symops,
@@ -374,7 +375,7 @@ def _save_project_artifact(
             if not item.is_file():
                 continue
             target = destination / item.name
-            if item.name.startswith("fit_h") and target.exists() and not is_own_output(target):
+            if is_pattern_name(item.name) and target.exists() and not is_own_output(target):
                 # 利用者が置いた同名のファイル (この書き手の印が無い) は上書きしない — CIF・片付けと同じ規律
                 if skipped is not None:
                     skipped.add(item.name)
@@ -389,7 +390,7 @@ def _save_project_artifact(
             except PermissionError:
                 # 計算パターン (#294) は利用者が表計算で開きがち (Windows のロック) — 観測の出力の
                 #   失敗で精密化結果を捨てない。結果には載せない (`_in_project` が中身で照合する)
-                if not item.name.startswith("fit_h"):
+                if not is_pattern_name(item.name):
                     raise
                 if skipped is not None:
                     skipped.add(item.name)
@@ -971,12 +972,15 @@ def run_topas_rietveld(
         #   受理した段が無い解析も組まない (精密化後の値が無い — 出発値を「精密化後」と名乗らない)。
         cif_dir = (export_cif_dir or out_project) if best_stage is not None else ""
         cif_failures: list[str] = []
-        if export_cif_dir and best_stage is None and ledger is not None:
-            # 頼まれた書き出しを黙って空にしない (書き出しの失敗と区別できるよう理由を残す)
-            ledger.append(
-                "m12_cif_export_error",
-                {"phase": None, "error": "受理した段が無いので精密化後の構造がありません"},
-            )
+        if export_cif_dir and best_stage is None:
+            # 頼まれた書き出しを黙って空にしない (書き出しの失敗と区別できるよう理由を残す; ledger が
+            #   無くても validity に)
+            cif_failures.append("受理した段が無いので精密化後の構造がありません")
+            if ledger is not None:
+                ledger.append(
+                    "m12_cif_export_error",
+                    {"phase": None, "error": "受理した段が無いので精密化後の構造がありません"},
+                )
         exported_cifs = (
             export_refined_cifs(
                 cif_dir,
@@ -1033,6 +1037,9 @@ def run_topas_rietveld(
         )
         if lost_scales:
             other_lost = [*other_lost, "phase_fractions", "phase_weight_fractions"]
+        elif any(math.isnan(v) for v in weight_fractions.values()):
+            # 尺度は有限でも wt% が非有限 (MVW の胞体積が発散した等) — 重量分率の欄だけ名指す
+            other_lost = [*other_lost, "phase_weight_fractions"]
         # 構造の欄も結果の名前で名指す (TOPAS の prm 名だけだと ② の読み手がどの欄が null か引けない)
         other_lost = [
             *other_lost,

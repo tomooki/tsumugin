@@ -652,6 +652,17 @@ def _profile_items(
     for h in range(max(len(a.hist_profile), len(b.hist_profile))):
         pa = a.hist_profile[h] if h < len(a.hist_profile) else {}
         pb = b.hist_profile[h] if h < len(b.hist_profile) else {}
+        if h >= min(len(a.hist_profile), len(b.hist_profile)):
+            # 片方にしか無いヒストグラム (ヒストグラムの数が違う) — 相ごとの値で組めないものは名指す
+            side = "b" if h >= len(b.hist_profile) else "a"
+            other = b if side == "b" else a
+            per_phase = {
+                key for per_hist in other.phase_profile.values() for key in per_hist.get(f"h{h}", {})
+            }
+            out.extend(
+                unpaired(f"hist{h}.{key}", f"{side} にはこのヒストグラムが無い — 組にできない")
+                for key in sorted(set(pa or pb) - per_phase)
+            )
         for only_here, other, side in ((set(pa) - set(pb), b, "b"), (set(pb) - set(pa), a, "a")):
             per_phase = {
                 key for per_hist in other.phase_profile.values() for key in per_hist.get(f"h{h}", {})

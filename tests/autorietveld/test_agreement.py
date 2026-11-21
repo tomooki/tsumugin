@@ -454,7 +454,8 @@ def test_per_phase_values_beyond_the_shorter_hist_profile_are_not_dropped():
     b = AutoRietveldResult(**{**b.__dict__, "hist_profile": ({"Zero": 0.0},)})
     pair = _cmp(a, b)
     profile = next(c for c in pair.classes if c.param_class == "profile")
-    assert profile.n_incomparable == 1
+    # 相ごとの P.h1.U と、b に無いヒストグラム 1 の Zero
+    assert profile.n_incomparable == 2
 
 
 def test_axial_divergence_of_the_two_engines_is_named_incomparable():
@@ -677,3 +678,14 @@ def test_one_diverged_cell_axis_does_not_cost_every_atom_its_distance_floor():
     b = _result(coords={"O1": (0.2502, 0.5, 0.125)}, coord_esd={"O1": (None, None, None)})
     items = _coord_items(a, b, AgreementTolerances())
     assert all(it.verdict == AGREE_BY_FLOOR for it in items), items
+
+
+def test_keys_of_a_histogram_only_one_side_has_are_named_incomparable():
+    """ヒストグラムの数が違う (joint と単一) — 片方にしか無いヒストグラムの項を黙って落とさない。"""
+    from tsumugin.autorietveld.agreement import AgreementTolerances, _profile_items
+
+    a, b = _result(), _result()
+    a = AutoRietveldResult(**{**a.__dict__, "hist_profile": ({"Zero": 0.0}, {"U": 1.0, "Zero": 0.0})})
+    b = AutoRietveldResult(**{**b.__dict__, "hist_profile": ({"Zero": 0.0},)})
+    keys = {it.key for it in _profile_items(a, b, AgreementTolerances()) if it.verdict == INCOMPARABLE}
+    assert keys == {"hist1.U", "hist1.Zero"}

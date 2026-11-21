@@ -805,3 +805,15 @@ def test_a_long_run_of_undetermined_fractions_is_not_sent_to_repair_frame_by_fra
     frames = tuple(_frame(i, 8.0, {"alpha": f}) for i, f in enumerate(fracs))
     found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
     assert found == {1, 4}
+
+
+def test_failed_or_empty_neighbours_do_not_make_an_undetermined_frame_isolated():
+    """隣が失敗フレーム・分率の無いフレームなら「決まっている隣」ではない — 修復の種が無い。"""
+    nan = float("nan")
+    frames = (
+        _frame(0, 8.0, {}, refine_failed=True),
+        _frame(1, 8.0, {"alpha": nan}),
+        _frame(2, 8.0, {}, refine_failed=True),
+    )
+    found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
+    assert 1 not in found

@@ -199,7 +199,9 @@ def detect_discontinuities(
         #   ただし**孤立した**ものだけ (隣の少なくとも 1 つが決まっている; 両端は 1 つの隣で見る)。
         #   微量相の尺度が系列の大半で発散するとき全フレームを修復に回さない (近傍の種も無い)
         neighbours_ok = [
-            all(math.isfinite(float(v)) for v in frames[k].phase_fractions.values())
+            not frames[k].refine_failed
+            and bool(frames[k].phase_fractions)
+            and all(math.isfinite(float(v)) for v in frames[k].phase_fractions.values())
             for k in (i - 1, i + 1) if 0 <= k < n
         ]
         if any(not math.isfinite(float(v)) for v in f.phase_fractions.values()):
