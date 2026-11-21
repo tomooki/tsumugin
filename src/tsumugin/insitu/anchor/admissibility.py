@@ -85,14 +85,15 @@ def nano_at_every_anchor(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> fr
     アンカーの数からは区別できない (どちらも複数のアンカーに現れる)。なので**判定は免除しない**
     (Issue #290 の規則どおり全相 ≥ 下限) — 代わりに、相がどのアンカーでも下限未満なら、真の
     ナノ相なら ``fixed_crystallite_size_nm`` で固定するか ``min_crystallite_size_nm`` を下げるよう
-    1 行で知らせる。
+    1 行で知らせる。利用者がサイズを固定した相 (判定されない) は含めない。
     """
     floor = cfg.min_crystallite_size_nm
     seen: dict[str, bool] = {}
     for a in anchors:
+        fixed = {sp.phase_name for sp in a.phase_specs if sp.fixed_crystallite_size_nm is not None}
         for name in a.phase_names:
             size = a.crystallite_size_nm.get(name)
-            if size is None:
+            if size is None or name in fixed:  # 固定サイズの相は判定されないので知らせない
                 continue
             seen[name] = seen.get(name, True) and size < floor
     return frozenset(n for n, small in seen.items() if small)

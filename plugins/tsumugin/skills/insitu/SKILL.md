@@ -411,7 +411,7 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 
 | 条件 (`anchor_config` のキー) | 既定 | 意味 |
 |---|---|---|
-| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない)。**真の 5 nm 未満のナノ相も落ちる** — 背景を吸う幅広い山 (ゴースト) とアンカーの数では区別できないため。全アンカーで 5 nm 未満の相は `warnings` に 1 行出るので、真のナノ相なら固定するか下限を下げ、根拠を報告に書く |
+| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない)。**真の 5 nm 未満のナノ相も落ちる** — 背景を吸う幅広い山 (ゴースト) とアンカーの数では区別できないため。全アンカーで 5 nm 未満の相は `warnings` に 1 行出るので、真のナノ相なら `min_crystallite_size_nm` を下げるか (両エンジン)、TOPAS なら固定し (GSAS-II は固定を受け付けない)、根拠を報告に書く |
 | `max_cell_drift` | 0.05 | 格子長 a,b,c が**軸ごとに**区間を挟む 2 つのアンカーの値の範囲 (±5%) に入る |
 | `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の**争点の相** (両アンカーに共通でない相) の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。両アンカーが確定した相 (系列を通じた微量不純物) とアンカー自身は有意性で落とさない。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
 | `require_frame_validity` | false | `validity_passed` も課す (#210)。`check_validity` は格子を CIF 値と比べるので operando では既定 OFF |
@@ -435,7 +435,8 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
   (最初/最後のアンカーの外) は片方しか無いので、そこで格子が 5% 以上正当に動く系列はアンカーを足す。
 - 閾値は**分率**で書く (`0.01` = 1 wt%)。1 以上は百分率の取り違えとして error dict になる。
 - admissibility は経路の**選択と印**だけを変え、fit そのものは変えない (前方/後方パスの warm-start は
-  旧来どおり)。新相の出現として記録した onset は `crossovers[].phase_onset_frame` (=`appearances`)。
+  旧来どおり)。新相の出現として記録した onset は `crossovers[].phase_onset_frames` (相ごと; その最小が
+  `phase_onset_frame`)。`appearances` は系列全体で最初の出現なので、先の区間で現れた相ではこれより早い。
   `crossovers[].forced_frames` = 「収束せず」のうち反対側のパスは許容だった (crossover 1 回の制約)
   フレーム。`write_sequential_csv` の CSV には末尾に `inadmissible` 列 (理由の `|` 区切り) が付く。
 - **真の相でも弾かれることがある**: 発散した fit (サイズが下限クランプ 1 nm・mustrain 負) は相が実在

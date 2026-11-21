@@ -261,9 +261,11 @@ class CrossoverChoice:
     :param forced_frames: ``unconverged`` のうち**反対側のパスは許容だった**フレーム — crossover が
         1 回しか許されないため採れなかった。それ以外の ``unconverged`` は許容な fit が無い
         (両方向とも非許容、または片方向区間)。
-    :param phase_onset_frame: 新相の出現として記録する onset (#290)。``onset_frame`` から始まる後方採用の
-        フレームのうち、使える (失敗でも「収束せず」でもない) かつ新相の分率 > 0 の最初のもの。
-        None = そういうフレームが区間に無い。admissibility=False では ``onset_frame`` と同じ (旧挙動)。
+    :param phase_onset_frame: ``phase_onset_frames`` の最小 (区間で最初に新相が現れたフレーム)。
+    :param phase_onset_frames: 新相ごとの、この区間で記録する onset (#290)。``onset_frame`` から始まる
+        後方採用のフレームのうち、使える (失敗でも「収束せず」でもない) かつ**その相の**分率 > 0 の
+        最初のもの (None = 区間に無い)。admissibility=False では全相 ``onset_frame`` (旧挙動)。
+        ``appearances`` は系列全体で最初の出現なので、先の区間で現れた相ではこれより早いことがある。
     :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
     :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は
         これに従って組む (選定の判断を組立側で再導出しない)。空 (手で組んだ/旧版の選定) なら
@@ -284,3 +286,11 @@ class CrossoverChoice:
     directions: Mapping[int, str] = field(default_factory=dict, hash=False)
     forced_frames: tuple[int, ...] = ()
     phase_onset_frame: int | None = None
+    phase_onset_frames: Mapping[str, int | None] = field(default_factory=dict, hash=False)
+
+    @property
+    def nofit_frames(self) -> tuple[int, ...]:
+        """``unconverged`` のうち許容な fit が無い (両方向とも非許容、または片方向区間) フレーム。
+        残り (``forced_frames``) は反対側が許容だったが crossover 1 回の制約で採れなかったもの。"""
+        forced = set(self.forced_frames)
+        return tuple(sorted(j for j in self.unconverged if j not in forced))

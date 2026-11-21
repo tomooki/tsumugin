@@ -282,9 +282,13 @@ def select_crossover(
     onset_frame = inner[best_s] if best_s < m else None
     # 新相の出現として記録する onset (#290): 後方採用のうち使える (失敗でも「収束せず」でもない) かつ
     #   新相の分率 > 0 の最初のフレーム。onset の規則はここ 1 か所 (engine はこれを記録するだけ)。
-    phase_onset = onset_frame
+    phase_onsets: dict[str, int | None] = {p: onset_frame for p in sorted(new_phases)}
     if cfg.admissibility and onset_frame is not None:
-        phase_onset = _phase_onset(inner, best_s, br_, bad_b, new_phases)
+        phase_onsets = {
+            p: _phase_onset(inner, best_s, br_, bad_b, frozenset({p})) for p in sorted(new_phases)
+        }
+    present = [j for j in phase_onsets.values() if j is not None]
+    phase_onset = min(present) if present else (None if cfg.admissibility else onset_frame)
     # total_bic は**採用経路**の bic を報告する。`best_tb` は僅差帯の基準点 (raw bic 最小) として
     # 走査中ずっと据え置く必要があるので、報告値とは別物 — 単調性 tie-break や結合ゲートで採用 s が
     # 動いたとき、best_tb をそのまま返すと**棄却した別経路の bic** を渡すことになる。③ は
@@ -297,7 +301,7 @@ def select_crossover(
     return _finish(
         "bic_crossover", adopted_tb, dirs, moved,
         crossover_frame=crossover_frame, onset_frame=onset_frame, monotonic=best_mono,
-        bond_gate=bond_gate, phase_onset_frame=phase_onset,
+        bond_gate=bond_gate, phase_onset_frame=phase_onset, phase_onset_frames=phase_onsets,
     )
 
 

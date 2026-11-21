@@ -365,10 +365,8 @@ def test_forced_unconverged_frame_is_not_called_both_bad():
                                    3: _fr(3, 1.0, ("alpha", "ghost"), **ghost)})
     choice = select_crossover(seg, fwd, bwd, CFG)
     assert choice.admissibility == "unconverged" and len(choice.unconverged) == 1
-    from tsumugin.insitu.anchor.engine import unconverged_split
-
     (j,) = choice.unconverged
-    assert unconverged_split(choice) == ([], [j])  # 反対側は許容だった
+    assert choice.nofit_frames == () and choice.forced_frames == (j,)  # 反対側は許容だった
 
 
 def test_rwp_per_frame_reports_moved_frames_even_when_unconverged():
@@ -510,14 +508,13 @@ def test_nan_weight_fraction_is_not_judged():
 
 def test_single_direction_unconverged_is_not_called_forced():
     """片方向区間には反対側の fit が無い → 「許容な側を採れなかった」と言わない。"""
-    from tsumugin.insitu.anchor.engine import unconverged_split
 
     left = _anchor(0, (ALPHA,), {"alpha": CELL_A})
     seg = Segment(left=left, right=None, frame_indices=(1,), one_sided=True)
     fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), size={"alpha": 1.0})})
     choice = select_crossover(seg, fwd, SegmentPass("backward", {}), CFG)
     assert choice.forced_frames == ()
-    assert unconverged_split(choice) == ([1], [])
+    assert choice.nofit_frames == (1,)
 
 
 def test_assemble_path_follows_recorded_directions_or_the_legacy_rule():
@@ -1112,3 +1109,80 @@ def test_appearance_clamp_is_off_with_admissibility_off():
     frames = (_one(0, 1.0), _good_two(1), _good_two(2))
     apps = _collect_appearances(frames, (), frozenset({"alpha"}), {"ghost": 2}, skip_unusable=False)
     assert [a.frame_index for a in apps] == [2]  # 旧挙動
+
+
+
+# --- /code-review 第 11 巡 ---------------------------------------------------------------------
+
+def test_phase_onsets_are_per_phase():
+    """2 つの新相が同じ区間で違うフレームから現れる: 相ごとの onset を記録する (片方の onset を
+    もう片方に流用しない)。"""
+    B = PhaseSpec(structure_path="b.cif", phase_name="beta")
+    left = _anchor(0, (ALPHA,), {"alpha": CELL_A})
+    right = _anchor(4, (ALPHA, GHOST, B), {"alpha": CELL_A, "ghost": CELL_G, "beta": CELL_G})
+    seg = Segment(left=left, right=right, frame_indices=(1, 2, 3))
+    fwd = SegmentPass("forward", {j: _one(j, 3.0) for j in (1, 2, 3)})
+
+    def three(j, g, b):
+        return _fr(j, 1.0, ("alpha", "ghost", "beta"),
+                   wt={"alpha": 1 - g - b, "ghost": g, "beta": b},
+                   wt_esd={"alpha": 0.01, "ghost": 0.001, "beta": 0.001},
+                   size={"alpha": 80.0, "ghost": 80.0, "beta": 80.0}, cells={"alpha": CELL_A, "ghost": CELL_G, "beta": CELL_G})
+
+    bwd = SegmentPass("backward", {
+        1: dataclasses.replace(three(1, 0.3, 0.0), phase_fractions={"alpha": 0.7, "ghost": 0.3, "beta": 0.0}),
+        2: three(2, 0.3, 0.2), 3: three(3, 0.3, 0.3),
+    })
+    choice = select_crossover(seg, fwd, bwd, AnchorConfig(min_weight_fraction=0.0, significance_sigma=0.0))
+    assert choice.onset_frame == 1
+    assert choice.phase_onset_frames == {"beta": 2, "ghost": 1} and choice.phase_onset_frame == 1
+
+
+def test_nano_helper_skips_fixed_size_phases():
+    from tsumugin.insitu.anchor.admissibility import nano_at_every_anchor
+
+    fixed = dataclasses.replace(GHOST, fixed_crystallite_size_nm=3.0)
+    a = dataclasses.replace(_anchor(0, (ALPHA, fixed), {}), crystallite_size_nm={"alpha": 80.0, "ghost": 3.0})
+    assert nano_at_every_anchor((a,), CFG) == frozenset()
+
+
+def _two_new_phases_runner():
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        j = int(frame.axis_value)
+        if len(names) == 1:
+            fr = {"alpha": 1.0}
+        else:  # beta は frame 2 から
+            b = 0.0 if j <= 1 else 0.2
+            fr = {"alpha": 0.7 - b, "ghost": 0.3, "beta": b}
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if len(names) > 1 else 15.0,
+            final_gof=1.0 if len(names) > 1 else 3.0,
+            refined_cells={n: CELL_A for n in names}, validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions=fr, phase_weight_fractions=fr,
+            phase_weight_fraction_esd={n: 0.001 for n in names},
+            crystallite_size_nm={n: {"h0": 80.0} for n in names},
+        )
+    return runner
+
+
+def test_engine_records_onsets_per_phase():
+    from tsumugin.insitu.model import FrameSpec
+
+    B = PhaseSpec(structure_path="b.cif", phase_name="beta")
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+
+    def identifier(frame):
+        j = int(frame.axis_value)
+        return (0.9, (ALPHA,)) if j == 0 else ((0.9, (ALPHA, GHOST, B)) if j == 4 else (0.1, (ALPHA,)))
+
+    ledger = Ledger()
+    res = run_anchored_sequential(frames, [ALPHA], runner=_two_new_phases_runner(), identifier=identifier,
+                                  cfg=AnchorConfig(min_weight_fraction=0.0, significance_sigma=0.0),
+                                  ledger=ledger, save_gpx=False)
+    (row,) = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
+    assert row["phase_onset_frames"] == {"beta": 2, "ghost": 1}
+    assert {a.phase_name: a.frame_index for a in res.appearances} == {"ghost": 1, "beta": 2}

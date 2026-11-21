@@ -344,8 +344,8 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     seen: set[str] = set()
     # 「収束せず」(#290) のフレームは外す — ゴースト相を含みうるので和集合に入れると全フレームに
     #   ゴーストを足す再フィットを勧めてしまう。精密化の失敗の扱いは M9 と同じ (変えない)。
-    usable = [f for f in result.frames if not f.inadmissible]
-    for f in usable:
+    checked = [f for f in result.frames if not f.inadmissible]  # `FrameRietveldResult.usable` とは別物
+    for f in checked:
         for name in f.phase_names:
             if name not in seen:
                 seen.add(name)
@@ -353,14 +353,14 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     union_t = tuple(union)
 
     frames_with_missing: list[tuple[int, tuple[str, ...]]] = []
-    for f in usable:
+    for f in checked:
         present = set(f.phase_names)
         missing = tuple(name for name in union_t if name not in present)
         if missing:
             frames_with_missing.append((f.frame_index, missing))
 
     # 検査できたフレームが無いのに「完全」とは言わない
-    is_complete = not frames_with_missing and (bool(usable) or not result.frames)
+    is_complete = not frames_with_missing and (bool(checked) or not result.frames)
     excluded = [f.frame_index for f in result.frames if f.inadmissible]
     excluded_note = (
         f" (フレーム {excluded} は「収束せず」(#290) のため検査していません —"
@@ -368,7 +368,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
         if excluded else ""
     )
 
-    if not usable and result.frames:
+    if not checked and result.frames:
         recommendation = "検査できるフレームがありません。" + excluded_note
     elif is_complete:
         recommendation = (

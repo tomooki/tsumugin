@@ -397,3 +397,27 @@ def test_anchored_sequential_marks_an_anchor_whose_fit_is_inadmissible():
     by_frame = {a["frame"]: a["inadmissible"] for a in out["anchors"]}
     assert by_frame[0] == [] and by_frame[2] and by_frame[2][0].startswith("size:cubic")
     assert out["frames"][2]["inadmissible"] == by_frame[2]
+
+
+def test_anchored_sequential_exposes_per_phase_onsets():
+    """★#290: 同じ区間で違うフレームから現れる新相の onset を相ごとに出す。"""
+    import dataclasses
+
+    def runner(frame, phases, initial_cells):
+        names = [p.phase_name for p in phases]
+        j = int(frame.axis_value)
+        res = _stub_result(phases)
+        if len(names) == 1:
+            return dataclasses.replace(res, final_gof=3.0, final_rwp=15.0)
+        b = 0.0 if j <= 1 else 0.2
+        fr = {"mono": 0.7 - b, "cubic": 0.3, "tetra": b}
+        return dataclasses.replace(res, phase_fractions=fr, phase_weight_fractions=fr)
+
+    out = anchored_sequential(
+        [_frame(i) for i in range(5)], [_phase("mono"), _phase("cubic"), _phase("tetra")],
+        anchor_table={"0": ["mono"], "4": ["mono", "cubic", "tetra"]},
+        base_phases=[_phase("mono")], runner=runner,
+        anchor_config={"min_weight_fraction": 0.0, "significance_sigma": 0.0},
+    )
+    (c,) = out["crossovers"]
+    assert c["phase_onset_frames"] == {"cubic": 1, "tetra": 2} and c["phase_onset_frame"] == 1

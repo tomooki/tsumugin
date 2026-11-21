@@ -26,7 +26,7 @@ import dataclasses
 
 from .admissibility import frame_inadmissibility, nano_at_every_anchor
 from .extract import AnchorRunner, Identifier, extract_anchors
-from .model import Anchor, AnchorConfig, CrossoverChoice
+from .model import Anchor, AnchorConfig
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
 from .select import assemble_path, select_crossover
 
@@ -66,19 +66,6 @@ def _anchor_inadmissibility(
     """
     specs = {sp.phase_name: sp for sp in anchor.phase_specs}
     return frame_inadmissibility(frame, {}, cfg, specs, significance_phases=frozenset())
-
-
-def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
-    """採用経路の「収束せず」を (許容な fit が無い, 許容な側を採れなかった) に分ける。
-
-    crossover は 1 回しか許されないので、反対側が許容でも採れないフレームがある。それを
-    「どちらも満たさない」と呼ぶと、③ は許容な fit があるフレームまで疑い直すことになる。
-    分類は選定 (`select_crossover`) が記録した ``forced_frames`` に従う (反対側のパスの有無を
-    知っているのは選定だけ — ここで ``rejected`` から再導出すると片方向区間を取り違える)。
-    """
-    forced = set(choice.forced_frames)
-    return (sorted(j for j in choice.unconverged if j not in forced),
-            sorted(j for j in choice.unconverged if j in forced))
 
 
 def _failed_frame(frame: FrameSpec, i: int) -> FrameRietveldResult:
@@ -238,19 +225,13 @@ def _run_anchored_sequential(
     # どのアンカーでも下限未満の相: 真のナノ相か系統的なゴーストかはデータから区別できないので判定は
     #   免除しない (Issue #290 の規則どおり全相 ≥ 下限)。代わりに対処を 1 行で知らせる。
     nano = nano_at_every_anchor(anchors, cfg) if cfg.admissibility else frozenset()
-    nano = frozenset(  # 利用者がサイズを固定した相は判定されないので知らせない
-        n for n in nano
-        if not any(
-            sp.phase_name == n and sp.fixed_crystallite_size_nm is not None
-            for a in anchors for sp in a.phase_specs
-        )
-    )
     if nano:
         warnings.append(
             f"admissibility (#290): 相 {sorted(nano)} は全アンカーで結晶子サイズが"
             f" {cfg.min_crystallite_size_nm:g} nm 未満で、それを含むフレームは「収束せず」になります。"
-            "背景を吸う幅広い山 (ゴースト) でなく**真のナノ相**なら、PhaseSpec.fixed_crystallite_size_nm"
-            " で固定するか anchor_config.min_crystallite_size_nm を下げ、その根拠を報告に書いてください"
+            "背景を吸う幅広い山 (ゴースト) でなく**真のナノ相**なら、anchor_config.min_crystallite_size_nm"
+            " を下げるか (GSAS-II/TOPAS 共通)、TOPAS なら PhaseSpec.fixed_crystallite_size_nm で固定し"
+            " (GSAS-II はこの固定を受け付けない)、その根拠を報告に書いてください"
         )
     for a in anchors:
         reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg)
@@ -285,15 +266,18 @@ def _run_anchored_sequential(
         # 新相の出現として記録する onset は選定が決める (`CrossoverChoice.phase_onset_frame`; 規則は
         #   select の 1 か所)。admissibility=False では crossover の onset と同じ (旧挙動)。
         onset = choice.phase_onset_frame if choice.reason == "bic_crossover" else choice.onset_frame
+        phase_onsets = dict(choice.phase_onset_frames) if choice.reason == "bic_crossover" else {}
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
             "right": seg.right.frame_index if seg.right else None,
             "inner": list(seg.frame_indices), "reason": choice.reason,
             "crossover_frame": choice.crossover_frame, "total_bic": choice.total_bic,
             "onset_frame": choice.onset_frame, "monotonic": choice.monotonic,
-            # 新相の出現として記録した onset (crossover の onset が「収束せず」なら次の収束フレーム;
-            #   appearances[].frame_index と一致する)。crossover の onset_frame とは別に残す。
+            # 新相の出現として記録した onset (相ごとと、その最小)。crossover の onset が「収束せず」なら
+            #   次の使えるフレームへ送られるので onset_frame と別に残す。appearances は系列全体の最初の
+            #   出現なので、先の区間で現れた相ではこれより早いことがある
             "phase_onset_frame": onset,
+            "phase_onset_frames": phase_onsets,
             "bond_gate": choice.bond_gate,
             # #290: 相ごとの admissibility — 採られなかった側を含む非許容フレームと理由、
             #   採用経路に残った「収束せず」のフレーム。③ が「なぜその相集合を採らなかったか」を
@@ -315,7 +299,7 @@ def _run_anchored_sequential(
                 "有意性)。理由は crossovers[].rejected"
             )
         if choice.unconverged:
-            neither, forced = unconverged_split(choice)
+            neither, forced = list(choice.nofit_frames), sorted(choice.forced_frames)
             detail = []
             if neither:
                 detail.append(f"条件を満たす fit が無い: {neither}")
@@ -342,11 +326,13 @@ def _run_anchored_sequential(
                 "(FR-335) の僅差帯で結合妥当な経路が 1 つもありません。bic 最良を保持しましたが、"
                 "**採用経路の構造は物理的に疑わしい** — 相集合そのものを見直してください"
             )
-        if onset is not None and seg.right is not None:
+        if seg.right is not None:
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
             ):
-                onsets[p] = min(onsets.get(p, onset), onset)
+                o = phase_onsets.get(p, onset)  # 相ごとの onset (その相の分率 > 0 の最初)
+                if o is not None:
+                    onsets[p] = min(onsets.get(p, o), o)
 
     # frame 順に組み立て (欠測は失敗フレーム)
     frame_results = tuple(

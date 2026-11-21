@@ -146,6 +146,7 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 #   とき同じ区間の次の使えるフレームへ送られるので onset_frame と違いうる。None =
                 #   区間内に使えるフレームが無い (appearances は後続の使えるフレームから取る)
                 "phase_onset_frame": p.get("phase_onset_frame", p["onset_frame"]),
+                "phase_onset_frames": dict(p.get("phase_onset_frames") or {}),
                 "monotonic": bool(p["monotonic"]),
                 "reason": p["reason"],
                 # FR-335: 結合ゲートの効き ("" 未適用 / kept / moved / no_valid_candidate)。
@@ -209,7 +210,8 @@ def anchored_sequential(
         理由は ``crossovers[].rejected``、admissibility が動かしたフレームは ``moved_frames``、
         採用経路で条件を満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」;
         アンカーフレーム自身も検める) と ``unconverged_frames`` に出る。1 以上の閾値 (百分率の
-        取り違え) は error dict。
+        取り違え) — ``min_weight_fraction`` と ``max_cell_drift`` (分率で書くもの) が 1 以上 — は
+        error dict (``min_crystallite_size_nm`` は nm、``significance_sigma`` は σ の倍数なので対象外)。
         ``max_workers`` (int, 既定 1) で互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に
         回す (#249) — **TOPAS の runner だけ** (結果は逐次とビット同一)。GSAS-II では逐次で回り ``warnings``
         に 1 行出る。未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
