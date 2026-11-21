@@ -434,11 +434,12 @@ def test_a_file_error_on_the_patterns_does_not_drop_the_fit(
     assert leftovers == []
 
 
-def test_rerunning_into_the_same_project_leaves_no_file_of_the_previous_run(
+def test_rerunning_into_the_same_project_overwrites_the_cif_and_reports_only_this_run(
     fake_tc, synthetic_cif, synthetic_data, tmp_path
 ):
-    """同じ ``keep_project`` を回し直す: CIF は同じ名前で上書き (``-1`` を作らない)、前の run の
-    ``fit_h1.txt`` (今回はヒストグラム 1 本) も残さない — 新しい INP/.out の横で別の fit を名乗る。"""
+    """同じ ``keep_project`` を回し直す: CIF は同じ名前で上書き (``-1`` を作らない)。結果の欄は
+    この run のファイルだけを指す (前の run の ``fit_h1.txt`` は利用者のフォルダから消さないが、
+    結果には載らない)。"""
     project = tmp_path / "proj"
     spec = PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")
     fake_tc([(30.0, {}), (30.0, {})])
@@ -452,7 +453,40 @@ def test_rerunning_into_the_same_project_leaves_no_file_of_the_previous_run(
     )
     assert second.exported_cifs["PbSO4"] == first.exported_cifs["PbSO4"]
     assert sorted(p.name for p in project.glob("refined_*")) == ["refined_PbSO4.cif"]
-    assert sorted(p.name for p in project.glob("fit_h*")) == ["fit_h0.txt"]
+    assert second.fit_pattern_paths == (str(project / "fit_h0.txt"),)
+
+
+def test_phases_whose_names_fold_together_do_not_overwrite_each_other(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """大文字小文字だけが違う相名 (Windows は区別しない) でも、別の相の CIF を上書きしない。"""
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [
+            PhaseSpec(structure_path=str(synthetic_cif), phase_name="Abc"),
+            PhaseSpec(structure_path=str(synthetic_cif), phase_name="abc"),
+        ],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    paths = {name: Path(path).name for name, path in result.exported_cifs.items()}
+    assert paths == {"Abc": "refined_Abc.cif", "abc": "refined_abc-1.cif"}
+    assert all(Path(path).is_file() for path in result.exported_cifs.values())
+
+
+def test_a_failed_move_does_not_leave_an_empty_cif_under_the_real_name(tmp_path, monkeypatch):
+    from tsumugin.topas.result_export import _claim
+
+    tmp = tmp_path / "w.partial"
+    tmp.write_text("mine", encoding="ascii")
+
+    def locked(self, target):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    with pytest.raises(PermissionError):
+        _claim(tmp_path, "X", tmp)
+    assert not (tmp_path / "X.cif").exists()
 
 
 def test_export_cif_dir_claims_a_name_another_writer_took_in_between(tmp_path, monkeypatch):

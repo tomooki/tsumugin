@@ -35,7 +35,6 @@ from .instrument import tchz_to_gsas_cw_profile
 from .parse import _NUM, named_refined_esds_from_out
 
 __all__ = [
-    "AXIAL_KEY",
     "collect_pattern_outputs",
     "discard_pattern_outputs",
     "export_refined_cifs",
@@ -43,11 +42,6 @@ __all__ = [
     "source_symops",
     "with_pattern_outputs",
 ]
-
-#: 軸発散のキー (`autorietveld.model.AXIAL_PROFILE_KEY`)。TOPAS の ``Simple_Axial_Model`` は
-#: **フィラメント長 [mm]** で、GSAS の ``SH/L`` (無次元の (S+H)/L) とは量が違う — ``SH/L`` と
-#: 名乗ると GSAS の装置ファイルへ誤って渡る。
-AXIAL_KEY = AXIAL_PROFILE_KEY
 
 _RAW_PREFIX = "ycalc_"
 _FIT_NAME = "fit_h{index}.txt"
@@ -242,7 +236,8 @@ def profile_maps(
             elif axial := _AXIAL.search(stripped):
                 free = not axial.group(1)
                 name = axial.group(2)
-                entries[AXIAL_KEY] = (
+                # 軸発散はフィラメント長 [mm] — GSAS の SH/L (無次元) と名乗らない
+                entries[AXIAL_PROFILE_KEY] = (
                     float(carried.get(name, float(axial.group(3)))),
                     free,
                     esds.get(name) if free else None,
@@ -331,6 +326,7 @@ def export_refined_cifs(
         fail(None, repr(exc))
         return exported
     phases = {phase.phase_name: phase for phase in doc.phases}
+    used: set[str] = set()  # この run が書いた名前 (小文字; overwrite のとき相どうしで衝突させない)
     for spec in specs:
         name = spec.phase_name
         tmp: "Path | None" = None
@@ -376,9 +372,15 @@ def export_refined_cifs(
             write_gsas_cif(structure, tmp, phase_name=name)
             if overwrite:
                 # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
-                #   (古い run の CIF が新しい INP/.out の横に残らない)。
-                path = out_dir / f"{stem_prefix}{sanitize_label(name)}.cif"
+                #   (古い run の同じ相の CIF が新しい INP/.out の横に残らない)。ただし**この run の
+                #   別の相**と同じ名前に畳まれたら (`sanitize_label` の切り詰め・大文字小文字だけの
+                #   違い — Windows は区別しない) ``-1`` … を付ける (別の相の CIF を上書きしない)。
+                stem = sanitize_label(f"{stem_prefix}{name}")
+                path, n = out_dir / f"{stem}.cif", 1
+                while path.name.lower() in used:
+                    path, n = out_dir / f"{stem}-{n}.cif", n + 1
                 tmp.replace(path)
+                used.add(path.name.lower())
             else:
                 path = _claim(out_dir, f"{stem_prefix}{name}", tmp)
             exported[name] = str(path)
@@ -406,5 +408,10 @@ def _claim(directory: Path, stem: str, tmp: Path) -> Path:
                 pass
         except FileExistsError:
             continue  # 見てから確保するまでの間に取られた
-        tmp.replace(candidate)
+        try:
+            tmp.replace(candidate)
+        except BaseException:
+            # 確保した空のファイルを正規の名前で残さない (書きかけの CIF を残さないのと同じ規律)
+            candidate.unlink(missing_ok=True)
+            raise
         return candidate

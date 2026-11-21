@@ -800,8 +800,10 @@ def run_topas_rietveld(
             fit_patterns = (
                 _pattern_io(collect_pattern_outputs, work, doc, best_stage, ledger=ledger) or ()
             )
-        if want_patterns:
-            discard_pattern_outputs(work)  # まとめなかった (受理した段が無い) ときの生の出力も残さない
+        if want_patterns and not fit_patterns:
+            # まとめなかった (受理した段が無い・まとめに失敗した) ときの生の出力も成果物に残さない
+            #   (まとめた場合は `collect_pattern_outputs` 自身が消している)。
+            discard_pattern_outputs(work)
         # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
         #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
         #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。
@@ -847,13 +849,11 @@ def run_topas_rietveld(
             if cif_dir
             else {}
         )
-        if out_project:
-            # 同じプロジェクトを回し直したとき、前の run の CIF / Ycalc を新しい INP/.out の横に残さない。
-            _drop_stale_exports(
-                out_project,
-                keep={*fit_pattern_paths, *(() if export_cif_dir else exported_cifs.values())},
-                cifs=not export_cif_dir,
-            )
+        # ⚠ 同じ ``keep_project`` へ回し直したとき、今回書かなかったファイル (前の run の
+        #   ``stage<N>.*``・ヒストグラムが減った分の ``fit_h<i>.txt`` 等) は残る — 成果物の複製が
+        #   上書きだけをする既存の振る舞い (`_save_project_artifact`)。利用者が名指ししたフォルダの
+        #   ファイルを推測で消すことはしない。結果の欄 (`fit_pattern_paths` / `exported_cifs`) は
+        #   常にこの run のファイルだけを指す。
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
@@ -945,25 +945,6 @@ def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
                 {"step": step.__name__, "error": f"{type(exc).__name__}: {exc}"[:200]},
             )
         return None
-
-
-def _drop_stale_exports(project: str, *, keep: "set[str]", cifs: bool) -> None:
-    """成果物の中の、この run が書いていない計算パターン (と CIF) を消す。
-
-    同じ ``keep_project`` を回し直すと INP/.out は上書きされるが、ヒストグラムの数が減った・
-    今回は書けなかった ``fit_h<i>.txt`` や、相が変わった ``refined_<相>.cif`` は前の run のまま
-    残り、新しい INP/.out の横で別の fit を名乗る。消せないものは放っておく (フィットを落とさない)。
-    """
-    patterns = ["fit_h*.txt", *(["refined_*.cif"] if cifs else [])]
-    kept = {str(Path(path)) for path in keep}
-    for pattern in patterns:
-        for path in Path(project).glob(pattern):
-            if str(path) in kept:
-                continue
-            try:
-                path.unlink()
-            except OSError:
-                pass
 
 
 _PO_EXPANDED_LINE = re.compile(
