@@ -392,3 +392,17 @@ def test_anchored_sequential_bad_anchor_table_is_not_reported_as_a_layer_error(m
                     "cell_layers": _SERIES_LAYERS},
     )
     assert "error" in out and "層" not in out["error"] and "mnoo" in out["error"], out
+
+
+def test_anchored_sequential_out_of_range_anchor_rows_are_not_required_in_layers(monkeypatch):
+    """系列の外のフレームを指す anchor_table の行は精密化されないので、その相を層に必須にしない。"""
+    calls = _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(4)], [_phase("mono"), _phase("cubic"), _phase("tetra")],
+        base_phases=[_phase("mono")],
+        anchor_table={"0": ["mono"], "3": ["mono", "cubic"], "999": ["tetra"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" not in out, out
+    assert calls

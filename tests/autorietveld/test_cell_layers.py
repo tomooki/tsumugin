@@ -522,3 +522,19 @@ def test_documented_box_rule_matches_the_constants():
         text = (root / rel).read_text(encoding="utf-8")
         assert rule in text, rel
         assert re.search(r"反射[^。\n]{0,4}±2 mm", text), rel  # 反射の箱 (s₀ に ±REFLECTION_...)
+
+
+def test_box_does_not_change_with_the_frames_phase_set():
+    """系列でフレームの相集合へ絞っても箱は変わらない — 同じ固定 s₀ がフレームによって通ったり弾かれたりしない。"""
+    stack = CellLayerStack(
+        layers=(CellLayer("win", 0.015, mu_cm=10.0), CellLayer("gap", 3.5, mu_cm=1.0),
+                CellLayer("el", 0.05, phases=("mono", "cubic"), mu_cm=80.0)),
+        radius_mm=280.0, entry_displacement_mm=-8.0, refine_displacement=False,
+    )
+    full = stack.entry_displacement_bounds(True)
+    assert full == pytest.approx((-10.0 + 3.565, 10.0 + 3.515))  # 散乱面 (電極) は 3.5 mm 下流
+    assert "箱" in stack.entry_displacement_problem(True)  # 電極の出射面が -11.565 mm で箱の外
+    for phases in (["mono"], ["cubic"], []):
+        only = stack.restricted_to(phases)
+        assert only.entry_displacement_bounds(True) == pytest.approx(full), phases
+        assert "箱" in only.entry_displacement_problem(True), phases  # 相が抜けても同じ判定

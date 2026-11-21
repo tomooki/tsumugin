@@ -1320,6 +1320,18 @@ def test_sequential_rietveld_cell_layers_with_phase_id_is_an_error_dict(monkeypa
         instrument={"path": "x.instprm", "backend": "topas", "cell_layers": expected},
     )
     assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
+    # runner を注入しても (make_runner(cell_layers=...) を直接渡す) 例外でなく error dict
+    from tsumugin.autorietveld.cell_layers import CellLayerStack
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    injected = make_runner(
+        backend="topas", instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+        geometry=Geometry.DEBYE_SCHERRER, cell_layers=CellLayerStack.from_dict(_FIXED_LAYERS),
+        series_phase_names=["alpha"],
+    )
+    out = sequential_rietveld(frames, initial, phase_id={"elements": ["Ca"]}, runner=injected)
+    assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
     # 同定を無効 (elements 空) にすれば通る
     ok = sequential_rietveld(
         frames, initial, phase_id={"elements": []},

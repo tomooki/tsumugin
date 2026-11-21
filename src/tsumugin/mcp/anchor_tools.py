@@ -189,7 +189,8 @@ def anchored_sequential(
         も同じ意味で効く)。``cell_layers`` (電池セルの層補正, TOPAS 専用) は電極層の ``phases`` に
         ``phases`` の全相を書けば、相集合の違うアンカー/区間それぞれでその相集合だけに補正が掛かる (#289)。
         層に書いてよいのは ``phases`` ∪ ``base_phases`` の相、層に必須なのは ``anchor_table`` が参照する相と
-        ``base_phases`` (catalog の未使用の候補相は層に無くてよい)。外れはどちらも回す前に error dict
+        ``base_phases`` (``base_phases`` を省くと既定相集合 = catalog 全体なので全相が必須。catalog に未使用の
+        候補相を置くなら ``base_phases`` を明示する)。外れはどちらも回す前に error dict
     :param charge_constraint: **FR-318 電気化学制約の JSON spec** (sequential_rietveld と同一形:
         ``config`` + ``targets`` [= ``alkali_budget`` 出力] + ``per_phase_content``)。有効時は
         (1) 単相アンカーで制約有無 A/B → ΔRwp 超過で不可逆容量疑いの警告 + **x₀ 校正の提案**
@@ -248,11 +249,11 @@ def anchored_sequential(
             if anchor_table is None:
                 used = set(names)
             else:
-                # 表は上で検めた (catalog に無い名前は KeyError)。範囲外フレームの行は検められないので
-                # catalog と交わる名前だけを数える。
-                used = {p.phase_name for p in base} | (
-                    {n for row in anchor_table.values() for n in row} & set(catalog)
-                )
+                # 表は上で検めた (catalog に無い名前は KeyError)。範囲外フレームの行は精密化されないので
+                # 数えず、念のため catalog と交わる名前だけを数える。
+                used = {p.phase_name for p in base} | ({
+                    n for k, row in anchor_table.items() if 0 <= int(k) < len(frame_specs) for n in row
+                } & set(catalog))
             runner = _runner_from_instrument(
                 instrument, frame_specs, limits, cc_cfg,
                 series_phase_names=names, layered_phase_names=sorted(used),

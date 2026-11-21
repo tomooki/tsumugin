@@ -305,8 +305,10 @@ LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm"
    `["mono", "cubic", "tetra"]`)。各フレームではそのフレームの相集合にいる相だけに補正が掛かる
    (相集合ごとに `cell_layers` を書き分けない)。層に書いてよいのは `phases` ∪ `base_phases`
    (`anchored_sequential`) / `initial_phases` (`sequential_rietveld`) の相、層に**必須**なのは実際に精密化される
-   相 (`anchor_table` が参照する相と `base_phases` / `initial_phases` の全相)。綴り違い・置き忘れはどちらも
-   回す前に error。相が抜けたフレームで層が空になっても µ は手順 2 の直接指定なので補正は変わらない。
+   相 (`anchor_table` が参照する相と `base_phases` / `initial_phases` の全相。`base_phases` を省くと catalog
+   全体が既定相集合 = 全相が必須)。綴り違い・置き忘れはどちらも回す前に error。**手順 1 の代表フレームの
+   `auto_rietveld` は単発なので層の相とフレームの相の完全一致を要求する** — そこではそのフレームの相だけを
+   層に書き、系列に配るスタックで全相に広げる (s₀・µ は層の相の書き方に依らないのでそのまま移せる)。相が抜けたフレームで層が空になっても µ は手順 2 の直接指定なので補正は変わらない。
    **`phase_id` (新相の自動同定) とは併用できない** — 自動で入る相は層に書けない。出る相が分かっているなら
    `initial_phases` と層に書いておく
 5. **変位の箱** (#295): `entry_displacement_mm` は透過で相のある層の変位 |s_k| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は出発値 ±2 mm) (負側は下流の層厚ぶん狭い)、

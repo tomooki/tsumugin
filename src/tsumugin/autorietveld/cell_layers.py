@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Iterable, Mapping, Sequence
 
@@ -367,6 +367,10 @@ class CellLayerStack:
     entry_displacement_mm: float = 0.0
     refine_displacement: bool = True
     terms: "frozenset[str] | None" = None
+    scattering_layers: "tuple[str, ...] | None" = field(default=None, compare=False, repr=False)
+    """箱 (`entry_displacement_bounds`) を測る散乱層の名前。None = 相のある層。**導出値で直列化しない** —
+    `restricted_to` が絞る前の相のある層を残し、フレームの相集合で箱が変わらないようにする (同じ固定 s₀ が
+    あるフレームでは通り別のフレームでは弾かれる、を作らない)。"""
 
     def __post_init__(self) -> None:
         s = "CellLayerStack"
@@ -429,11 +433,15 @@ class CellLayerStack:
         # s_k − s₀ (符号の規約は `layer_displacements_mm` の 1 か所)。測るのは**散乱する層 (相のある層) の
         # 入射面と出射面**だけ — 電解液・外装などの純吸収体は回折しないので 1 次式の誤差に関わらない。
         entries = self.layer_displacements_mm(True, entry=0.0)
+        scattering = (
+            {layer.name for layer in self.layers if layer.phases}
+            if self.scattering_layers is None else set(self.scattering_layers)
+        )
         offsets = [
             face
-            for layer, entry in zip(self.layers, entries) if layer.phases
+            for layer, entry in zip(self.layers, entries) if layer.name in scattering
             for face in (entry, entry - layer.thickness_mm)
-        ] or [0.0]
+        ] or [0.0]  # 相のある層が無い積み重ね (純吸収体だけ) は s₀ 自体で測る
         lo, hi = -box - min(offsets), box - max(offsets)
         if lo > hi:
             raise ValueError(
@@ -501,7 +509,12 @@ class CellLayerStack:
             if any(p not in keep for p in layer.phases) else layer
             for layer in self.layers
         )
-        return self if layers == self.layers else replace(self, layers=layers)
+        if layers == self.layers:
+            return self
+        scattering = self.scattering_layers
+        if scattering is None:
+            scattering = tuple(layer.name for layer in self.layers if layer.phases)
+        return replace(self, layers=layers, scattering_layers=scattering)
 
     @property
     def phase_layers(self) -> dict[str, int]:
