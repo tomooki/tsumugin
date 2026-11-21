@@ -173,7 +173,7 @@ def check_gsas_cif(path: "str | Path") -> None:
     base = hm.split(":")[0].strip()
     if marked is not None and not by_number and " " not in base and "(" not in hm:
         raise OriginChoiceError(
-            f"H-M 記号 {hm!r} (原点の印付きの詰めた綴り) を GSAS-II は読めず、黙って P 1 に落とします"
+            f"H-M 記号 {hm!r} (原点の印付きの詰めた綴り) を GSAS-II は正しく読めません (黙って P 1 になるか、読み込み自体に失敗します)"
             f" (実測)。記号を空白で区切って (例 'F d -3 m :2') 書くか、_symmetry_Int_Tables_number を"
             f"添えてください。"
         )
