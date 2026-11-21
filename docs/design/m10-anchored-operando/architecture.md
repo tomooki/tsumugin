@@ -105,11 +105,12 @@ k* = argmin_k total_bic(k)            # k ∈ [L, R-1]
 
 - **相ごとの admissibility** (#290, `admissibility.py`, 既定 ON): bic の比較の**前に**、各候補フレームを
   結晶子サイズ ≥ `min_crystallite_size_nm` (5 nm)・格子長のずれ ≤ `max_cell_drift` (軸ごとに区間を挟む
-  アンカーの値の範囲 ±5%)・多相なら各相 wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in)
+  アンカーの値の範囲 ±5%)・多相なら区間の争点の相 (両アンカーに共通でない相) の wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in)
   `validity_passed` で検める。候補 k ごとに採用経路に入る非許容フレームを数え、**最小数の k だけ**を bic
   で比べる (0 で済む経路があれば非許容な経路は勝てない; 結合ゲートの僅差帯もこの集合に限る)。同一相集合
   区間は許容な方向を優先 (採用方向は `CrossoverChoice.directions` に記録し `assemble_path` はそれに従う)、
-  片方向区間は印だけ付ける。アンカーフレーム自身も検める (格子は除く)。採用経路に残った非許容フレームは
+  片方向区間は印だけ付ける。アンカーフレーム自身も検める (サイズと opt-in の validity だけ)。前方/後方パスは
+  非許容の fit を次フレームの warm-start に使わない。採用経路に残った非許容フレームは
   `FrameRietveldResult.inadmissible` (= 「収束せず」) と `CrossoverChoice.unconverged` に載り、
   候補の理由は `CrossoverChoice.rejected` → ledger `m10_segment_choice` → ② `crossovers[].rejected`。
   「収束せず」のフレームは `cell_series`/`fraction_series` (転移推定の入力) から落ち、新相の onset に

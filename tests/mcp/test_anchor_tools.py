@@ -335,6 +335,7 @@ def test_anchored_sequential_exposes_admissibility_rejections():
     assert any(r.startswith("size:cubic") for r in c["rejected"][0]["reasons"])
     assert c["unconverged_frames"] == []
     assert c["moved_frames"] == [1]
+    assert c["forced_frames"] == []
     f1 = out["frames"][1]
     assert f1["phase_names"] == ["mono"]
     assert f1["inadmissible"] == []

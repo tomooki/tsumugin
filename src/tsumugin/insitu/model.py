@@ -544,13 +544,26 @@ class FrameRietveldResult:
         """
         if self.refine_failed:
             return False
-        own = (f"size:{phase}=", f"cell_drift:{phase}.", f"insignificant:{phase}=")
         for reason in self.inadmissible:
-            if reason.startswith(own) or not reason.startswith(
-                ("size:", "cell_drift:", "insignificant:")
-            ):
+            owner = _reason_phase(reason, self.phase_names)
+            if owner is None or owner == phase:
                 return False  # この相の違反か、フレーム全体の違反 (validity_failed 等)
         return True
+
+
+def _reason_phase(reason: str, phase_names: "tuple[str, ...]") -> "str | None":
+    """admissibility の理由が掛かる相名 (フレーム全体の理由なら None)。
+
+    理由は ``size:<相>=`` / ``insignificant:<相>=`` / ``cell_drift:<相>.<a|b|c>=`` の形。相名に
+    ``.``/``=`` を含みうる (``Fe`` と ``Fe.bcc``) ので、**フレームの相名と完全に照合し最長一致**を採る。
+    """
+    best: "str | None" = None
+    for name in phase_names:
+        heads = (f"size:{name}=", f"insignificant:{name}=",
+                 *(f"cell_drift:{name}.{ax}=" for ax in "abc"))
+        if reason.startswith(heads) and (best is None or len(name) > len(best)):
+            best = name
+    return best
 
 
 @dataclass(frozen=True)

@@ -15,10 +15,10 @@ from ...gpxstore import child_context, gpx_context
 from ..engine import _artifact_of
 from .._warmstart import call_runner, seed_fractions
 from ..charge import alkali_fields
-from .admissibility import crystallite_sizes_nm
+from .admissibility import crystallite_sizes_nm, frame_inadmissibility
 from ..model import Cell, ChargeConstraintConfig, FrameRietveldResult, FrameSpec
 from .extract import AnchorRunner
-from .model import Anchor, Segment, SegmentPass
+from .model import Anchor, AnchorConfig, Segment, SegmentPass
 
 __all__ = ["build_segments", "refine_segment_forward", "refine_segment_backward"]
 
@@ -111,6 +111,8 @@ def _run_directional(
     charge_constraint: "ChargeConstraintConfig | None" = None,
     warn_sink: "list[str] | None" = None,
     direction: str = "pass",
+    cfg: "AnchorConfig | None" = None,
+    other: "Anchor | None" = None,
 ) -> dict[int, FrameRietveldResult]:
     """アンカーの相集合/セル/**相分率**を初期値に order 順で warm-start 逐次精密化する。
 
@@ -119,11 +121,22 @@ def _run_directional(
     9 フレームが seed に**厳密に**張り付き (Rwp は 8.4-8.5% と平凡なので統計量には出ない)、うち 6 連続が
     tetragonal ドーム頂点の直前にあった。種はアンカーの `phase_fractions`、以降は直前フレームの精密化
     分率。分率を持たない runner (3 引数スタブ) には渡らない (`call_runner` が縮退, 非破壊)。
+
+    **非許容の fit から引き継がない** (#290, ``cfg`` が与えられたとき): 格子が暴走した/ゴースト相を
+    持つ fit を次フレームの出発値にすると、1 枚の破綻がパスの残り全部へ伝わる。失敗フレームと
+    同じく据え置く (直近の許容な fit から出発する)。判定は選定 (`select`) と同じ規則 (区間の両
+    アンカーの格子・争点の相の有意性)。
     """
     phases: tuple[PhaseSpec, ...] = anchor.phase_specs
     names = anchor.phase_names
     warm: dict[str, Cell] = dict(anchor.refined_cells)
     warm_fracs = seed_fractions(anchor.phase_fractions, names)
+    specs = {sp.phase_name: sp for sp in phases}
+    other_cells = dict(other.refined_cells) if other is not None else None
+    contested = (
+        frozenset(anchor.phase_names) ^ frozenset(other.phase_names)
+        if other is not None else frozenset()
+    )
     out: dict[int, FrameRietveldResult] = {}
     for j in order:
         # 【採られなかった方向の fit も残す (規定 2026-08-20)】: 前方/後方は**相集合が違う**
@@ -132,6 +145,10 @@ def _run_directional(
             res = call_runner(runner, frames[j], phases, dict(warm), warm_fracs)
         fr = _frame_result(res, frames[j], j, names, charge_constraint, warn_sink)
         out[j] = fr
+        if cfg is not None and frame_inadmissibility(
+            fr, anchor.refined_cells, cfg, specs, other_cells, contested
+        ):
+            continue  # 非許容の fit を warm-start の種にしない (失敗フレームと同じ規律)
         if not fr.refine_failed:
             # 次フレームへ引き継ぎ (warm-start)。失敗フレームは据え置き (M9 逐次と同じ規律)。
             if fr.refined_cells:
@@ -144,6 +161,7 @@ def refine_segment_forward(
     seg: Segment, frames: "list[FrameSpec] | tuple[FrameSpec, ...]", runner: AnchorRunner,
     charge_constraint: "ChargeConstraintConfig | None" = None,
     warn_sink: "list[str] | None" = None,
+    cfg: "AnchorConfig | None" = None,
 ) -> SegmentPass:
     """区間内側を左アンカーの相集合/セルで前方 (L→R, 昇順) に warm-start 逐次精密化する。
 
@@ -157,7 +175,7 @@ def refine_segment_forward(
         direction="forward",
         results=_run_directional(
             seg.left, order, frames, runner, charge_constraint, warn_sink,
-            direction="forward",
+            direction="forward", cfg=cfg, other=seg.right,
         ),
     )
 
@@ -166,6 +184,7 @@ def refine_segment_backward(
     seg: Segment, frames: "list[FrameSpec] | tuple[FrameSpec, ...]", runner: AnchorRunner,
     charge_constraint: "ChargeConstraintConfig | None" = None,
     warn_sink: "list[str] | None" = None,
+    cfg: "AnchorConfig | None" = None,
 ) -> SegmentPass:
     """区間内側を右アンカーの相集合/セルで後方 (R→L, 降順) に warm-start 逐次精密化する。
 
@@ -179,6 +198,6 @@ def refine_segment_backward(
         direction="backward",
         results=_run_directional(
             seg.right, order, frames, runner, charge_constraint, warn_sink,
-            direction="backward",
+            direction="backward", cfg=cfg, other=seg.left,
         ),
     )

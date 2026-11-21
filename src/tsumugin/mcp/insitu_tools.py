@@ -71,7 +71,7 @@ _SEQ_CSV_COMMON_COLUMNS = [
 #: 相ごと列の**後ろ**に置く列 (#249: TOPAS の成果物と使ったエンジン)。TOPAS の fit は .gpx ではなく
 #: ディレクトリに残るので `gpx_path` 列だけだと TOPAS の系列は全行が空欄になる。末尾に足すのは、
 #: 既存の列 (相ごと列を含む) の位置をずらさないため — 位置で読む下流を壊さない。
-_SEQ_CSV_TRAILING_COLUMNS = ["project_path", "backend"]
+_SEQ_CSV_TRAILING_COLUMNS = ["project_path", "backend", "inadmissible"]
 #: 相ごと列の接尾辞。``refined_cells``/``cell_esd`` は (a,b,c,α,β,γ) の先頭 3 (a,b,c) のみを
 #: CSV へ出す (M2 Trajectory と同じ設計裁量 — 角度 σ は CSV 列を肥大させないため JSON 側で見る)。
 #: M2 の ``sigma_source``/lifecycle 3 列 (birth_frame/death_frame/confidence) は含めない —
@@ -159,7 +159,11 @@ def _seq_csv_row(fd: Mapping[str, object], phase_refs: Sequence[str]) -> list[st
                 _seq_csv_num_cell(weight_esd.get(ref)),  # type: ignore[union-attr]
             ]
         )
-    row.extend(str(fd.get(key, "") or "") for key in _SEQ_CSV_TRAILING_COLUMNS)
+    for key in _SEQ_CSV_TRAILING_COLUMNS:
+        value = fd.get(key, "") or ""
+        if key == "inadmissible":  # #290 「収束せず」の理由 (空 = 違反なし)。理由は | 区切り
+            value = _SEQ_CSV_REASONS_DELIMITER.join(str(r) for r in value)  # type: ignore[union-attr]
+        row.append(str(value))
     return row
 
 

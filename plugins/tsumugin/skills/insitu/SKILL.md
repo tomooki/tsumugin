@@ -413,7 +413,7 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 |---|---|---|
 | `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm。`PhaseSpec.fixed_crystallite_size_nm` で固定した相は判定しない (意図したナノ相) |
 | `max_cell_drift` | 0.05 | 格子長 a,b,c が**軸ごとに**区間を挟む 2 つのアンカーの値の範囲 (±5%) に入る |
-| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 多相なら各相の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
+| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の**争点の相** (両アンカーに共通でない相) の重量分率が > 1 wt% かつ > 3·esd (esd が `null` の相は下限だけ)。両アンカーが確定した相 (系列を通じた微量不純物) とアンカー自身は有意性で落とさない。`min_weight_fraction` は **wt% 基準 (Scale ではない)** — 下の `auto_freeze_minor_cells` (Scale 基準) と座標系が違う |
 | `require_frame_validity` | false | `validity_passed` も課す (#210)。`check_validity` は格子を CIF 値と比べるので operando では既定 OFF |
 | `admissibility` | true | false で旧挙動 (BIC だけ) |
 
@@ -431,6 +431,9 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 - 格子のずれは**軸ごとに**区間を挟むアンカーの値の範囲 [min, max] ± 5% から測る (区間内の正当な伸縮は両端の間にある; 異方的な変化の途中も許容)。端点区間
   (最初/最後のアンカーの外) は片方しか無いので、そこで格子が 5% 以上正当に動く系列はアンカーを足す。
 - 閾値は**分率**で書く (`0.01` = 1 wt%)。1 以上は百分率の取り違えとして error dict になる。
+- 前方/後方パスは非許容の fit から次フレームへ引き継がない (直近の許容な fit から出発する)。
+  `crossovers[].forced_frames` = 「収束せず」のうち反対側のパスは許容だった (crossover 1 回の制約)
+  フレーム。`write_sequential_csv` の CSV には末尾に `inadmissible` 列 (理由の `|` 区切り) が付く。
 - **真の相でも弾かれることがある**: 発散した fit (サイズが下限クランプ 1 nm・mustrain 負) は相が実在
   しても非許容になる (合成データで実測)。そのときの対処は閾値を緩めることではなく、レシピ (サイズ/歪の
   解放順・`bound_size_strain`) や出発値を直すこと。真に 5 nm 未満のナノ相を扱うなら

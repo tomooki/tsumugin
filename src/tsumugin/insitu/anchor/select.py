@@ -129,8 +129,9 @@ def select_crossover(
 
     # --- #290 相ごとの admissibility (比較の前に掛ける) ---
     specs = _anchor_specs(seg)
-    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, specs, cfg)
-    bad_b = _inadmissible(br_, inner, seg.right, seg.left, specs, cfg)
+    contested = _contested_phases(seg)
+    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, specs, cfg, contested)
+    bad_b = _inadmissible(br_, inner, seg.right, seg.left, specs, cfg, contested)
     rejected = tuple(
         {"frame": j, "direction": d, "reasons": list(bad[j])}
         for j in inner
@@ -267,15 +268,22 @@ def select_crossover(
     # `crossovers[].total_bic` で相数選定を検算すると教わっているため、食い違うと検算が狂う。
     adopted_tb = cands[best_s][1]
     dirs = {j: ("forward" if idx < best_s else "backward") for idx, j in enumerate(inner)}
-    # admissibility が動かしたフレーム = raw bic 最良 (raw_s) と admissibility の選択 (adm_s) の間。
-    # 結合ゲートがその後に動かした分は bond_gate が報告する (ここには数えない)。
-    lo, hi = sorted((raw_s, adm_s))
-    moved = tuple(inner[lo:hi])
+    # admissibility が動かしたフレーム = 最終の方向が raw bic 最良 (raw_s) と違い、かつその違いが
+    # admissibility の選択 (adm_s) に由来するもの。結合ゲートが動かした分は bond_gate が報告する。
+    moved = _moved_frames(inner, raw_s, adm_s, best_s)
     return _finish(
         "bic_crossover", adopted_tb, dirs, moved,
         crossover_frame=crossover_frame, onset_frame=onset_frame, monotonic=best_mono,
         bond_gate=bond_gate,
     )
+
+
+def _moved_frames(inner: "list[int]", raw_s: int, adm_s: int, best_s: int) -> "tuple[int, ...]":
+    """admissibility が方向を変えたフレーム: 最終 (best_s) が raw bic 最良 (raw_s) と違い、その違いが
+    admissibility の選択 (adm_s) に由来するもの (= 2 つの区間の共通部分)。結合ゲートの移動は除く。"""
+    adm_lo, adm_hi = sorted((raw_s, adm_s))
+    fin_lo, fin_hi = sorted((raw_s, best_s))
+    return tuple(inner[max(adm_lo, fin_lo):min(adm_hi, fin_hi)])
 
 
 def _best_candidate(
@@ -304,15 +312,25 @@ def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
     return specs
 
 
+def _contested_phases(seg: Segment) -> "frozenset[str]":
+    """区間の争点の相 = 両アンカーに共通でない相 (有意性を検める相)。片側区間は争点なし。"""
+    left = frozenset(seg.left.phase_names) if seg.left is not None else None
+    right = frozenset(seg.right.phase_names) if seg.right is not None else None
+    if left is None or right is None:
+        return frozenset()
+    return left ^ right
+
+
 def _inadmissible(
     results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
     other: "Anchor | None", specs: "Mapping[str, PhaseSpec]", cfg: AnchorConfig,
+    contested: "frozenset[str]" = frozenset(),
 ) -> "dict[int, tuple[str, ...]]":
     """パスの各フレームの非許容理由 (空タプル = 許容)。格子は区間のどちらかのアンカーから測る。"""
     start_cells = dict(start.refined_cells) if start is not None else {}
     other_cells = dict(other.refined_cells) if other is not None else None
     return {
-        j: frame_inadmissibility(results[j], start_cells, cfg, specs, other_cells)
+        j: frame_inadmissibility(results[j], start_cells, cfg, specs, other_cells, contested)
         for j in inner if j in results
     }
 

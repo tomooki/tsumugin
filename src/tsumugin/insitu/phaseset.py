@@ -339,9 +339,9 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     """
     union: list[str] = []
     seen: set[str] = set()
-    # 「収束せず」(#290) のフレームはゴースト相を含みうる — 和集合に入れると全フレームにゴーストを
-    #   足す再フィットを勧めてしまう。基準からも検査対象からも外す。
-    usable = [f for f in result.frames if not f.inadmissible]
+    # 失敗と「収束せず」(#290) のフレームは外す (共有の述語 `usable`) — 後者はゴースト相を含みうるので
+    #   和集合に入れると全フレームにゴーストを足す再フィットを勧め、前者は相集合を持たない。
+    usable = [f for f in result.frames if f.usable]
     for f in usable:
         for name in f.phase_names:
             if name not in seen:
@@ -477,11 +477,7 @@ def flag_nonmonotonic_fraction(
         (単一ドーム = 1 turning point までは正常とみなす)
     :returns: `NonMonotonicReport` (`fractions` に判定した Scale 系列を含む)
     """
-    # 「収束せず」(#290) のフレームの分率 (ゴースト相) を turning point に数えない。失敗フレームの
-    #   扱い (分率 0 として入る) は従来どおり。
-    fractions = tuple(
-        float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames if not f.inadmissible
-    )
+    fractions = tuple(float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames)
 
     if len(fractions) < 3:
         return NonMonotonicReport(

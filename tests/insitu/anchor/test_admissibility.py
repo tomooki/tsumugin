@@ -556,7 +556,7 @@ def test_phaseset_and_repair_ignore_unconverged_frames():
 
 
 def test_phaseset_detectors_skip_unconverged_frames():
-    """張り付き/凍結/振動の検出器は「収束せず」のフレームを数えない (失敗フレームと同じ扱い)。"""
+    """張り付き/凍結の検出器は「収束せず」のフレームを数えない (失敗フレームと同じ扱い)。"""
     from tsumugin.insitu.model import SequentialRietveldResult
     from tsumugin.insitu.phaseset import (
         flag_frozen_fraction_frames,
@@ -578,4 +578,102 @@ def test_phaseset_detectors_skip_unconverged_frames():
     zig = [two(0, 0.1), dataclasses.replace(two(1, 0.6), inadmissible=bad), two(2, 0.12),
            dataclasses.replace(two(3, 0.7), inadmissible=bad), two(4, 0.14)]
     report = flag_nonmonotonic_fraction(SequentialRietveldResult(frames=tuple(zig)), "ghost")
-    assert report.fractions == (0.1, 0.12, 0.14) and report.turning_points == 0
+    # 振動の検出器は fractions をフレームと 1:1 に返す契約なので「収束せず」も落とさない
+    # (③ が値をフレームへ対応付ける)。そのフレームは inadmissible で既に可視。
+    assert len(report.fractions) == len(zig)
+
+
+# --- /code-review 第 3 巡 ----------------------------------------------------------------------
+
+def test_persistent_minor_phase_in_both_anchors_is_not_judged_for_significance():
+    """両アンカーが確定した 0.6 wt% の不純物は有意性で落とさない (落とすと全フレームが収束せず)。"""
+    left = _anchor(1, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
+    right = _anchor(4, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
+    seg = Segment(left=left, right=right, frame_indices=(2, 3))
+    minor = {j: _fr(j, 1.0, ("alpha", "ghost"), wt={"alpha": 0.994, "ghost": 0.006},
+                    wt_esd={"alpha": 0.003, "ghost": 0.003}) for j in (2, 3)}
+    choice = select_crossover(seg, SegmentPass("forward", minor), SegmentPass("backward", minor), CFG)
+    assert choice.rejected == () and choice.unconverged == {}
+
+
+def test_contested_phase_is_still_judged_for_significance():
+    """区間の争点の相 (片方のアンカーにしか無い) は有意性で検める。"""
+    inner = [2]
+    seg = _seg(inner)
+    weak = _fr(2, 1.0, ("alpha", "ghost"), wt={"alpha": 0.995, "ghost": 0.005},
+               wt_esd={"alpha": 0.001, "ghost": 0.001})
+    choice = select_crossover(seg, SegmentPass("forward", {2: _one(2, 2.0)}),
+                              SegmentPass("backward", {2: weak}), CFG)
+    assert any(x.startswith("insignificant:ghost") for r in choice.rejected for x in r["reasons"])
+
+
+def test_anchor_is_not_judged_for_significance():
+    from tsumugin.insitu.anchor.engine import _anchor_inadmissibility
+
+    a = Anchor(frame_index=0, axis_value=0.0, phase_specs=(ALPHA, GHOST),
+               refined_cells={"alpha": CELL_A, "ghost": CELL_G}, rwp=9.0, gof=1.0,
+               phase_weight_fractions={"alpha": 0.995, "ghost": 0.005},
+               phase_weight_fraction_esd={"alpha": 0.001, "ghost": 0.001},
+               crystallite_size_nm={"alpha": 80.0, "ghost": 80.0})
+    assert _anchor_inadmissibility(a, CFG) == ()
+    small = dataclasses.replace(a, crystallite_size_nm={"alpha": 80.0, "ghost": 2.0})
+    assert _anchor_inadmissibility(small, CFG)[0].startswith("size:ghost")
+
+
+def test_failed_refinement_is_not_an_admissibility_violation():
+    failed = _fr(1, 1.0, ("alpha",), failed=True, size={"alpha": 1.0})
+    assert frame_inadmissibility(failed, {}, CFG) == ()
+
+
+def test_non_finite_lattice_is_a_drift_violation():
+    fr = _fr(1, 1.0, ("alpha",), cells={"alpha": (float("nan"), 10.0, 10.0, 90.0, 90.0, 90.0)})
+    (reason,) = frame_inadmissibility(fr, {"alpha": CELL_A}, CFG)
+    assert reason.startswith("cell_drift:alpha.a")
+
+
+def test_phase_usable_matches_phase_names_exactly():
+    fr = dataclasses.replace(
+        _fr(1, 1.0, ("Fe", "Fe.bcc")), inadmissible=("cell_drift:Fe.bcc.a=3.1 vs anchors 2.87 (tol 5%)",)
+    )
+    assert fr.phase_usable("Fe") and not fr.phase_usable("Fe.bcc")
+    # 相名の一方が他方の接頭辞 + "=" でも最長一致で帰属させる
+    amb = dataclasses.replace(_fr(1, 1.0, ("A=B", "A")), inadmissible=("size:A=B=2nm<5nm",))
+    assert amb.phase_usable("A") and not amb.phase_usable("A=B")
+
+
+def test_moved_frames_exclude_bond_gate_moves():
+    from tsumugin.insitu.anchor.select import _moved_frames
+
+    inner = [10, 11, 12, 13, 14]
+    # raw=5 (全前方)、admissibility が 3 へ、結合ゲートが 4 へ戻した → 方向が変わったのは inner[4] だけ
+    assert _moved_frames(inner, 5, 3, 4) == (14,)
+    assert _moved_frames(inner, 0, 2, 2) == (10, 11)
+    assert _moved_frames(inner, 2, 2, 4) == ()
+
+
+def test_pass_does_not_warm_start_from_an_inadmissible_fit():
+    """格子が暴走したフレームの次は、直近の許容な fit から出発する (破綻をパスの残りへ伝えない)。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.anchor.segment import refine_segment_forward
+    from tsumugin.insitu.model import FrameSpec
+
+    seen: dict[int, tuple] = {}
+    runaway = (11.5, 11.5, 11.5, 90.0, 90.0, 90.0)
+
+    def runner(frame, phases, initial_cells):
+        j = int(frame.axis_value)
+        seen[j] = tuple(initial_cells["alpha"])
+        cell = runaway if j == 2 else tuple(initial_cells["alpha"])
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0, final_gof=1.0, refined_cells={"alpha": cell},
+            validity=ValidityReport(passed=True), n_obs=2000, phase_fractions={"alpha": 1.0},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    seg = Segment(left=_anchor(1, (ALPHA,), {"alpha": CELL_A}), right=_anchor(4, (ALPHA,), {"alpha": CELL_A}),
+                  frame_indices=(2, 3))
+    refine_segment_forward(seg, frames, runner, cfg=CFG)
+    assert seen[3] == CELL_A  # 暴走した frame 2 の格子 (11.5) から出発しない
+    refine_segment_forward(seg, frames, runner)  # cfg なし = 旧挙動 (引き継ぐ)
+    assert seen[3] == runaway

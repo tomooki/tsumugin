@@ -55,15 +55,19 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
 
 
 def _anchor_inadmissibility(anchor: Anchor, cfg: AnchorConfig) -> tuple[str, ...]:
-    """アンカーフレーム自身の admissibility (#290)。格子はアンカー自身が基準なので検めない。
+    """アンカーフレーム自身の admissibility (#290)。結晶子サイズ (と opt-in の validity) だけ。
 
     アンカーは区間の出発値であり、ゴースト相がアンカーの相集合に入っていると区間ではなく
-    **アンカーフレームそのもの**に残る (区間側の検査だけでは素通りする)。
+    **アンカーフレームそのもの**に残る (区間側の検査だけでは素通りする)。格子はアンカー自身が
+    基準なので検めない。有意性も検めない — アンカーの相集合は確定 (同定 or `anchor_table`) の
+    判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
     if anchor.fallback and not anchor.rwp < float("inf"):
         return ()
     specs = {sp.phase_name: sp for sp in anchor.phase_specs}
-    return frame_inadmissibility(_anchor_frame_result(anchor), {}, cfg, specs)
+    return frame_inadmissibility(
+        _anchor_frame_result(anchor), {}, cfg, specs, significance_phases=frozenset()
+    )
 
 
 def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
@@ -252,7 +256,7 @@ def _run_anchored_sequential(
         seg_, direction = task
         sink: list[str] = []  # タスクごとに集めて入力の順で合流する (警告の順を逐次と同じにする)
         refine = refine_segment_forward if direction == "forward" else refine_segment_backward
-        return refine(seg_, frames, runner, charge_constraint, sink), sink
+        return refine(seg_, frames, runner, charge_constraint, sink, cfg=cfg), sink
 
     # 区間の前方/後方パスはそれぞれアンカーから出発する独立な逐次 → 区間 × 方向で並列にできる。
     tasks = [(seg, direction) for seg in segments for direction in ("forward", "backward")]
@@ -280,6 +284,7 @@ def _run_anchored_sequential(
             ],
             "unconverged_frames": sorted(choice.unconverged),
             "moved_frames": list(choice.moved_frames),
+            "forced_frames": list(choice.forced_frames),
         })
         span = f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]"
         if choice.moved_frames:

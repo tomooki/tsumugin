@@ -150,6 +150,8 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 ],
                 "unconverged_frames": list(p.get("unconverged_frames", ())),
                 "moved_frames": list(p.get("moved_frames", ())),
+                # unconverged のうち反対側のパスは許容だった (crossover 1 回の制約で採れなかった)
+                "forced_frames": list(p.get("forced_frames", ())),
             })
     return anchors, crossovers
 

@@ -15,7 +15,10 @@
 2. **格子長のずれ** ≤ ``max_cell_drift`` (**軸ごとに**区間を挟むアンカーの値の範囲から — 区間内で
    正当に伸縮する格子は両端のアンカーの間にあるので、出発アンカーだけを基準にすると長い区間で健全な
    フレームまで落とす)
-3. **多相なら各相が有意**: 重量分率 > ``min_weight_fraction`` かつ > ``significance_sigma``·esd
+3. **多相なら争点の相が有意**: 重量分率 > ``min_weight_fraction`` かつ > ``significance_sigma``·esd。
+   検めるのは区間の両アンカーに共通**でない**相だけ (``significance_phases``) — 両アンカーが確定した
+   相は、系列を通じて 1 wt% 未満の不純物でも有意性で落とさない (落とすと全フレームが「収束せず」に
+   なる)
 4. (opt-in) ``validity_passed``
 
 観測量が無いもの (サイズを返さない runner・重量分率の無いスタブ・出発格子の無い相) は**判定しない**
@@ -71,6 +74,7 @@ def frame_inadmissibility(
     cfg: "AnchorConfig",
     specs: "Mapping[str, PhaseSpec] | None" = None,
     other_cells: "Mapping[str, Cell] | None" = None,
+    significance_phases: "frozenset[str] | None" = None,
 ) -> tuple[str, ...]:
     """フレームが満たさない admissibility 条件を理由文字列の列で返す (空 = 許容)。
 
@@ -78,13 +82,15 @@ def frame_inadmissibility(
     :param start_cells: そのパスの出発値 (パスを始めたアンカーの精密化格子)
     :param other_cells: 区間の反対側のアンカーの精密化格子 (None = 無い)。格子長が軸ごとに両アンカーの
         値の範囲 ± ``max_cell_drift`` に入れば許容 (区間内の正当な伸縮は両アンカーの間にある)
+    :param significance_phases: 有意性を検める相 (None = 全相)。M10 は区間の争点の相 (両アンカーに
+        共通でない相) だけを渡す
     :param cfg: 閾値 (`AnchorConfig.admissibility` が False なら常に空)
     :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る; None なら固定なしとみなす)
     """
-    if not cfg.admissibility:
+    if not cfg.admissibility or fr.refine_failed:
+        # 精密化の失敗は admissibility の違反ではない (``refine_failed`` で既に可視。ここで理由に
+        # すると「相集合を見直せ」と誤った指示を出す)
         return ()
-    if fr.refine_failed:
-        return ("refine_failed",)
     reasons: list[str] = []
     specs = specs or {}
     multi = len(fr.phase_names) > 1
@@ -111,7 +117,8 @@ def frame_inadmissibility(
                 )
         # 3. 多相の有意性 (重量分率)
         wt = float(fr.phase_weight_fractions.get(name, math.nan))
-        if multi and math.isfinite(wt):  # 非有限 (未算出) は判定しない
+        contested = significance_phases is None or name in significance_phases
+        if multi and contested and math.isfinite(wt):  # 非有限 (未算出) は判定しない
             esd = fr.phase_weight_fraction_esd.get(name)
             if cfg.min_weight_fraction > 0 and not wt > cfg.min_weight_fraction:
                 reasons.append(
@@ -143,9 +150,11 @@ def _drift(
     for k, label in enumerate(_LENGTHS):
         bases = [float(r[k]) for r in refs if r[k] and math.isfinite(float(r[k]))]
         val = float(cell[k])
-        if not bases or not math.isfinite(val):
+        if not bases:
             continue
         lo, hi = min(bases), max(bases)
+        if not math.isfinite(val):  # 非有限へ発散した格子は暴走そのもの
+            return label, val, lo, hi
         if val < lo * (1.0 - tol) or val > hi * (1.0 + tol):
             return label, val, lo, hi
     return None
