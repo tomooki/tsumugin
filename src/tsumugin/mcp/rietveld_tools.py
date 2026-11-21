@@ -209,8 +209,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             phase: {hkey: finite_or_none(v) for hkey, v in per_hist.items()}
             for phase, per_hist in (result.crystallite_size_nm or {}).items()
         },
-        # 【相ごとの装置プロファイル (#294, TOPAS)】: TOPAS は TCHZ を相ごとに持つ。全相で同じ値の
-        #   ときだけ ``hist_profile`` にも U,V,W,X,Y (GSAS の語彙と単位) が並ぶ。軸発散は
+        # 【相ごとの装置プロファイル (#294, TOPAS)】: TOPAS は TCHZ を相ごとに持つ。単相の fit は
+        #   ``hist_profile`` に、多相の fit はここにだけ U,V,W,X,Y (GSAS の語彙と単位) が並ぶ。軸発散は
         #   ``hist_profile[i].Simple_Axial_Model`` [mm] (GSAS の SH/L とは別の量)。
         "phase_profile": {
             phase: {

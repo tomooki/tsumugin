@@ -328,7 +328,7 @@ def profile_maps(
             for name, found in phase_entries.items():
                 if not found:
                     continue
-                # 相ごとの値にも解放の印と esd を付ける (相で値が違うときはここにしか無い —
+                # 相ごとの値にも解放の印と esd を付ける (多相ではここにしか無い —
                 #   値だけでは「精密化値」と「固定した種」を区別できず出版できない)
                 per_phase.setdefault(name, {})[hkey] = {k: v for k, (v, _, _) in found.items()}
                 per_phase_refined.setdefault(name, {})[hkey] = {

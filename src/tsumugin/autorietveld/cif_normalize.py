@@ -303,7 +303,7 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
 
     if su is None or not math.isfinite(su) or su <= 0.0 or not math.isfinite(value):
         return None
-    exact = Decimal(repr(su))
+    exact = Decimal(str(float(su)))  # numpy の float64 でも (repr は 'np.float64(…)' になる)
     exponent = exact.adjusted()
     def units_at(places: int) -> int:
         return int(exact.scaleb(places).quantize(Decimal(1), rounding=ROUND_HALF_UP))

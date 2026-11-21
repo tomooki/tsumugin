@@ -1607,7 +1607,7 @@ class AutoRietveldResult:
     #   キーが食い違い一致判定・claims が組にできない; 同じ値を 2 か所に置かない)。
     phase_profile: Mapping[str, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
     #: `phase_profile` と同じ配置の解放の印と esd (`hist_profile_refined` / `hist_profile_esd` と同じ
-    #: 意味; esd は 2 状態 ``>0`` / ``None``)。相で値が違うときは相ごとの値がここにしか無いので、
+    #: 意味; esd は 2 状態 ``>0`` / ``None``)。多相の fit では相ごとの値がここにしか無いので、
     #: 値だけでは「精密化値」と「固定した種」が区別できない (esd を伴わない値は出版できない)。
     phase_profile_refined: Mapping[str, Mapping[str, Mapping[str, bool]]] = field(
         default_factory=dict

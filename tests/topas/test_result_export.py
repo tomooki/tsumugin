@@ -72,6 +72,14 @@ def test_named_refined_esds_reads_the_esd_of_refined_values_only():
     assert "mvw_wt_P" not in esds, "MVW の報告値をパラメータと読んだ"
 
 
+def test_an_msvc_non_finite_esd_is_not_read_as_one():
+    """tc.exe (MSVC) の ``1.#QNAN`` / ``1.#INF`` の先頭 ``1`` を esd 1.0 と読まない (`_LIMIT_` は従来どおり)。"""
+    esds = named_refined_esds_from_out(
+        "r_wp 8\n pku0_P 0.0123`_1.#QNAN0 pkv0_P 0.5`_0.01 ze0 -0.012`_0.0004_LIMIT_MIN_-0.5\n"
+    )
+    assert esds == {"pku0_P": None, "pkv0_P": 0.01, "ze0": 0.0004}
+
+
 def test_an_exactly_zero_esd_is_not_a_determined_value():
     """``value`_0`` (境界張り付き・縮退) を「誤差 0 で決まった」と読まない (esd は >0 / None)。"""
     esds = named_refined_esds_from_out("r_wp 8\n pkw0_P 0.0021`_0 pku0_P 0.001`_0.0\n")

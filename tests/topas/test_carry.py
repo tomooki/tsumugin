@@ -120,6 +120,35 @@ def test_a_cubic_block_is_carried_and_its_origin_stays_fixed_on_release():
     assert "k00 !po_P_h0_c00" in _po_line_with_coefficients(line, True)
 
 
+def test_a_diverged_orientation_coefficient_surfaces_as_nan_not_the_previous_value():
+    """#294: 選択配向の係数は名前付きの値と違い、.out の係数ブロックを**そのまま**持ち越す — 発散した
+    係数 (nan) は前段の値で埋まらず NaN として結果に出て、固定値へ渡さないよう警告される。"""
+    import math
+
+    from tsumugin.topas import engine as eng
+    from tsumugin.topas.parse import named_refined_esds_from_out
+    from tsumugin.topas.result_export import ProfileMaps
+
+    doc = _doc(extras=(
+        "PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm { k00 !po_P_h0_c00 1.00000 "
+        "k41 po_P_h0_c41 0.16809 k61 po_P_h0_c61 0.18924 } )",
+    ))
+    out = _OUT + (
+        "      PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm {\n"
+        "\t\t\tk00   !po_P_h0_c00  1.00000\n"
+        "\t\t\tk41   po_P_h0_c41   nan`\n"
+        "\t\t\tk61   po_P_h0_c61   0.2`_0.01\n"
+        "\t\t\t} ) \n"
+    )
+    doc, _ = carry_refined_values(doc, out)
+    orientation, _ = eng._series_fixed_values(doc, named_refined_esds_from_out(out))
+    coefficients = orientation["P"]["h0"]["coefficients"]
+    assert math.isnan(coefficients["k41"]), "発散した係数が前段の値 (0.16809) で報告された"
+    assert coefficients["k61"] == 0.2
+    warnings = eng._diverged_value_warnings(ProfileMaps((), (), (), {}, {}, {}), {}, orientation)
+    assert warnings and "P.h0.preferred_orientation.k41" in warnings[0]
+
+
 def test_series_fixed_orientation_of_a_cubic_phase_drops_the_origin():
     """結果の ``preferred_orientation`` は ``k00`` を載せない — `FixedPreferredOrientation` へそのまま渡せる形。"""
     from tsumugin.autorietveld.model import FixedPreferredOrientation
