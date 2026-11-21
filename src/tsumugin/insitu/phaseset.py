@@ -494,12 +494,16 @@ def flag_nonmonotonic_fraction(
     judged = tuple(v for v, f in zip(fractions, result.frames) if f.usable)
 
     if len(judged) < 3:
+        excluded = len(fractions) - len(judged)
         return NonMonotonicReport(
             phase_name=phase_name,
             turning_points=0,
             flagged=False,
             fractions=fractions,
-            reason="フレーム数が 3 未満のため振動判定を行いません。",
+            reason=(
+                f"使えるフレーム (失敗/「収束せず」の {excluded} 枚を除く) が 3 未満のため振動判定を"
+                "行いません。" if excluded else "フレーム数が 3 未満のため振動判定を行いません。"
+            ),
         )
 
     turning_points = _count_turning_points(judged, min_amplitude)

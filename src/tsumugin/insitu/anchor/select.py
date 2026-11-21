@@ -111,7 +111,6 @@ def _bond_ok_frame(
 def select_crossover(
     seg: Segment, fwd: SegmentPass, bwd: SegmentPass, cfg: AnchorConfig = AnchorConfig(),
     bond_checker: "BondChecker | None" = None,
-    nano_phases: "frozenset[str]" = frozenset(),
 ) -> CrossoverChoice:
     """区間の前方/後方パスから採用経路 (crossover) を決める。
 
@@ -129,8 +128,8 @@ def select_crossover(
         return CrossoverChoice(None, float("inf"), reason="empty")
 
     # --- #290 相ごとの admissibility (比較の前に掛ける) ---
-    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg, nano_phases)
-    bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg, nano_phases)
+    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg)
+    bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg)
     # 経路選定で「使えない」= 非許容 **または精密化の失敗**。失敗は admissibility の理由には
     #   しない (refine_failed で既に可視) が、失敗した fit を収束した fit より優先してはならない。
     unfit_f = {j: bool(bad_f.get(j)) or fr_[j].refine_failed for j in inner if j in fr_}
@@ -209,20 +208,12 @@ def select_crossover(
     fb = [frame_bic(fr_[j], cfg) for j in inner]
     bb = [frame_bic(br_[j], cfg) for j in inner]
     m = len(inner)
-    # 使えないフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** — 足す順序を
-    #   変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
-    pre_bad_f = [0]
-    for j in inner:
-        pre_bad_f.append(pre_bad_f[-1] + (1 if unfit_f.get(j) else 0))
-    suf_bad_b = [0] * (m + 1)
-    for k in range(m - 1, -1, -1):
-        suf_bad_b[k] = suf_bad_b[k + 1] + (1 if unfit_b.get(inner[k]) else 0)
-    pre_fail_f = [0]
-    for j in inner:
-        pre_fail_f.append(pre_fail_f[-1] + (1 if fr_[j].refine_failed else 0))
-    suf_fail_b = [0] * (m + 1)
-    for k in range(m - 1, -1, -1):
-        suf_fail_b[k] = suf_fail_b[k + 1] + (1 if br_[inner[k]].refine_failed else 0)
+    # 使えない/失敗のフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** —
+    #   足す順序を変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
+    pre_bad_f = _prefix_counts([bool(unfit_f.get(j)) for j in inner])
+    suf_bad_b = _suffix_counts([bool(unfit_b.get(j)) for j in inner])
+    pre_fail_f = _prefix_counts([fr_[j].refine_failed for j in inner])
+    suf_fail_b = _suffix_counts([br_[j].refine_failed for j in inner])
     cands: list[tuple[int, float, bool]] = []
     n_bad: list[int] = []
     n_fail: list[int] = []
@@ -303,6 +294,22 @@ def select_crossover(
     )
 
 
+def _prefix_counts(flags: "list[bool]") -> "list[int]":
+    """``out[s]`` = 先頭 s 個のうち真の数 (長さ len+1)。"""
+    out = [0]
+    for f in flags:
+        out.append(out[-1] + (1 if f else 0))
+    return out
+
+
+def _suffix_counts(flags: "list[bool]") -> "list[int]":
+    """``out[s]`` = s 番目以降のうち真の数 (長さ len+1)。"""
+    out = [0] * (len(flags) + 1)
+    for k in range(len(flags) - 1, -1, -1):
+        out[k] = out[k + 1] + (1 if flags[k] else 0)
+    return out
+
+
 def _moved_frames(inner: "list[int]", raw_s: int, adm_s: int, best_s: int) -> "tuple[int, ...]":
     """admissibility が方向を変えたフレーム: 最終 (best_s) が raw bic 最良 (raw_s) と違い、その違いが
     admissibility の選択 (adm_s) に由来するもの (= 2 つの区間の共通部分)。結合ゲートの移動は除く。"""
@@ -340,12 +347,12 @@ def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
 
 def _inadmissible(
     results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
-    other: "Anchor | None", cfg: AnchorConfig, nano_phases: "frozenset[str]" = frozenset(),
+    other: "Anchor | None", cfg: AnchorConfig,
 ) -> "dict[int, tuple[str, ...]]":
     """パスの各フレームの非許容理由 (空タプル = 許容)。"""
     if start is None:
         return {}
-    judge = pass_judge(start, other, cfg, nano_phases)
+    judge = pass_judge(start, other, cfg)
     return {j: judge(results[j]) for j in inner if j in results}
 
 

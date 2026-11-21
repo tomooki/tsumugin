@@ -767,7 +767,10 @@ def test_appearance_is_judged_per_frame():
     other = dataclasses.replace(_good_two(1), inadmissible=("size:alpha=2nm<5nm",))
     failed = dataclasses.replace(_good_two(1), refine_failed=True)
     assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), failed, _good_two(2)), (),
-                                                        frozenset({"alpha"}), {})] == [1]  # 旧挙動
+                                                        frozenset({"alpha"}), {})] == [2]
+    assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), failed, _good_two(2)), (),
+                                                        frozenset({"alpha"}), {},
+                                                        skip_unusable=False)] == [1]  # 旧挙動 (off)
     own = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
     assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), other, _good_two(2)), (),
                                                         frozenset({"alpha"}), {})] == [2]
@@ -876,8 +879,11 @@ def test_oscillation_ignores_failed_frames_too():
 
 # --- /code-review 第 7 巡 ----------------------------------------------------------------------
 
-def test_established_nanophase_does_not_sink_the_segment():
-    """2 つ以上のアンカーが確立したナノ相は区間で size を課さない。確立していなければ課す。"""
+def test_nanophase_is_not_exempted_by_anchor_count():
+    """両アンカーが 3 nm と見ていても size を課す (系統的なゴーストもどのアンカーにも現れうるので、
+    アンカーの数では真のナノ相と区別できない)。真のナノ相は固定サイズか下限の変更で扱う。"""
+    from tsumugin.insitu.anchor.admissibility import nano_at_every_anchor
+
     def anc(frame, size):
         a = _anchor(frame, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
         return dataclasses.replace(a, crystallite_size_nm={"alpha": 80.0, "ghost": size})
@@ -885,18 +891,14 @@ def test_established_nanophase_does_not_sink_the_segment():
     nano = {j: _fr(j, 1.0, ("alpha", "ghost"), wt={"alpha": 0.7, "ghost": 0.3},
                    wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 3.0})
             for j in (2, 3)}
-    from tsumugin.insitu.anchor.admissibility import established_nano_phases
-
     seg = Segment(left=anc(1, 3.0), right=anc(4, 3.2), frame_indices=(2, 3))
-    est = established_nano_phases((seg.left, seg.right), CFG)
-    assert est == frozenset({"ghost"})
-    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG,
-                              nano_phases=est)
-    assert choice.rejected == ()
-    one = Segment(left=anc(1, 60.0), right=anc(4, 3.2), frame_indices=(2, 3))
-    assert established_nano_phases((one.left, one.right), CFG) == frozenset()  # 1 つだけ = ゴーストと区別不能
-    choice = select_crossover(one, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
+    assert nano_at_every_anchor((seg.left, seg.right), CFG) == frozenset({"ghost"})
+    assert nano_at_every_anchor((anc(1, 60.0), seg.right), CFG) == frozenset()
+    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
     assert {r["direction"] for r in choice.rejected} == {"forward", "backward"}
+    relaxed = AnchorConfig(min_crystallite_size_nm=2.0)
+    assert select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano),
+                            relaxed).rejected == ()
 
 
 def test_admissibility_off_reproduces_the_old_choice_with_failed_frames():
@@ -950,7 +952,7 @@ def test_ghost_in_a_single_anchor_is_flagged_everywhere():
     assert all(res.frames[j].phase_names == ("alpha",) for j in (1, 2, 3))  # 区間はゴーストを採らない
 
 
-def test_nanophase_in_every_anchor_does_not_flag_the_anchors():
+def test_nanophase_in_every_anchor_is_flagged_with_guidance():
     from tsumugin.autorietveld.model import AutoRietveldResult
     from tsumugin.autorietveld.validity import ValidityReport
     from tsumugin.insitu.model import FrameSpec
@@ -967,8 +969,8 @@ def test_nanophase_in_every_anchor_does_not_flag_the_anchors():
     res = run_anchored_sequential(frames, [ALPHA], runner=runner,
                                   identifier=lambda f: (0.9 if int(f.axis_value) in (0, 4) else 0.1, (ALPHA,)),
                                   save_gpx=False)
-    assert all(fr.inadmissible == () for fr in res.frames)
-    assert any("確立したナノ相" in w for w in res.warnings)
+    assert all(fr.inadmissible for fr in res.frames)  # 黙って通さない
+    assert any("全アンカーで結晶子サイズ" in w and "fixed_crystallite_size_nm" in w for w in res.warnings)
 
 
 def test_inadmissible_round_trip_accepts_the_csv_string_form():
@@ -987,3 +989,47 @@ def test_phase_set_completion_says_which_frames_it_did_not_look_at():
     ghost = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
     report = suggest_phase_set_completion(SequentialRietveldResult(frames=(_one(0, 1.0), ghost, _one(2, 1.0))))
     assert report.is_complete and "[1]" in report.recommendation and "検査していません" in report.recommendation
+
+
+# --- /code-review 第 9 巡 ----------------------------------------------------------------------
+
+def test_later_segment_onset_does_not_override_an_earlier_appearance():
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+
+    frames = (_one(0, 1.0), _good_two(1), _good_two(2))
+    apps = _collect_appearances(frames, (), frozenset({"alpha"}), {"ghost": 2})
+    assert [a.frame_index for a in apps] == [1]
+
+
+def test_discontinuity_ignores_triples_with_a_failed_neighbour():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.repair import detect_discontinuities
+
+    def two(j, g):
+        return dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
+
+    failed = dataclasses.replace(_fr(1, 1.0, ("alpha", "ghost"), failed=True), phase_fractions={})
+    seq = SequentialRietveldResult(frames=(two(0, 0.4), failed, two(2, 0.4), two(3, 0.4)))
+    flagged = {d.frame_index for d in detect_discontinuities(seq) if "fraction_deviation" in d.reasons}
+    assert flagged == {1}  # 失敗した自身は従来どおり修復の対象。隣 (frame 2) を空の分率で疑わない
+
+
+def test_oscillation_reason_says_frames_were_excluded():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import flag_nonmonotonic_fraction
+
+    bad = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
+    seq = SequentialRietveldResult(frames=(_good_two(0), bad, dataclasses.replace(bad, frame_index=2),
+                                           _good_two(3)))
+    report = flag_nonmonotonic_fraction(seq, "ghost")
+    assert len(report.fractions) == 4 and "2 枚を除く" in report.reason
+
+
+def test_csv_row_joins_the_reasons():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.mcp.insitu_tools import _seq_csv_header, _seq_csv_row, seq_result_to_dict
+
+    bad = dataclasses.replace(_good_two(0), inadmissible=("size:ghost=2nm<5nm", "validity_failed"))
+    fd = seq_result_to_dict(SequentialRietveldResult(frames=(bad,)))["frames"][0]
+    header, row = _seq_csv_header(["alpha"]), _seq_csv_row(fd, ["alpha"])
+    assert row[header.index("inadmissible")] == "size:ghost=2nm<5nm|validity_failed"

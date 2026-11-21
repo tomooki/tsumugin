@@ -190,12 +190,10 @@ def detect_discontinuities(
         if med is not None and (not math.isfinite(f.rwp) or f.rwp > med + rwp_delta):
             reasons.append("rwp_local_median")
 
-        # 「収束せず」(#290) が絡む三つ組は分率の逸脱を見ない (ゴースト相の分率で近傍平均を歪めない;
-        #   そのフレームは inadmissible で既に可視)。遠くの使えるフレームまで近傍を広げると、
-        #   長い「収束せず」の区間をまたいで転移の前後を平均してしまうので広げない
-        if 0 < i < n - 1 and not (
-            f.inadmissible or frames[i - 1].inadmissible or frames[i + 1].inadmissible
-        ):
+        # 分率の逸脱は「収束せず」(#290) の自身を見ず、隣が使えない (失敗 = 分率が空・「収束せず」=
+        #   ゴースト相を含みうる) なら近傍平均を作らない (共有の述語 `usable`)。遠くの使えるフレームまで
+        #   近傍を広げると、長い使えない区間をまたいで転移の前後を平均してしまうので広げない
+        if 0 < i < n - 1 and not f.inadmissible and frames[i - 1].usable and frames[i + 1].usable:
             left, right = frames[i - 1], frames[i + 1]
             names = set(f.phase_fractions) | set(left.phase_fractions) | set(right.phase_fractions)
             for name in sorted(names):

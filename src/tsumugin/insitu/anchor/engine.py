@@ -24,7 +24,7 @@ from ..model import (
 )
 import dataclasses
 
-from .admissibility import established_nano_phases, frame_inadmissibility
+from .admissibility import frame_inadmissibility, nano_at_every_anchor
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig, CrossoverChoice
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
@@ -56,7 +56,6 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
 
 def _anchor_inadmissibility(
     anchor: Anchor, frame: FrameRietveldResult, cfg: AnchorConfig,
-    nano_phases: "frozenset[str]" = frozenset(),
 ) -> tuple[str, ...]:
     """アンカーフレーム自身の admissibility (#290)。結晶子サイズ (と opt-in の validity) だけ。
 
@@ -66,9 +65,7 @@ def _anchor_inadmissibility(
     判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
     specs = {sp.phase_name: sp for sp in anchor.phase_specs}
-    return frame_inadmissibility(
-        frame, {}, cfg, specs, significance_phases=frozenset(), size_exempt=nano_phases
-    )
+    return frame_inadmissibility(frame, {}, cfg, specs, significance_phases=frozenset())
 
 
 def unconverged_split(choice: "CrossoverChoice") -> "tuple[list[int], list[int]]":
@@ -238,17 +235,18 @@ def _run_anchored_sequential(
     # frame_index → FrameRietveldResult (アンカー + 採用内側フレーム)
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
     # #290: アンカーフレーム自身も検める (ゴーストがアンカーの相集合に入ると区間側では見えない)
-    # 2 つ以上のアンカーが下限未満と見ている相 = 確立したナノ相 (アンカーにも区間にも size を課さない)。
-    #   1 つのアンカーにだけ nm 級で入った相はゴーストと区別できないので課す。
-    nano = established_nano_phases(anchors, cfg) if cfg.admissibility else frozenset()
+    # どのアンカーでも下限未満の相: 真のナノ相か系統的なゴーストかはデータから区別できないので判定は
+    #   免除しない (Issue #290 の規則どおり全相 ≥ 下限)。代わりに対処を 1 行で知らせる。
+    nano = nano_at_every_anchor(anchors, cfg) if cfg.admissibility else frozenset()
     if nano:
         warnings.append(
-            f"admissibility (#290): 相 {sorted(nano)} は 2 つ以上のアンカーで結晶子サイズが"
-            f" {cfg.min_crystallite_size_nm:g} nm 未満のため、確立したナノ相として size の下限を"
-            "課しません。意図したナノ相なら PhaseSpec.fixed_crystallite_size_nm で固定してください"
+            f"admissibility (#290): 相 {sorted(nano)} は全アンカーで結晶子サイズが"
+            f" {cfg.min_crystallite_size_nm:g} nm 未満で、それを含むフレームは「収束せず」になります。"
+            "背景を吸う幅広い山 (ゴースト) でなく**真のナノ相**なら、PhaseSpec.fixed_crystallite_size_nm"
+            " で固定するか anchor_config.min_crystallite_size_nm を下げ、その根拠を報告に書いてください"
         )
     for a in anchors:
-        reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg, nano)
+        reasons = _anchor_inadmissibility(a, assembled[a.frame_index], cfg)
         if not reasons:
             continue
         assembled[a.frame_index] = dataclasses.replace(
@@ -274,7 +272,7 @@ def _run_anchored_sequential(
     for seg in segments:
         (fwd, fwd_warnings), (bwd, bwd_warnings) = next(passes), next(passes)
         warnings.extend((*fwd_warnings, *bwd_warnings))
-        choice = select_crossover(seg, fwd, bwd, cfg, nano_phases=nano)
+        choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
         # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
@@ -354,7 +352,9 @@ def _run_anchored_sequential(
     )
 
     # 新相 appearances: 最終経路で非 base 相が初めて現れるフレーム (crossover onset を優先)
-    appearances = _collect_appearances(frame_results, anchors, base_names, onsets)
+    appearances = _collect_appearances(
+        frame_results, anchors, base_names, onsets, skip_unusable=cfg.admissibility
+    )
 
     all_names: list[str] = []
     for fr in frame_results:
@@ -377,6 +377,7 @@ def _run_anchored_sequential(
 def _collect_appearances(
     frame_results: "tuple[FrameRietveldResult, ...]", anchors: "tuple[Anchor, ...]",
     base_names: "frozenset[str]", onsets: "dict[str, int]",
+    skip_unusable: bool = True,
 ) -> "list[PhaseAppearance]":
     """非 base 相ごとに、最終経路で初めて有意分率で現れるフレームを onset として記録する。"""
     appearances: list[PhaseAppearance] = []
@@ -385,15 +386,17 @@ def _collect_appearances(
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
-            if fr.inadmissible:
-                # #290: 「収束せず」のフレームを出現の根拠にしない。判定は**フレーム単位** —
-                #   出現の根拠は相分率 (> 0) で、分率は相間で正規化されるので別の相の違反でも汚れる。
-                #   精密化の失敗の扱いは旧来どおり (admissibility=False で旧挙動)
+            if skip_unusable and not fr.usable:
+                # #290: 使えない (「収束せず」か失敗) フレームを出現の根拠にしない。判定は**フレーム
+                #   単位** — 出現の根拠は相分率 (> 0) で、分率は相間で正規化されるので別の相の違反でも
+                #   汚れる。admissibility=False では旧挙動 (skip_unusable=False)
                 continue
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue
             seen.add(nm)
-            onset = onsets.get(nm, fr.frame_index)
+            # crossover の onset は**この最初の出現より後ろにはしない** (後の区間の onset が先の区間の
+            #   出現を上書きしない; 先の区間で onset が送れずに None になった場合など)
+            onset = min(onsets.get(nm, fr.frame_index), fr.frame_index)
             onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr
             appearances.append(PhaseAppearance(
                 phase_name=nm, frame_index=onset, axis_value=onset_fr.axis_value,

@@ -161,8 +161,9 @@ def _seq_csv_row(fd: Mapping[str, object], phase_refs: Sequence[str]) -> list[st
         )
     for key in _SEQ_CSV_TRAILING_COLUMNS:
         value = fd.get(key, "") or ""
-        if key == "inadmissible":  # #290 「収束せず」の理由 (空 = 違反なし)。理由は | 区切り
-            value = _SEQ_CSV_REASONS_DELIMITER.join(str(r) for r in value)  # type: ignore[union-attr]
+        # 列の値が列 (``inadmissible`` = #290 の理由) なら ``changepoint_reasons`` と同じ | 区切り
+        if isinstance(value, (list, tuple)):
+            value = _SEQ_CSV_REASONS_DELIMITER.join(str(r) for r in value)
         row.append(str(value))
     return row
 
