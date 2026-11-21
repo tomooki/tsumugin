@@ -382,7 +382,8 @@ def _save_project_artifact(
                 if ledger is not None:
                     ledger.append(
                         "m12_fit_pattern_error",
-                        {"path": str(target), "error": "利用者の同名ファイルがあるので複製しません"},
+                        {"path": str(target),
+                         "error": "利用者の同名ファイル (または読めない — ロック) があるので複製しません"},
                     )
                 continue
             try:
@@ -952,9 +953,13 @@ def run_topas_rietveld(
         #   歯抜けを返さない (ヒストグラム順の索引がずれる): 1 本でも保存できなければ空。
         saved_patterns = [_in_project(path, out_project, skipped_copies) for path in fit_patterns]
         if fit_patterns and not all(saved_patterns) and out_project:
+            # 成果物の中は 2 つの run の計算パターンが混ざりうる — どれがこの run のものかを名指す
+            copied = sorted(Path(p).name for p in saved_patterns if p)
             export_failures.append(
-                "計算パターンを成果物へ複製できません (開かれている・利用者の同名ファイルがある): "
+                "計算パターンを成果物へ複製できません (開かれている/読めない・利用者の同名ファイル): "
                 + ", ".join(sorted(skipped_copies & {Path(p).name for p in fit_patterns}))
+                + (f" — 成果物の中の {', '.join(copied)} はこの run のもの (組にして使わないこと)"
+                   if copied else "")
             )
         fit_pattern_paths = tuple(saved_patterns) if all(saved_patterns) else ()
         if pattern_notes and fit_pattern_paths:
