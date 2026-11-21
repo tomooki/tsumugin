@@ -1053,7 +1053,8 @@ def check_series_cell_layers(cell_layers: "CellLayerStack | None") -> None:
 
 
 def check_series_layer_phases(
-    cell_layers: "CellLayerStack | None", series_phase_names: "Sequence[str] | None"
+    cell_layers: "CellLayerStack | None", series_phase_names: "Sequence[str] | None",
+    layered_phase_names: "Sequence[str] | None" = None,
 ) -> None:
     """系列の層の相を系列全体の相名に対して検める (#289)。
 
@@ -1064,8 +1065,13 @@ def check_series_layer_phases(
     それまでに回したアンカー/区間の精密化が無駄になる。規則そのものは単発の入口と共有する
     (`topas.cell_layers.layer_phase_problems`)。
 
+    ``layered_phase_names`` は「層に属していなければならない相」(既定 = ``series_phase_names`` 全部)。
+    既存の系列の修復 (`repair_frames`) では、層に書いてよい相 (入力の全相) と実際に精密化される相
+    (系列で使われた相) が違うので分けて渡す。
+
     :raises ValueError: ``cell_layers`` があるのに ``series_phase_names`` が無い / 裸の文字列
-    :raises TopasInputError: 層の相が ``series_phase_names`` に無い / 系列の相がどの層にも属さない
+    :raises TopasInputError: 層の相が ``series_phase_names`` に無い / ``layered_phase_names`` の相が
+        どの層にも属さない
     """
     if cell_layers is None:
         return
@@ -1082,7 +1088,15 @@ def check_series_layer_phases(
     from ..errors import TopasInputError
     from ..topas.cell_layers import layer_phase_problems
 
-    problems = layer_phase_problems(cell_layers, series_phase_names)
+    if isinstance(layered_phase_names, str):
+        raise ValueError(f"layered_phase_names は相名のリストである必要があります: {layered_phase_names!r}")
+    allowed = set(series_phase_names)
+    required = allowed if layered_phase_names is None else set(layered_phase_names)
+    # 照合する相 = required ∪ (層の相 ∩ allowed): 層の相が allowed の外なら「存在しない相」、required が
+    # どの層にも無ければ「属していません」。層にいてよい未使用の相 (allowed − required) は必須にしない。
+    problems = layer_phase_problems(
+        cell_layers, required | (set(cell_layers.phase_layers) & allowed)
+    )
     if problems:
         raise TopasInputError(
             "cell_layers の指定を受け付けられません (系列の全相に対する検査) — " + "; ".join(problems)
@@ -1122,6 +1136,7 @@ def make_runner(
     fixed_zero_deg: "float | None" = None,
     cell_layers: "CellLayerStack | None" = None,
     series_phase_names: "Sequence[str] | None" = None,
+    layered_phase_names: "Sequence[str] | None" = None,
 ) -> Runner:
     """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ + 系列で固定する量。
 
@@ -1148,7 +1163,8 @@ def make_runner(
       **相の出入りする系列** (#289): 電極層には系列の全相を書いてよく、各フレームではそのフレームの
       相集合にいる相だけを層に残す (`CellLayerStack.restricted_to`)。層の相の綴り違いはフレームごとには
       検出できない (「このフレームにいないだけ」と区別できない) ので、``series_phase_names`` (系列で
-      使いうる全相名) に対して**作る時点で**検める。``cell_layers`` を渡すときは必須
+      使いうる全相名) に対して**作る時点で**検める。``cell_layers`` を渡すときは必須。
+      ``layered_phase_names`` (既定 = 全部) は層に属していなければならない相 (`check_series_layer_phases`)
 
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
     :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
@@ -1184,7 +1200,7 @@ def make_runner(
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
     check_series_cell_layers(cell_layers)
-    check_series_layer_phases(cell_layers, series_phase_names)
+    check_series_layer_phases(cell_layers, series_phase_names, layered_phase_names)
     if cell_layers is not None:
         # 光学系ごとの箱 (#295) も回す前に (反射の ±2 mm は光学系を知るここでしか掛けられない)。
         from ..autorietveld.model import Geometry

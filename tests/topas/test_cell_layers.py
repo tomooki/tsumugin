@@ -293,3 +293,10 @@ def test_reflection_keeps_the_narrow_displacement_box(tmp_path):
     reflection = _spec(_stack(), geometry=Geometry.BRAGG_BRENTANO)
     released = apply_stage(_apply(tmp_path, reflection)[0], RefinementStage("S", {"cell_displacement": True}))
     assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()
+
+
+def test_apply_refuses_a_start_value_outside_the_box(tmp_path):
+    """入口の検査を通らずに `apply_cell_layers` を呼んでも、TOPAS の min/max の外の出発値は書かない。"""
+    spec = _spec(_stack(entry_displacement_mm=3.6), geometry=Geometry.BRAGG_BRENTANO)
+    with pytest.raises(TopasInputError, match="反射"):
+        _apply(tmp_path, spec)

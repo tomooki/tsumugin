@@ -1252,9 +1252,10 @@ def test_repair_frames_on_the_same_engine_proceeds(monkeypatch):
 
 
 def test_repair_frames_cell_layers_check_only_the_phases_the_series_used(monkeypatch):
-    """``phases`` が系列で使っていない候補相を含んでも、層の検査は系列で使った相に対して行う (#289)。
+    """層に書いてよい相 = 入力の全相、層に必須の相 = 系列で使った相 (#289)。
 
-    repair は相を名前で引くだけなので余分な相は無害 — 層に属さない未使用の相で修復が止まってはならない。
+    repair は相を名前で引くだけなので余分な相は無害 — 層に属さない未使用の相 (beta) で止まらず、
+    `anchored_sequential` と同じ書き方 (系列で一度も出なかった gamma も層に書く) も受ける。
     """
     captured: dict[str, object] = {}
 
@@ -1265,15 +1266,30 @@ def test_repair_frames_cell_layers_check_only_the_phases_the_series_used(monkeyp
     monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
     monkeypatch.setattr("tsumugin.insitu.engine._xrdml_to_xye", lambda src, dst: None)
     result, frames, phases = _repair_inputs()
-    extra = PhaseSpec(structure_path="beta.cif", phase_name="beta").to_dict()
+    extra = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n).to_dict() for n in ("beta", "gamma")]
     layers = {
         "radius_mm": 280, "entry_displacement_mm": 0.5, "refine_displacement": False,
-        "layers": [{"name": "el", "thickness_mm": 0.05, "phases": ["alpha"], "mu_cm": 80.0}],
+        "layers": [{"name": "el", "thickness_mm": 0.05, "phases": ["alpha", "gamma"], "mu_cm": 80.0}],
     }
     out = repair_frames(
-        result, frames, [*phases, extra], two_theta_limits=[2.0, 18.0],
+        result, frames, [*phases, *extra], two_theta_limits=[2.0, 18.0],
         instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
                     "cell_layers": layers},
     )
     assert "error" not in out, out
     assert captured["layers"].phase_layers == {"alpha": 0}
+
+
+def test_repair_frames_cell_layers_still_catch_a_misspelled_layer_phase(monkeypatch):
+    monkeypatch.setattr("tsumugin.insitu.engine._xrdml_to_xye", lambda src, dst: None)
+    result, frames, phases = _repair_inputs()
+    layers = {
+        "radius_mm": 280, "entry_displacement_mm": 0.5, "refine_displacement": False,
+        "layers": [{"name": "el", "thickness_mm": 0.05, "phases": ["alpha", "gama"], "mu_cm": 80.0}],
+    }
+    out = repair_frames(
+        result, frames, phases, two_theta_limits=[2.0, 18.0],
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": layers},
+    )
+    assert out["error_type"] == "TopasInputError" and "gama" in out["error"], out

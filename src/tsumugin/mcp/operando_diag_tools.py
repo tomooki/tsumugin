@@ -630,7 +630,10 @@ def repair_frames(
             run = runner
         elif instrument is not None:
             run = _runner_from_instrument(
-                instrument, frame_specs, limits, series_phase_names=sorted(used)
+                instrument, frame_specs, limits,
+                # 層に書いてよい相 = 入力の全相 (anchored_sequential と同じ層の書き方を受ける)、
+                # 層に必須の相 = 系列で実際に精密化される相 (未使用の候補相で修復を止めない; #289)
+                series_phase_names=sorted(known), layered_phase_names=sorted(used),
             )
         else:
             run = _default_gsas_runner(SequentialConfig(two_theta_limits=limits))

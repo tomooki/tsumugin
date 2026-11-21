@@ -441,6 +441,19 @@ def test_entry_displacement_bounds_follow_the_optics():
     assert replace(grazing, entry_displacement_mm=-1.9).entry_displacement_problem(True) == ""
 
 
+def test_a_stack_too_thick_for_the_box_is_reported():
+    """全層の変位が箱に収まる s₀ が無い積み重ねは理由付きで止める (負側を旧 ±2 mm に留める抜け道は無い)。"""
+    thick = CellLayerStack(
+        layers=(CellLayer("win", 3.0, mu_cm=1.0), CellLayer("gap", 3.0, mu_cm=1.0), CellLayer("el", 0.05, mu_cm=1.0)),
+        radius_mm=280.0, incidence_deg=15.0,  # box = max(10·sin15°, 2) = 2.59 mm < 層厚 6 mm / 2
+    )
+    with pytest.raises(ValueError, match="厚すぎ"):
+        thick.entry_displacement_bounds(True)
+    window = replace(thick, layers=thick.layers[1:])  # 3 mm: s₀ = 0 では最下流が -3 mm で箱の外
+    lo, hi = window.entry_displacement_bounds(True)
+    assert lo == pytest.approx(3.0 - 2.5882, abs=1e-3) and window.entry_displacement_problem(True) != ""
+
+
 def test_refined_value_at_the_box_edge_reads_back():
     """TOPAS が箱の端に張り付けた s₀ (``%.8f``) を系列の固定値へ戻しても弾かない。"""
     stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0, incidence_deg=60.0)

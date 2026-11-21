@@ -85,6 +85,7 @@ sequential_rietveld(
 | `two_theta_limits=[2.4, 18.0]` | 30°→18° で **369s→8s** かつ収束改善 |
 | 少数相のセル凍結 (`PhaseSpec.refine_cell=False` / `instrument["auto_freeze_minor_cells"]=0.2`) | 解放すると計量相関で発散・分率崩壊 |
 | `warm_start_fractions=True` (tool の kwarg) | 分率が初期値に張り付くフレームを是正 (#82) |
+| `instrument["cell_layers"]` (TOPAS 専用, 電池セルの層補正) | 系列は代表フレームで決めた s₀・µ の固定値だけを受ける (`insitu` skill 1‴)。**電極層の `phases` には系列の全相を書く** (#289: 各フレームでその相集合だけに補正が掛かる)。層の相は `phases` の名前と一致させる (綴り違い・置き忘れは回す前に error)。`phase_id` (自動同定) とは併用不可。**修復 (`repair_frames`) も同じ `cell_layers` を渡す** — 層に書いてよいのは `phases` の相、層に必須なのは系列で使った相 (未使用の候補相は層に無くてよい)。s₀ の箱は透過で全層の \|s_k\| ≤ max(10·sinω, 2) mm・反射 ±2 mm (#295) |
 | `instrument["backend"]="topas"` (#249) | 系列全体を TOPAS で回す。GSAS の系列結果がエンジン依存でないかの検算用 (NaK 754 枚で結論一致・K 量 0.06-0.08 / 正方晶 wt 0.03-0.05 の系統差)。`absorber_layers` は GSAS 専用 (TOPAS では error)。`charge_constraint` (FR-318) は両エンジンで効く (TOPAS の lock_fractions は scale×胞体積で張る)。修復も**同じ backend** で |
 
 > **置き場所に注意** (2 つは階層が違う):

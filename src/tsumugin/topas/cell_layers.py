@@ -375,6 +375,10 @@ def apply_cell_layers(
             layer_mu.append(())
             continue
         transmission = spec.geometry is not Geometry.BRAGG_BRENTANO
+        box_problem = displacement_box_problem(stack, spec.geometry)
+        if box_problem:
+            # 入口 (`check_cell_layer_specs`) を通らずに呼ばれても、TOPAS の min/max の外の出発値を書かない。
+            raise TopasInputError(f"ヒストグラム {index}: {box_problem}")
         hist = histograms[index]
         if transmission and stack.terms_for(True) & {"post_layers", "self_intensity", "profile"}:
             limit = 180.0 - stack.incidence_deg - SIN_BETA_MARGIN_DEG

@@ -560,6 +560,7 @@ def _runner_from_instrument(
     two_theta_limits: tuple[float, float] | None,
     charge_constraint: "ChargeConstraintConfig | None" = None,
     series_phase_names: "Sequence[str] | None" = None,
+    layered_phase_names: "Sequence[str] | None" = None,
 ) -> Callable:
     """instrument spec (JSON) から make_gsas_runner で runner を組み立てる (Issue #93)。
 
@@ -572,6 +573,7 @@ def _runner_from_instrument(
 
     ``series_phase_names`` は呼び出し側のツールが受け取った相 (``phases`` / ``initial_phases``) の名前。
     ``cell_layers`` の層の相はフレームの相集合へ絞って使うので (#289)、綴り違いはこの全相名に対して検める。
+    ``layered_phase_names`` は層に属していなければならない相 (既定 = 全部; 修復では系列で使った相)。
     """
     from ..autorietveld.model import Geometry, Radiation
     from ..insitu.engine import make_runner
@@ -642,6 +644,7 @@ def _runner_from_instrument(
         fixed_zero_deg=fixed_zero_deg,
         cell_layers=cell_layers,
         series_phase_names=series_phase_names,
+        layered_phase_names=layered_phase_names,
     )
 
 
