@@ -23,6 +23,7 @@ tc.exe の出力) ので、ここで結果の語彙へ写す。
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import re
@@ -154,8 +155,13 @@ def _check_same_grid(
     """
     for xi, (x, _) in rows.items():
         expected = pattern.get(xi)
-        if expected is None or not math.isfinite(x):
-            continue
+        # 観測に無い点・X が読めない点は「同じ点」と確かめられない — 黙って飛ばすと、その行の強度が
+        #   相の列から抜けて ycalc_nonphase へ移る (別の格子を歩く出力の典型)
+        if expected is None or not (math.isfinite(x) and math.isfinite(expected[0])):
+            raise ValueError(
+                f"{name} の点 {xi} (X={x:g}) をヒストグラムの点と照合できません"
+                " (観測に無い点か X が非有限) — 相の寄与を観測の点へ繋げません"
+            )
         tolerance = 1e-6 * max(1.0, abs(expected[0]))
         if abs(x - expected[0]) > tolerance:
             raise ValueError(
@@ -184,6 +190,24 @@ def is_own_output(path: "str | Path") -> bool:
     except OSError:
         return False
     return first == OWN_CIF_MARK or first.startswith("#" + "\t".join(_FIT_COLUMNS))
+
+
+def _publish_in_project(
+    write: "Callable[[Path], None]", out_dir: Path, stem: str, used: "set[str]", *, limit: int
+) -> Path:
+    """成果物の中の ``<stem>[-n].cif`` へ書く。この run の別の相の名前・利用者のファイル (印なし) を
+    避け、置き換えられない (ロックされた) 自分の古いファイルは次の名前へ逃げる。"""
+    from ..gpxstore import candidate_paths, publish_to
+
+    error: "OSError | None" = None
+    for candidate in itertools.islice(candidate_paths(out_dir, stem, ".cif"), limit):
+        if candidate.name.lower() in used or (candidate.exists() and not is_own_output(candidate)):
+            continue
+        try:
+            return publish_to(write, candidate)
+        except PermissionError as exc:
+            error = exc  # 前の run の CIF が開かれている — 次の名前へ
+    raise error or OSError(f"{stem}.cif の名前が尽きました")
 
 
 def stale_outputs(project: "str | Path", written: "Sequence[str | Path]") -> "list[Path]":
@@ -490,7 +514,7 @@ def export_refined_cifs(
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import candidate_paths, publish_to, publish_written
+    from ..gpxstore import publish_written
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -568,12 +592,9 @@ def export_refined_cifs(
                 #   違い — Windows は区別しない) ``-1`` … を付ける (別の相の CIF を上書きしない)。
                 #   一時ファイルに書いてから置き換える (`gpxstore.publish_to` — 書きかけを残さない)。
                 #   利用者が置いた同名のファイル (この書き手の印が無い) は上書きせず次の名前へ。
-                path = publish_to(write, next(
-                    candidate
-                    for candidate in candidate_paths(out_dir, stem, ".cif")
-                    if candidate.name.lower() not in used
-                    and (not candidate.exists() or is_own_output(candidate))
-                ))
+                #   前の run の CIF が開かれていて置き換えられない (Windows のロック) ときも次の名前へ
+                #   (`publish_to` の再試行が尽きたら; 名前の候補は相の数 + 数個まで)。
+                path = _publish_in_project(write, out_dir, stem, used, limit=len(specs) + 8)
                 used.add(path.name.lower())
             else:
                 # 書き終えてから名前を原子的に確保して移す (並行する fit と上書きし合わない; GSAS と共有)

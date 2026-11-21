@@ -1829,3 +1829,42 @@ def test_the_zero_contribution_note_needs_a_returned_pattern(
     )
     assert result.fit_pattern_paths == ()
     assert not any("計算パターン" in w for w in result.validity.warnings)
+
+
+def test_phase_rows_that_cannot_be_matched_to_an_observed_point_are_refused():
+    """観測に無い点・X が非有限の点は「同じ点」と確かめられない — 黙って飛ばすと相の強度が
+    ycalc_nonphase へ移る。"""
+    from tsumugin.topas.result_export import _check_same_grid
+
+    pattern = {0: (10.0, 1.0, 1.0, 1.0), 1: (10.02, 1.0, 1.0, 1.0)}
+    _check_same_grid(pattern, {0: (10.0, 0.5), 1: (10.02, 0.5)}, "p")  # 同じ点は通る
+    with pytest.raises(ValueError, match="照合できません"):
+        _check_same_grid(pattern, {0: (10.0, 0.5), 7: (10.14, 0.5)}, "p")
+    with pytest.raises(ValueError, match="照合できません"):
+        _check_same_grid(pattern, {0: (float("nan"), 0.5)}, "p")
+
+
+def test_a_locked_previous_cif_moves_this_run_to_the_next_name(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """前の run の CIF が開かれていて置き換えられない (Windows のロック) なら次の名前へ書く —
+    この相の CIF を失わない。"""
+    import tsumugin.gpxstore as gpxstore
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "refined_PbSO4.cif").write_text(_OWN_CIF, encoding="utf-8")
+    real = gpxstore.publish_to
+
+    def locked(write, target):
+        if Path(target).name == "refined_PbSO4.cif":
+            raise PermissionError("locked by a viewer")
+        return real(write, target)
+
+    monkeypatch.setattr(gpxstore, "publish_to", locked)
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert Path(result.exported_cifs["PbSO4"]).name == "refined_PbSO4-1.cif"
