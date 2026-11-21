@@ -765,3 +765,23 @@ def test_real_fit_pattern_reproduces_the_final_rwp(real_pbso4):
     assert max(phase) > 0.0
     assert all(r[col["ycalc_nonphase"]] == pytest.approx(r[col["ycalc"]] - r[col["ycalc[PbSO4]"]],
                                                          abs=2e-6) for r in rows)
+
+
+def test_cif_cells_come_only_from_this_fit_not_the_fallbacks():
+    """`refined_cells` は記録の無い相・発散した軸を参照格子/出発値で埋める — CIF にはこの fit で
+    TOPAS が返した格子の相だけを渡す。"""
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase
+    from tsumugin.topas.parse import parse_records
+
+    cubic = {"a": Param(5.0, name="A_a"), "b": Param(0.0, expression="Get(A_a)"),
+             "c": Param(0.0, expression="Get(A_a)")}
+    doc = TopasDocument(
+        histograms=(TopasHistogram(data_path="d.xye"),),
+        phases=(
+            TopasPhase(phase_name="A", space_group="Pm-3m", cell=cubic),
+            TopasPhase(phase_name="B", space_group="Pm-3m", cell={"a": Param(4.0, name="B_a")}),
+        ),
+    )
+    records = parse_records("cell\tA\ta\t5.01\t0.001\ncell\tB\ta\tnan\t0.001\n")  # B は発散
+    fallback = {"A": (5.01,) * 3 + (90.0,) * 3, "B": (4.0,) * 3 + (90.0,) * 3}
+    assert set(eng._cells_from_this_fit(records, doc, fallback)) == {"A"}

@@ -133,6 +133,16 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   `<data_dir>/tsumugin_gpx/run-<日時>/<データ名>/` に残って `manifest.jsonl` にも
   `backend: "topas"` の行が入る (2026-08-20 規定)。**見るキーだけが `gpx_path` → `project_path`
   に変わる**ので、報告や引き継ぎで取り違えないこと。
+- **精密化後の構造・装置プロファイル・計算パターンは結果のキーで受け取る** (#294。`.out` を
+  自分で読んだり `iters 0` で再評価したりしない):
+  - **構造を CIF で渡す・報告する**とき → **`exported_cifs[相]`** (成果物の中の `refined_<相>.cif`。
+    結果に載せた格子・座標・占有率・Uiso そのもの)。保存しない解析 (`save_gpx: false`) では空
+  - **標準試料で決めた装置プロファイルを次へ渡す**とき → **`hist_profile[i]`** の `U,V,W,X,Y`
+    (**GSAS の語彙と単位** — TOPAS の x/y は換算時に X/Y へ入れ替え済み)・`Zero`・
+    `Simple_Axial_Model` (軸発散のフィラメント長 [mm]。GSAS の `SH/L` とは別の量 — SH/L へ写さない)。
+    多相で相ごとの値が違うと `hist_profile` に U..Y は無く、**`phase_profile[相]["h<i>"]`** にある
+  - **fit の図 (観測・計算・差・相ごとの分解) を作る**とき → **`fit_pattern_paths[i]`** (タブ区切り、
+    見出し `#x yobs ycalc ydiff weight ycalc_nonphase ycalc[相]…`。`ycalc_nonphase` = 背景など相以外)
 - **相の指定 (`phases[]`) は GSAS と同じ意味で効く**: `refine_cell` (副相の格子固定) /
   `frozen_coord_labels` / `free_uiso_labels` / `frozen_uiso_labels` (少数相の ADP 凍結) /
   `mixed_occupancy_groups` / `free_occupancy_labels` / `occupancy_equiv_groups` /
