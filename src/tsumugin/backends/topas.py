@@ -80,8 +80,10 @@ _LENGTH_AXES = ("a", "b", "c")
 
 
 @lru_cache(maxsize=64)
-def _parse_structure(path: str, mtime_ns: int, size: int) -> "tuple[object, tuple[str, ...]]":
-    """実 CIF を読んで (構造, 対称操作) を返す — **同じ内容なら 1 回だけ**。
+def _parse_structure(
+    path: str, mtime_ns: int, size: int
+) -> "tuple[object, tuple[str, ...], str]":
+    """実 CIF を読んで (構造, 対称操作, TOPAS の空間群) を返す — **同じ内容なら 1 回だけ**。
 
     探索層 (`search.tree` / `sequential.engine`) は同じ ``structure_ref`` を持つ仮説を
     何百回も `simulate()`/`refine()` に掛ける。毎回読み直すと CIF パースに加え、対称操作が
@@ -102,11 +104,13 @@ def _parse_structure(path: str, mtime_ns: int, size: int) -> "tuple[object, tupl
     from ..topas.symmetry import ensure_symops
 
     structure = read_structure_cif(path)
-    spacegroup = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
-    return structure, ensure_symops(spacegroup, structure.symops)
+    spacegroup = to_topas_spacegroup(
+        structure.spacegroup_hm, structure.it_number, symops=structure.symops
+    )
+    return structure, ensure_symops(spacegroup, structure.symops), spacegroup
 
 
-def _read_structure(path: str) -> "tuple[object, tuple[str, ...]]":
+def _read_structure(path: str) -> "tuple[object, tuple[str, ...], str]":
     """`_parse_structure` を**ファイルの版**で引く (書き換えはキャッシュミスになる)。"""
     stat = Path(path).stat()
     return _parse_structure(path, stat.st_mtime_ns, stat.st_size)
@@ -125,9 +129,10 @@ def _structure_phase(index: int, phase: PhaseInstance, *, cell_free: bool) -> To
     """
     from ..topas.structure import structure_to_topas_phase
 
-    structure, symops = _read_structure(str(phase.structure_ref))
+    structure, symops, spacegroup = _read_structure(str(phase.structure_ref))
     name = f"phase{index}"
-    built = structure_to_topas_phase(structure, name, symops=symops)
+    # 原点の設定 (#293) は `_parse_structure` で 1 回だけ決めたもの — INP と Sg/ の操作を揃える。
+    built = structure_to_topas_phase(structure, name, symops=symops, space_group=spacegroup)
 
     lengths = {"a": phase.lattice.a, "b": phase.lattice.b, "c": phase.lattice.c}
     cell: dict[str, Param] = {}

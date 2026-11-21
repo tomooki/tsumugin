@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Callable, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld.model import AutoRietveldResult, PhaseSpec
-from ..errors import DuplicateAtomLabelError
+from ..errors import DuplicateAtomLabelError, OriginChoiceError
 from ..gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 
 if TYPE_CHECKING:
@@ -790,10 +790,11 @@ def _try_add_phase(
         try:
             with gpx_context(trial_ctx):
                 trial = runner(frame, trial_phases, base_cells)
-        except DuplicateAtomLabelError as exc:
+        except (DuplicateAtomLabelError, OriginChoiceError) as exc:
             # 【候補の構造の誤りは、その候補の棄却】: 現行相は同じフレームの base 精密化を通って
             #   いるので、ここで出る重複は候補の CIF のもの。系列ごと止めると、それまでの全フレームの
             #   結果が ② で error dict に化ける。相同定の失敗 (`m9_phaseid_error`) と同じく候補だけ外す。
+            #   原点の設定を決められない候補 CIF (#293) も同じ — 物質化 CIF の誤りであって系列の誤りでない。
             ledger.append(
                 "m9_phaseid_trial_refused",
                 {

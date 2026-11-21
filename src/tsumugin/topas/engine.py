@@ -168,10 +168,14 @@ def _build_document(
         # 【対称操作の確保】: CIF が対称操作を持たないと座標を一切解放できない
         #   (判定できないものは触らない方針)。TOPAS は空間群を sgcom6 で展開して
         #   Sg/<sg>.sg に一般位置を書くので、そこから補完する (権威的な供給元)。
-        sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
+        sg = to_topas_spacegroup(
+            structure.spacegroup_hm, structure.it_number, symops=structure.symops
+        )
         symops = ensure_symops(sg, structure.symops)
         _check_po_harmonic_family(spec, sg, symops)
-        phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
+        phase = structure_to_topas_phase(
+            structure, spec.phase_name, spec=spec, symops=symops, space_group=sg
+        )
         # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
         #   持たない。座標は特殊位置へ吸着済みの値 (`_site`) で数える。
         topas_phases.append(phase.with_updates(site_multiplicity={

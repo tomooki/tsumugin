@@ -38,6 +38,21 @@ class UnsupportedHistogramSpecError(TsumuginError, ValueError):
     """
 
 
+class OriginChoiceError(InvalidPhaseSpecError):
+    """原点の選択が 2 通りある空間群 (Fd-3m 等 24 群) で、CIF の設定を決められないとき (#293)。
+
+    **同じ記号・同じ座標でも原点の設定が違えば別の構造**になる。TOPAS は記号だけなら原点 1、
+    GSAS-II は常に原点 2 と読み、どちらも**警告なしに**読み進める (Si で禁制 222 が計算に出て
+    Rwp 10.67 → 19.96%、GSAS では Si が 8a でなく 16c・多重度 16 になる; 実測)。設定記号
+    (``:1``/``:2``・ICSD の ``S``/``Z``) も反転を含む対称操作ループも無い CIF は推測しない
+    (#219 の「黙って凍結しない」と同方針)。精密化の**前**に送出するので ② は
+    ``{"error","error_type"}`` へ縮退させる。
+
+    `InvalidPhaseSpecError` の子 (`DuplicateAtomLabelError` と同じ): 相の入力の誤りとして、
+    multistart / search のファンアウトが試行ごとの発散に吸わずに呼び手へ上げる。
+    """
+
+
 class GSASUnavailableError(TsumuginError):
     """GSAS-II (GSASIIscriptable) が未導入の環境で GSASIIBackend を要求したとき。"""
 

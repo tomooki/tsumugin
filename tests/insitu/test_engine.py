@@ -1337,6 +1337,19 @@ def test_all_candidates_refused_still_finishes_with_a_warning():
     assert any("dup" in w for w in res.warnings), "棄却が黙って消えない"
 
 
+def test_origin_choice_error_in_a_candidate_rejects_only_that_candidate():
+    """★#293: 原点の設定を決められない候補 CIF (物質化 CIF 等) も候補の棄却 — 系列は止めない。"""
+    from tsumugin.errors import OriginChoiceError
+
+    res = _dup_label_series(
+        ["dup", "good"], exc=OriginChoiceError("空間群 Fd-3m は原点の選択が 2 通りあり…")
+    )
+    assert len(res.frames) == 4
+    assert [a.phase_name for a in res.appearances] == ["good"]
+    refused = [e for e in res.ledger.entries if e.kind == "m9_phaseid_trial_refused"]
+    assert [e.payload["error_type"] for e in refused] == ["OriginChoiceError"]
+
+
 def test_other_trial_errors_are_not_swallowed():
     """対照: 捕まえるのは構造の誤りだけ (論理バグを候補の棄却に見せない)。"""
     with pytest.raises(RuntimeError, match="bug"):
