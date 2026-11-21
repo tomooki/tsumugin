@@ -96,9 +96,7 @@ def _frame_result(
         #   admissibility は経路の**選択と印**だけを変え、fit (warm-start の連鎖) は変えない —
         #   ヒューリスティックな判定で種付けを止めると、正当な 5 nm 未満の相や端点区間で 5% を超える
         #   格子変化の fit そのものを壊すため。
-        crystallite_size_nm={
-            n: v for n, v in crystallite_sizes_nm(res).items() if n in phase_names
-        },
+        crystallite_size_nm=crystallite_sizes_nm(res, phase_names),
         **alkali,  # type: ignore[arg-type]
         **_artifact_of(res),  # type: ignore[arg-type]
     )

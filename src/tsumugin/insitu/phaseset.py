@@ -284,7 +284,9 @@ def flag_frozen_fraction_frames(
     frozen: list[FrozenFractionFrame] = []
     prev: FrameRietveldResult | None = None  # 直近の **成功** フレーム (失敗フレームは種にならない)
     for f in result.frames:
-        if not f.usable:  # 失敗と「収束せず」(#290) は比較の種にしない
+        if f.refine_failed:
+            # 失敗だけを飛ばす (「収束せず」(#290) は飛ばさない — admissibility は fit を変えないので
+            #   「収束せず」のフレームも次のフレームの実際の種であり、凍結はその値と比べて初めて見える)
             continue
         if (
             prev is not None

@@ -545,13 +545,45 @@ class FrameRietveldResult:
         """
         if self.refine_failed:
             return False
-        from .anchor.admissibility import reason_phase  # 書式の契約は書く側と同じ場所 (遅延: 循環回避)
-
         for reason in self.inadmissible:
             owner = reason_phase(reason, self.phase_names)
             if owner is None or owner == phase:
                 return False  # この相の違反か、フレーム全体の違反 (validity_failed 等)
         return True
+
+
+#: admissibility (#290) の理由の書式。**書く側 (`insitu.anchor.admissibility`) と読む側
+#: (`reason_phase` → `FrameRietveldResult.phase_usable`) の契約はここだけ** (コアの型の隣に置き、
+#: M9 の消費者が M10 の実装を import しないようにする)。相に掛かる理由は ``<種類>:<相>=…``
+#: (``size`` / ``insignificant``) と ``cell_drift:<相>.<a|b|c>=…``。それ以外 (``validity_failed``) は
+#: フレーム全体に掛かる。
+PHASE_REASON_KINDS = ("size", "insignificant", "cell_drift")
+
+
+def phase_reason(kind: str, phase: str, detail: str, axis: "str | None" = None) -> str:
+    """相に掛かる admissibility の理由を書式どおりに作る (``cell_drift`` は ``axis`` 必須)。"""
+    if kind not in PHASE_REASON_KINDS:
+        raise ValueError(f"unknown admissibility reason kind: {kind!r}")
+    if kind == "cell_drift":
+        if axis not in ("a", "b", "c"):
+            raise ValueError(f"cell_drift の軸は a/b/c: {axis!r}")
+        return f"cell_drift:{phase}.{axis}={detail}"
+    return f"{kind}:{phase}={detail}"
+
+
+def _reason_heads(phase: str) -> tuple[str, ...]:
+    return (f"size:{phase}=", f"insignificant:{phase}=",
+            *(f"cell_drift:{phase}.{ax}=" for ax in "abc"))
+
+
+def reason_phase(reason: str, phase_names: "tuple[str, ...]") -> "str | None":
+    """理由が掛かる相名 (フレーム全体の理由なら None)。相名に ``.``/``=`` を含みうる (``Fe`` と
+    ``Fe.bcc``) ので、**フレームの相名と完全に照合し最長一致**を採る。"""
+    best: "str | None" = None
+    for name in phase_names:
+        if reason.startswith(_reason_heads(name)) and (best is None or len(name) > len(best)):
+            best = name
+    return best
 
 
 @dataclass(frozen=True)

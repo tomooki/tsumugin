@@ -216,17 +216,25 @@ def select_crossover(
     suf_bad_b = [0] * (m + 1)
     for k in range(m - 1, -1, -1):
         suf_bad_b[k] = suf_bad_b[k + 1] + (1 if unfit_b.get(inner[k]) else 0)
+    failed_f = [1 if fr_[j].refine_failed else 0 for j in inner]
+    failed_b = [1 if br_[j].refine_failed else 0 for j in inner]
     cands: list[tuple[int, float, bool]] = []
     n_bad: list[int] = []
+    n_fail: list[int] = []
     for s in range(0, m + 1):
         tb = sum(fb[:s]) + sum(bb[s:])
         mono = _is_monotonic(inner, s, fr_, br_, new_phases)
         cands.append((s, tb, mono))
         n_bad.append(pre_bad_f[s] + suf_bad_b[s] if cfg.admissibility else 0)
+        n_fail.append(sum(failed_f[:s]) + sum(failed_b[s:]))
     # 非許容フレームの数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
     min_bad = min(n_bad)
     allowed = [c for c in cands if n_bad[c[0]] == min_bad]
-    raw_s, _, _ = _best_candidate(cands, cfg)
+    # admissibility の効きを測る基準 = 失敗だけを避けた bic 最良 (失敗の回避は「動き」に数えない)
+    min_fail = min(n_fail)
+    raw_s, _, _ = _best_candidate([c for c in cands if n_fail[c[0]] == min_fail], cfg)
+    if not cfg.admissibility:  # 旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
+        raw_s = _best_candidate(cands, cfg)[0]
     best_s, best_tb, best_mono = _best_candidate(allowed, cfg)
     adm_s = best_s  # 結合ゲートの前 (admissibility だけで動いた所を測る)
 
@@ -351,8 +359,11 @@ def assemble_path(
                 out[j] = src[j]
     elif choice.reason == "rwp_per_frame":
         for j in inner:
-            # 採用方向は選定が記録したもの (無ければ KeyError — 片方向へ黙って既定しない)
-            out[j] = fr_[j] if choice.directions[j] == "forward" else br_[j]
+            f, b = fr_[j], br_[j]
+            if not choice.directions:  # 方向の記録が無い (手で組んだ/旧版) → 旧来の規則
+                out[j] = f if f.rwp <= b.rwp else b
+            else:  # 記録があるのにフレームが欠けるのは選定と組立の食い違い → KeyError
+                out[j] = f if choice.directions[j] == "forward" else b
     elif choice.reason == "bic_crossover":
         s = 0 if choice.crossover_frame is None else inner.index(choice.crossover_frame) + 1
         for idx, j in enumerate(inner):

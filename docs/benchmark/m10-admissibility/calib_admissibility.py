@@ -92,7 +92,7 @@ for wt in WTS:
                 phase_fractions=dict(res.phase_fractions), phase_names=names, n_obs=res.n_obs,
                 phase_weight_fractions=dict(res.phase_weight_fractions),
                 phase_weight_fraction_esd=dict(res.phase_weight_fraction_esd),
-                crystallite_size_nm={k: v for k, v in crystallite_sizes_nm(res).items() if k in names},
+                crystallite_size_nm=crystallite_sizes_nm(res, names),
             )
             fits[label] = (res, fr)
         if fits.get("one") is None or fits.get("two") is None:

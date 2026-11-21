@@ -150,14 +150,8 @@ def _refine_anchor(
         n_obs=int(getattr(res, "n_obs", 0)), fallback=fallback,
         phase_weight_fractions=wfracs, phase_weight_fraction_esd=wfrac_esd, cell_esd=cesd,
         alkali=alkali, ab_check=ab_check, **_artifact_of(res),  # type: ignore[arg-type]
-        crystallite_size_nm=_sizes_for(res, specs),
+        crystallite_size_nm=crystallite_sizes_nm(res, (s.phase_name for s in specs)),
     )
-
-
-def _sizes_for(res: object, specs: "list[PhaseSpec] | tuple[PhaseSpec, ...]") -> dict[str, float]:
-    """段階 B の結果から、アンカーの相の結晶子サイズ [nm] だけを取り出す (#290)。"""
-    names = frozenset(s.phase_name for s in specs)
-    return {n: v for n, v in crystallite_sizes_nm(res).items() if n in names}
 
 
 def extract_anchors(

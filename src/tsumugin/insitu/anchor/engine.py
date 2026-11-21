@@ -268,9 +268,9 @@ def _run_anchored_sequential(
         # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
         #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
         onset = choice.onset_frame
-        if onset is not None and not path[onset].usable:
-            # 「収束せず」(か失敗) の onset は同じ区間の次の使えるフレームへ (無ければ None —
-            #   appearances は後続の使えるフレームから取る)
+        if onset is not None and onset in choice.unconverged:
+            # 「収束せず」の onset は同じ区間の次の使えるフレームへ (無ければ None — appearances は
+            #   後続の使えるフレームから取る)。admissibility=False では unconverged が空 = 旧挙動
             later = [j for j in seg.frame_indices if j > onset and path[j].usable]
             onset = later[0] if later else None
         ledger.append("m10_segment_choice", {
@@ -373,9 +373,10 @@ def _collect_appearances(
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
-            if not fr.usable:
+            if fr.inadmissible:
                 # #290: 「収束せず」のフレームを出現の根拠にしない。判定は**フレーム単位** —
-                #   出現の根拠は相分率 (> 0) で、分率は相間で正規化されるので別の相の違反でも汚れる
+                #   出現の根拠は相分率 (> 0) で、分率は相間で正規化されるので別の相の違反でも汚れる。
+                #   精密化の失敗の扱いは旧来どおり (admissibility=False で旧挙動)
                 continue
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue

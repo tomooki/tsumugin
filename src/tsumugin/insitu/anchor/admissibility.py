@@ -30,43 +30,23 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Callable, Mapping
 
+from ..model import phase_reason
+
 if TYPE_CHECKING:
     from ...autorietveld.model import PhaseSpec
     from .model import Anchor
     from ..model import Cell, FrameRietveldResult
     from .model import AnchorConfig
 
-__all__ = [
-    "frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility", "pass_judge", "reason_phase",
-]
-
-#: 理由の書式 (相に掛かる理由)。**書く側 (`frame_inadmissibility`) と読む側 (`reason_phase` →
-#: `FrameRietveldResult.phase_usable`) の契約はこの 3 つだけ** — 書式を変えるならここと両方を変える。
-#: ``size:<相>=…`` / ``insignificant:<相>=…`` / ``cell_drift:<相>.<a|b|c>=…``。それ以外の理由
-#: (``validity_failed``) はフレーム全体に掛かる。
-_PHASE_HEADS = (
-    lambda name: f"size:{name}=",
-    lambda name: f"insignificant:{name}=",
-    *(lambda name, ax=ax: f"cell_drift:{name}.{ax}=" for ax in "abc"),
-)
-
-
-def reason_phase(reason: str, phase_names: "tuple[str, ...]") -> "str | None":
-    """理由が掛かる相名 (フレーム全体の理由なら None)。相名に ``.``/``=`` を含みうる (``Fe`` と
-    ``Fe.bcc``) ので、**フレームの相名と完全に照合し最長一致**を採る。"""
-    best: "str | None" = None
-    for name in phase_names:
-        if reason.startswith(tuple(h(name) for h in _PHASE_HEADS)) and (
-            best is None or len(name) > len(best)
-        ):
-            best = name
-    return best
+__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_judge"]
 
 _LENGTHS = ("a", "b", "c")
 
 
-def crystallite_sizes_nm(res: object) -> dict[str, float]:
+def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str, float]:
     """runner 結果から相名→結晶子サイズ [nm] (ヒストグラムの最小) を取り出す。
+
+    :param names: 載せる相名 (None = 全相)。フレーム/アンカーの相集合に絞るときに渡す
 
     TOPAS は ``crystallite_size_nm`` (nm, ``CS_L``)、GSAS は ``hap_size`` (µm) を持つ。両方あれば
     TOPAS の値を優先する (GSAS 経路では空)。非有限・非正の値は「取れなかった」として載せない。
@@ -90,14 +70,27 @@ def crystallite_sizes_nm(res: object) -> dict[str, float]:
                     values.append(x)
             if values:
                 out[str(phase)] = min(values)
+    if names is not None:
+        keep = frozenset(names)  # type: ignore[arg-type]
+        out = {k: v for k, v in out.items() if k in keep}
     return out
 
 
 def pass_judge(
     start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
 ) -> "Callable[[FrameRietveldResult], tuple[str, ...]]":
-    """パス (``start`` から伸ばした前方/後方) のフレームを判定する関数 — パスで一定の入力 (相の仕様・
-    両アンカーの格子・争点の相) を 1 度だけ組む。規則は `pass_inadmissibility` と同じ。"""
+    """前方/後方パス (``start`` から伸ばした) のフレームを判定する関数 (経路選定 `select` の入口)。
+
+    パスで一定の入力を 1 度だけ組む。admissibility は経路の**選択と印**だけを変え、fit そのもの
+    (パスの warm-start) は変えない。
+
+    - 相の仕様 (固定サイズの有無) は**そのパスを走らせたアンカー** (``start``) のもの
+    - 格子の基準は区間を挟む両アンカー (``start`` と ``other``)
+    - 有意性は区間の争点の相 (両アンカーに共通でない相; 片側区間は無し) だけ
+    - 結晶子サイズの下限は、**区間のアンカーが揃ってその相を下限未満と見ている**ときは課さない —
+      アンカーが確定した真のナノ相 (アンカー自身に ``size:`` の印が付き警告が出る) で、区間の
+      全フレームを「収束せず」にしない。アンカーで健全だった相が区間で nm 級に潰れたら落とす
+    """
     specs = {sp.phase_name: sp for sp in start.phase_specs}
     start_cells = dict(start.refined_cells)
     other_cells = dict(other.refined_cells) if other is not None else None
@@ -105,25 +98,22 @@ def pass_judge(
         frozenset(start.phase_names) ^ frozenset(other.phase_names)
         if other is not None else frozenset()
     )
+    floor = cfg.min_crystallite_size_nm
+    anchors = [a for a in (start, other) if a is not None]
+    nano = frozenset(
+        name for name in start.phase_names
+        if all(
+            name in a.crystallite_size_nm and a.crystallite_size_nm[name] < floor
+            for a in anchors if name in a.phase_names
+        ) and any(name in a.crystallite_size_nm for a in anchors)
+    )
 
     def judge(fr: "FrameRietveldResult") -> tuple[str, ...]:
-        return frame_inadmissibility(fr, start_cells, cfg, specs, other_cells, contested)
+        return frame_inadmissibility(
+            fr, start_cells, cfg, specs, other_cells, contested, size_exempt=nano
+        )
 
     return judge
-
-
-def pass_inadmissibility(
-    fr: "FrameRietveldResult", start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
-) -> tuple[str, ...]:
-    """前方/後方パスの 1 フレームの非許容理由 (経路選定 `select` の入口)。
-
-    admissibility は経路の**選択と印**だけを変え、fit そのもの (パスの warm-start) は変えない。
-
-    - 相の仕様 (固定サイズの有無) は**そのパスを走らせたアンカー** (``start``) のもの
-    - 格子の基準は区間を挟む両アンカー (``start`` と ``other``)
-    - 有意性は区間の争点の相 (両アンカーに共通でない相; 片側区間は無し) だけ
-    """
-    return pass_judge(start, other, cfg)(fr)
 
 
 def frame_inadmissibility(
@@ -133,6 +123,7 @@ def frame_inadmissibility(
     specs: "Mapping[str, PhaseSpec] | None" = None,
     other_cells: "Mapping[str, Cell] | None" = None,
     significance_phases: "frozenset[str] | None" = None,
+    size_exempt: "frozenset[str]" = frozenset(),
 ) -> tuple[str, ...]:
     """フレームが満たさない admissibility 条件を理由文字列の列で返す (空 = 許容)。
 
@@ -142,6 +133,7 @@ def frame_inadmissibility(
         値の範囲 ± ``max_cell_drift`` に入れば許容 (区間内の正当な伸縮は両アンカーの間にある)
     :param significance_phases: 有意性を検める相 (None = 全相)。M10 は区間の争点の相 (両アンカーに
         共通でない相) だけを渡す
+    :param size_exempt: 結晶子サイズの下限を課さない相 (アンカーが揃って下限未満と見ているナノ相)
     :param cfg: 閾値 (`AnchorConfig.admissibility` が False なら常に空)
     :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る; None なら固定なしとみなす)
     """
@@ -156,10 +148,12 @@ def frame_inadmissibility(
         # 1. 結晶子サイズの下限
         size = fr.crystallite_size_nm.get(name)
         spec = specs.get(name)
-        fixed = spec is not None and spec.fixed_crystallite_size_nm is not None
+        fixed = (spec is not None and spec.fixed_crystallite_size_nm is not None) or name in size_exempt
         if cfg.min_crystallite_size_nm > 0 and size is not None and not fixed:
             if size < cfg.min_crystallite_size_nm:
-                reasons.append(f"size:{name}={size:.3g}nm<{cfg.min_crystallite_size_nm:g}nm")
+                reasons.append(phase_reason(
+                    "size", name, f"{size:.3g}nm<{cfg.min_crystallite_size_nm:g}nm"
+                ))
         # 2. 格子の出発値からのずれ (長さのみ — 角の許容は相対量で書けない)
         cell, start = fr.refined_cells.get(name), start_cells.get(name)
         other = (other_cells or {}).get(name)
@@ -169,27 +163,27 @@ def frame_inadmissibility(
             if drift is not None:
                 label, val, lo, hi = drift
                 span = f"{lo:.4f}" if lo == hi else f"[{lo:.4f}, {hi:.4f}]"
-                reasons.append(
-                    f"cell_drift:{name}.{label}={val:.4f} vs anchors {span}"
-                    f" (tol {cfg.max_cell_drift:.0%})"
-                )
+                reasons.append(phase_reason(
+                    "cell_drift", name,
+                    f"{val:.4f} vs anchors {span} (tol {cfg.max_cell_drift:.0%})", axis=label,
+                ))
         # 3. 多相の有意性 (重量分率)
         wt = float(fr.phase_weight_fractions.get(name, math.nan))
         contested = significance_phases is None or name in significance_phases
         if multi and contested and math.isfinite(wt):  # 非有限 (未算出) は判定しない
             esd = fr.phase_weight_fraction_esd.get(name)
             if cfg.min_weight_fraction > 0 and not wt > cfg.min_weight_fraction:
-                reasons.append(
-                    f"insignificant:{name}={wt:.2%}wt<=floor {cfg.min_weight_fraction:.2%}wt"
-                )
+                reasons.append(phase_reason(
+                    "insignificant", name, f"{wt:.2%}wt<=floor {cfg.min_weight_fraction:.2%}wt"
+                ))
             elif (
                 cfg.significance_sigma > 0 and esd is not None and math.isfinite(float(esd))
                 and not wt > cfg.significance_sigma * float(esd)
             ):
-                reasons.append(
-                    f"insignificant:{name}={wt:.2%}wt<={cfg.significance_sigma:g}σ"
-                    f" (σ={float(esd):.2%}wt)"
-                )
+                reasons.append(phase_reason(
+                    "insignificant", name,
+                    f"{wt:.2%}wt<={cfg.significance_sigma:g}σ (σ={float(esd):.2%}wt)",
+                ))
     # 4. validity (opt-in, #210)
     if cfg.require_frame_validity and not fr.validity_passed:
         reasons.append("validity_failed")

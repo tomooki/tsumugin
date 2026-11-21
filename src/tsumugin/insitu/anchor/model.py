@@ -263,7 +263,8 @@ class CrossoverChoice:
         (両方向とも非許容、または片方向区間)。
     :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
     :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は
-        これに従って組む (選定の判断を組立側で再導出しない)。
+        これに従って組む (選定の判断を組立側で再導出しない)。空 (手で組んだ/旧版の選定) なら
+        `assemble_path` は旧来の規則 (同一相集合は毎フレーム Rwp 最小) で組む。
     """
 
     crossover_frame: int | None
@@ -273,8 +274,9 @@ class CrossoverChoice:
     reason: str = ""
     bond_gate: str = ""
     admissibility: str = ""
-    rejected: tuple[Mapping[str, object], ...] = ()
-    unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    # dict を含む欄は hash に入れない (frozen dataclass の hash 可能性を保つ; 等値比較には入る)
+    rejected: tuple[Mapping[str, object], ...] = field(default=(), hash=False)
+    unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict, hash=False)
     moved_frames: tuple[int, ...] = ()
-    directions: Mapping[int, str] = field(default_factory=dict)
+    directions: Mapping[int, str] = field(default_factory=dict, hash=False)
     forced_frames: tuple[int, ...] = ()

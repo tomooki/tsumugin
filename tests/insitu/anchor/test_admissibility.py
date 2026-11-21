@@ -520,14 +520,19 @@ def test_single_direction_unconverged_is_not_called_forced():
     assert unconverged_split(choice) == ([1], [])
 
 
-def test_assemble_path_refuses_to_guess_a_direction():
+def test_assemble_path_follows_recorded_directions_or_the_legacy_rule():
+    """方向の記録があればそれに従い (欠けは KeyError)、記録が無い (手で組んだ/旧版) なら旧規則。"""
     from tsumugin.insitu.anchor.model import CrossoverChoice
 
-    seg = Segment(left=_anchor(1, (ALPHA,), {}), right=_anchor(3, (ALPHA,), {}), frame_indices=(2,))
-    fwd = SegmentPass("forward", {2: _one(2, 2.0)})
-    bwd = SegmentPass("backward", {2: _one(2, 1.0)})
+    seg = Segment(left=_anchor(1, (ALPHA,), {}), right=_anchor(3, (ALPHA,), {}), frame_indices=(2, 4))
+    fwd = SegmentPass("forward", {2: _one(2, 2.0), 4: _one(4, 2.0)})
+    bwd = SegmentPass("backward", {2: _one(2, 1.0), 4: _one(4, 1.0)})
+    legacy = assemble_path(seg, fwd, bwd, CrossoverChoice(None, 0.0, reason="rwp_per_frame"))
+    assert legacy[2].gof == 1.0 and legacy[4].gof == 1.0
     with pytest.raises(KeyError):
-        assemble_path(seg, fwd, bwd, CrossoverChoice(None, 0.0, reason="rwp_per_frame"))
+        assemble_path(seg, fwd, bwd, CrossoverChoice(None, 0.0, reason="rwp_per_frame",
+                                                     directions={2: "forward"}))
+    assert hash(CrossoverChoice(None, 0.0, directions={2: "forward"})) is not None
 
 
 def test_other_phase_violation_keeps_this_phase_lattice():
@@ -557,7 +562,8 @@ def test_phaseset_and_repair_ignore_unconverged_frames():
 
 
 def test_phaseset_detectors_skip_unconverged_frames():
-    """張り付き/凍結の検出器は「収束せず」のフレームを数えない (失敗フレームと同じ扱い)。"""
+    """張り付きの検出器は「収束せず」を報告し直さない。凍結の検出器は「収束せず」も比べる —
+    admissibility は fit を変えないので、「収束せず」のフレームも次のフレームの実際の種である。"""
     from tsumugin.insitu.model import SequentialRietveldResult
     from tsumugin.insitu.phaseset import (
         flag_frozen_fraction_frames,
@@ -575,7 +581,7 @@ def test_phaseset_detectors_skip_unconverged_frames():
     assert not flag_seed_pinned_frames(seq).flagged
     frozen = dataclasses.replace(two(1, 0.3), inadmissible=bad)
     seq = SequentialRietveldResult(frames=(two(0, 0.3), frozen, two(2, 0.35)))
-    assert not flag_frozen_fraction_frames(seq).flagged
+    assert flag_frozen_fraction_frames(seq).flagged  # frame 1 は frame 0 の値のまま = 凍結
     zig = [two(0, 0.1), dataclasses.replace(two(1, 0.6), inadmissible=bad), two(2, 0.12),
            dataclasses.replace(two(3, 0.7), inadmissible=bad), two(4, 0.14)]
     report = flag_nonmonotonic_fraction(SequentialRietveldResult(frames=tuple(zig)), "ghost")
@@ -759,6 +765,9 @@ def test_appearance_is_judged_per_frame():
     from tsumugin.insitu.anchor.engine import _collect_appearances
 
     other = dataclasses.replace(_good_two(1), inadmissible=("size:alpha=2nm<5nm",))
+    failed = dataclasses.replace(_good_two(1), refine_failed=True)
+    assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), failed, _good_two(2)), (),
+                                                        frozenset({"alpha"}), {})] == [1]  # 旧挙動
     own = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
     assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), other, _good_two(2)), (),
                                                         frozenset({"alpha"}), {})] == [2]
@@ -766,8 +775,9 @@ def test_appearance_is_judged_per_frame():
                                                         frozenset({"alpha"}), {})] == [2]
 
 
-def test_discontinuity_uses_nearest_converged_neighbours():
-    """近傍が「収束せず」なら最寄りの収束フレームと比べる (隣の非収束で本物の跳びを見逃さない)。"""
+def test_discontinuity_skips_triples_with_unconverged_frames():
+    """「収束せず」が絡む三つ組は分率の逸脱を見ない — 遠くの収束フレームまで近傍を広げると、長い
+    「収束せず」の区間をまたいで転移の前後を平均してしまう。収束した三つ組は従来どおり。"""
     from tsumugin.insitu.model import SequentialRietveldResult
     from tsumugin.insitu.repair import detect_discontinuities
 
@@ -775,9 +785,10 @@ def test_discontinuity_uses_nearest_converged_neighbours():
         fr = dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
         return dataclasses.replace(fr, inadmissible=("size:ghost=2nm<5nm",)) if bad else fr
 
-    seq = SequentialRietveldResult(frames=(two(0, 0.1), two(1, 0.1, True), two(2, 0.6), two(3, 0.1)))
+    seq = SequentialRietveldResult(frames=(two(0, 0.1), two(1, 0.1, True), two(2, 0.6), two(3, 0.1),
+                                           two(4, 0.6), two(5, 0.1)))
     flagged = {d.frame_index for d in detect_discontinuities(seq) if "fraction_deviation" in d.reasons}
-    assert flagged == {2}
+    assert flagged == {3, 4}  # 2 は左隣が「収束せず」で見ない
 
 
 
@@ -837,7 +848,7 @@ def test_onset_is_not_moved_onto_a_failed_frame():
 
 def test_reason_phase_is_the_single_parser_for_the_reason_format():
     """書く側 (frame_inadmissibility) の全種の理由を読む側 (reason_phase) が相へ帰属できる。"""
-    from tsumugin.insitu.anchor.admissibility import reason_phase
+    from tsumugin.insitu.model import reason_phase
 
     fr = _fr(1, 1.0, ("alpha", "ghost"), wt={"alpha": 0.995, "ghost": 0.005},
              wt_esd={"alpha": 0.001, "ghost": 0.001}, size={"alpha": 80.0, "ghost": 1.0},
@@ -860,3 +871,47 @@ def test_oscillation_ignores_failed_frames_too():
     seq = SequentialRietveldResult(frames=(two(0, 0.2), two(1, 0.3), failed, two(3, 0.4), two(4, 0.5)))
     report = flag_nonmonotonic_fraction(seq, "ghost", min_amplitude=0.05, max_turning_points=0)
     assert len(report.fractions) == 5 and report.turning_points == 0
+
+
+
+# --- /code-review 第 7 巡 ----------------------------------------------------------------------
+
+def test_nanophase_established_by_both_anchors_does_not_sink_the_segment():
+    """両アンカーが揃って 3 nm と見ている相は区間で size を課さない (アンカー自身に印と警告が付く)。
+    アンカーで健全だった相が区間で nm 級に潰れたら落とす。"""
+    def anc(frame, size):
+        a = _anchor(frame, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
+        return dataclasses.replace(a, crystallite_size_nm={"alpha": 80.0, "ghost": size})
+
+    nano = {j: _fr(j, 1.0, ("alpha", "ghost"), wt={"alpha": 0.7, "ghost": 0.3},
+                   wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 3.0})
+            for j in (2, 3)}
+    seg = Segment(left=anc(1, 3.0), right=anc(4, 3.2), frame_indices=(2, 3))
+    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
+    assert choice.rejected == ()
+    seg = Segment(left=anc(1, 60.0), right=anc(4, 3.2), frame_indices=(2, 3))
+    choice = select_crossover(seg, SegmentPass("forward", nano), SegmentPass("backward", nano), CFG)
+    assert {r["direction"] for r in choice.rejected} == {"forward", "backward"}  # アンカーが揃っていない
+
+
+def test_admissibility_off_reproduces_the_old_choice_with_failed_frames():
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), failed=True), 2: _one(2, 2.0), 3: _one(3, 2.0)})
+    # 全候補が失敗を含む (bic = inf) — 失敗の少ない経路へ動くのは失敗の回避であって admissibility ではない
+    bwd = SegmentPass("backward", {1: _good_two(1), 2: _fr(2, 1.0, ("alpha", "ghost"), failed=True),
+                                   3: _fr(3, 1.0, ("alpha", "ghost"), failed=True)})
+    off = select_crossover(seg, fwd, bwd, AnchorConfig(admissibility=False))
+    assert off.moved_frames == () and off.admissibility == "" and off.unconverged == {}
+    on = select_crossover(seg, fwd, bwd, CFG)
+    assert on.moved_frames == ()  # 失敗の回避は admissibility の「動き」ではない
+
+
+def test_reason_format_lives_in_the_core_model():
+    """書式は insitu.model に (M9 の消費者が M10 の実装を import しない)。全種の理由を相へ帰属できる。"""
+    from tsumugin.insitu.model import phase_reason, reason_phase
+
+    assert reason_phase(phase_reason("cell_drift", "Fe.bcc", "x", axis="a"), ("Fe", "Fe.bcc")) == "Fe.bcc"
+    assert reason_phase(phase_reason("size", "A=B", "x"), ("A=B", "A")) == "A=B"
+    with pytest.raises(ValueError):
+        phase_reason("bogus", "A", "x")
