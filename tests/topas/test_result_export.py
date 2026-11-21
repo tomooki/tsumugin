@@ -277,6 +277,12 @@ def test_per_phase_profiles_carry_their_release_flags_and_esds(
     )
     assert result.phase_profile_refined["A"]["h0"]["U"] is True
     assert result.phase_profile_esd["A"]["h0"]["U"] == pytest.approx(0.001 / GSAS_SIGMA_TO_TCHZ)
+    # claims にも相ごとの値として載る (hist_profile に U が無い多相で、値が claims から消えない)
+    from tsumugin.claims.build import base_claims
+
+    claims = base_claims(result)
+    assert "profile:A.h0.U" in claims and "profile:B.h0.U" in claims
+    assert "profile:hist0.U" not in claims
 
 
 def test_exported_cifs_are_readable_by_others_not_owner_only(
@@ -465,7 +471,7 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(8.482064, 0.000074) == "8.48206(7)"   # 先頭 7 → 1 桁
     assert _su_token(8.482064, 0.00012) == "8.48206(12)"   # 先頭 1 → 2 桁
     assert _su_token(0.18790, 0.0004) == "0.1879(4)"
-    assert _su_token(12.3, 2.5) == "12(2)"  # 偶数丸め (Python の round)
+    assert _su_token(12.3, 2.5) == "12(3)"  # 四捨五入 (偶数丸めで不確かさを過小に書かない)
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
     assert _su_token(0.25, None) is None
 
@@ -985,9 +991,10 @@ def test_mcp_result_dict_carries_the_new_fields(fake_tc, synthetic_cif, syntheti
     assert payload["exported_cifs"] == dict(result.exported_cifs)
     assert payload["fit_pattern_paths"] == list(result.fit_pattern_paths)
     assert payload["hist_profile"][0]["U"] == pytest.approx(result.hist_profile[0]["U"])
-    assert payload["phase_profile"]["PbSO4"]["h0"]["U"] == pytest.approx(
-        result.phase_profile["PbSO4"]["h0"]["U"]
-    )
+    # 単相は hist_profile にだけ載る (phase_profile には同じ値を二重に置かない)
+    assert payload["phase_profile"] == {}
+    assert payload["hist_profile_refined"][0]["U"] is True
+    assert payload["hist_profile_esd"][0]["U"] == pytest.approx(result.hist_profile_esd[0]["U"])
     import json
 
     json.dumps(payload, allow_nan=False)

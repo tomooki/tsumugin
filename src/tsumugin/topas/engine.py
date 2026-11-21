@@ -90,6 +90,7 @@ from .parse import (
     refined_values_from_out,
 )
 from .result_export import (
+    ProfileMaps,
     collect_pattern_outputs,
     discard_pattern_outputs,
     diverged,
@@ -851,8 +852,8 @@ def run_topas_rietveld(
         #   か保存した成果物の中へ直接書く。どちらも無い解析では組まない (系列 × フレームの
         #   捨てるだけの I/O をしない)。
         #   受理した段が無い解析も組まない (精密化後の値が無い — 出発値を「精密化後」と名乗らない)。
-        cif_dir = (export_cif_dir or out_project) if best_results else ""
-        if export_cif_dir and not best_results and ledger is not None:
+        cif_dir = (export_cif_dir or out_project) if best_stage is not None else ""
+        if export_cif_dir and best_stage is None and ledger is not None:
             # 頼まれた書き出しを黙って空にしない (書き出しの失敗と区別できるよう理由を残す)
             ledger.append(
                 "m12_cif_export_error",
@@ -955,7 +956,7 @@ def run_topas_rietveld(
 
 
 def _diverged_value_warnings(
-    profiles: "object", crystallite_size_nm: "Mapping[str, Mapping[str, float]]"
+    profiles: ProfileMaps, crystallite_size_nm: "Mapping[str, Mapping[str, float]]"
 ) -> "tuple[str, ...]":
     """解放したのに発散した (NaN の) プロファイル・結晶子サイズを validity の警告にする (#294)。
 
@@ -965,13 +966,13 @@ def _diverged_value_warnings(
     """
     found = [
         f"h{index}.{key}"
-        for index, profile in enumerate(profiles.hist_profile)  # type: ignore[attr-defined]
+        for index, profile in enumerate(profiles.hist_profile)
         for key, value in profile.items()
         if math.isnan(value)
     ]
     found += [
         f"{phase}.{hkey}.{key}"
-        for phase, per_hist in profiles.phase_profile.items()  # type: ignore[attr-defined]
+        for phase, per_hist in profiles.phase_profile.items()
         for hkey, values in per_hist.items()
         for key, value in values.items()
         if math.isnan(value)

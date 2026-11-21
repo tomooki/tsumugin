@@ -136,16 +136,26 @@ def publish_unique(tmp: "str | Path", directory: "str | Path", stem: str, suffix
     try:
         replace_with_retry(Path(tmp), candidate)
     except BaseException:
-        _unlink_quietly(candidate)  # 掴まれていて消せなくても、元の (移動の) 例外を上げる
+        unlink_quietly(candidate)  # 掴まれていて消せなくても、元の (移動の) 例外を上げる
         raise
     return candidate
 
 
-def _unlink_quietly(path: Path) -> None:
+def unlink_quietly(path: "str | Path") -> None:
+    """ファイルを消す。無い・消せない (Windows で掴まれている等) なら何もしない — 後始末の失敗で
+    本来の処理 (精密化・書き出しの例外) を覆い隠さない。"""
     try:
-        path.unlink(missing_ok=True)
+        Path(path).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _tmp_name(directory: Path, suffix: str) -> Path:
+    """書き手ごとに一意な一時ファイル名。**短く**する (長い相名を入れると Windows の MAX_PATH を
+    深い run ディレクトリで超え、最終の名前なら収まるのに書き出しが失敗する)。"""
+    import uuid
+
+    return directory / f".t{uuid.uuid4().hex[:12]}{suffix}.partial"
 
 
 def publish_to(write: "Callable[[Path], object]", target: "str | Path") -> Path:
@@ -155,15 +165,13 @@ def publish_to(write: "Callable[[Path], object]", target: "str | Path") -> Path:
     ごとに一意 (umask に従う普通のファイル)、移動は `replace_with_retry`、失敗したら一時ファイルを
     消して例外を上げる — `publish_written` と同じ手順で、違いは名前の決め方だけ。
     """
-    import uuid
-
     target = Path(target)
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
+    tmp = _tmp_name(target.parent, target.suffix)
     try:
         write(tmp)
         replace_with_retry(tmp, target)
     except BaseException:
-        _unlink_quietly(tmp)
+        unlink_quietly(tmp)
         raise
     return target
 
@@ -192,14 +200,12 @@ def publish_written(
     下流が読めなくなる (普通に作れば umask に従う)。失敗したら一時ファイルを消して例外を上げる
     (呼び出し側が ledger に残す)。
     """
-    import uuid
-
-    tmp = Path(directory) / f".{sanitize_label(stem)}.{uuid.uuid4().hex}{suffix}.partial"
+    tmp = _tmp_name(Path(directory), suffix)
     try:
         write(tmp)
         return publish_unique(tmp, directory, stem, suffix)
     except BaseException:
-        _unlink_quietly(tmp)
+        unlink_quietly(tmp)
         raise
 
 
@@ -715,6 +721,7 @@ __all__ = [
     "resolve_run_dir",
     "sanitize_label",
     "series_context",
+    "unlink_quietly",
     "candidate_paths",
     "claim_unique_path",
     "publish_to",

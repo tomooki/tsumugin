@@ -32,6 +32,7 @@ from typing import Mapping, Sequence
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
 from .inp import PhaseHistogramTerms, TopasDocument
 from .instrument import tchz_to_gsas_cw_profile
+from ..gpxstore import unlink_quietly
 from .parse import _NUM
 
 __all__ = [
@@ -99,10 +100,7 @@ def discard_pattern_outputs(workdir: Path, keep_stage: "int | None" = None) -> N
     for path in Path(workdir).glob(f"{_RAW_PREFIX}*.txt"):
         if keep is not None and path.name.startswith(keep):
             continue
-        try:
-            path.unlink()
-        except OSError:
-            pass
+        unlink_quietly(path)
 
 
 def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
@@ -200,10 +198,7 @@ def collect_pattern_outputs(
         discard_pattern_outputs(work)
         if not complete:
             for path in written:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                unlink_quietly(path)
 
 
 # ---------------------------------------------------------------- 装置プロファイル
@@ -320,15 +315,6 @@ def profile_maps(
             for phase in doc.phases
         }
         hkey = f"h{index}"
-        for name, found in phase_entries.items():
-            if found:
-                # 相ごとの値にも解放の印と esd を付ける (相で値が違うときはここにしか無い —
-                #   値だけでは「精密化値」と「固定した種」を区別できず出版できない)
-                per_phase.setdefault(name, {})[hkey] = {k: v for k, (v, _, _) in found.items()}
-                per_phase_refined.setdefault(name, {})[hkey] = {
-                    k: free for k, (_, free, _) in found.items()
-                }
-                per_phase_esd.setdefault(name, {})[hkey] = {k: e for k, (_, _, e) in found.items()}
         # NaN どうしは等しくないので、比べるときだけ NaN を同じ印にする (同じく発散した相を
         #   「値が違う」と読んで、一致している有限の項まで落とさない)。
         distinct = {
@@ -341,7 +327,19 @@ def profile_maps(
         if len(distinct) == 1 and all(phase_entries.values()):
             # 【全相で同じときだけヒストグラムの値と名乗る】: 単相、または解放していない (種のまま)。
             #   TCHZ を持たない相が 1 つでもあれば名乗らない (残りの相の値をヒストグラムの値にしない)。
+            #   このとき相ごとの欄には載せない (同じ値を 2 か所に置くと一致判定・claims で二重に数える)。
             entries.update(next(iter(phase_entries.values())))
+        else:
+            for name, found in phase_entries.items():
+                if not found:
+                    continue
+                # 相ごとの値にも解放の印と esd を付ける (相で値が違うときはここにしか無い —
+                #   値だけでは「精密化値」と「固定した種」を区別できず出版できない)
+                per_phase.setdefault(name, {})[hkey] = {k: v for k, (v, _, _) in found.items()}
+                per_phase_refined.setdefault(name, {})[hkey] = {
+                    k: free for k, (_, free, _) in found.items()
+                }
+                per_phase_esd.setdefault(name, {})[hkey] = {k: e for k, (_, _, e) in found.items()}
         profiles.append({k: v for k, (v, _, _) in entries.items()})
         refined_rows.append({k: free for k, (_, free, _) in entries.items()})
         esd_rows.append({k: err for k, (_, _, err) in entries.items()})

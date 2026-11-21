@@ -161,6 +161,16 @@ def _entries(result: AutoRietveldResult):
                 f"profile:hist{h}.{key}", "profile", None, None, key, _finite(value),
                 _finite(esds.get(key)), unit, False, Scope.ABSOLUTE,
             )
+    # 相ごとの装置プロファイル (TOPAS, #294): 相で値が違うときだけ埋まり、U..Y はここにしか無い
+    #   (一致すれば hist_profile に載り、ここは空 — 二重に数えない)。
+    for phase, per_hist in (result.phase_profile or {}).items():
+        for hkey, values in per_hist.items():
+            esds = (result.phase_profile_esd or {}).get(phase, {}).get(hkey, {})
+            for key, value in values.items():
+                yield (
+                    f"profile:{phase}.{hkey}.{key}", "profile", phase, None, key, _finite(value),
+                    _finite(esds.get(key)), "gsas_instrument", False, Scope.ABSOLUTE,
+                )
 
 
 def base_claims(result: AutoRietveldResult) -> dict[str, Claim]:

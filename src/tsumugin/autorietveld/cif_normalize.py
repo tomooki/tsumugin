@@ -296,7 +296,8 @@ def _su_token(value: float, su: "float | None") -> "str | None":
         return None
     exponent = math.floor(math.log10(su))
     digits = max(-exponent + (1 if su / 10.0**exponent < 2.0 else 0), 0)
-    return f"{value:.{digits}f}({round(su * 10.0**digits)})"
+    # 四捨五入 (round() は偶数丸めで、ちょうど半分の su を小さく書く — 不確かさを過小に報告しない)
+    return f"{value:.{digits}f}({math.floor(su * 10.0**digits + 0.5)})"
 
 
 def write_gsas_cif(

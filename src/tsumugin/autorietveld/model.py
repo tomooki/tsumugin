@@ -1601,8 +1601,10 @@ class AutoRietveldResult:
     hist_cell_layer_mu: tuple[tuple[tuple[str, float, str], ...], ...] = ()
     # 【相ごとの装置プロファイル】(#294, TOPAS 経路だけが埋める): 相名 → ``"h<索引>"`` →
     #   {U,V,W,X,Y} (**GSAS の語彙と単位**; `topas.instrument.tchz_to_gsas_cw_profile`)。TOPAS は
-    #   ``TCHZ_Peak_Type`` を相ごとに持つ (GSAS はヒストグラムに 1 つ)。全相で値が一致するときだけ
-    #   `hist_profile` にも U..Y を載せる — 相で違う値のどれかを黙ってヒストグラムの値と名乗らない。
+    #   ``TCHZ_Peak_Type`` を相ごとに持つ (GSAS はヒストグラムに 1 つ)。全相で値が一致する (単相を
+    #   含む) ヒストグラムは U..Y を `hist_profile` に載せ、ここには**載せない**; 相で値が違う
+    #   ヒストグラムだけここに載る — 相で違う値のどれかを黙ってヒストグラムの値と名乗らず、同じ値を
+    #   2 か所に置いて一致判定・claims で二重に数えもしない。
     phase_profile: Mapping[str, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
     #: `phase_profile` と同じ配置の解放の印と esd (`hist_profile_refined` / `hist_profile_esd` と同じ
     #: 意味; esd は 2 状態 ``>0`` / ``None``)。相で値が違うときは相ごとの値がここにしか無いので、
