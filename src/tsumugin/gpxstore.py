@@ -379,6 +379,32 @@ def plan_output(
     return plan_artifact(data_paths, context, ext=ext, explicit_dir=gpx_dir, now=now)
 
 
+def would_save(
+    *,
+    keep: str | None = None,
+    gpx_dir: str | None = None,
+    save: bool = True,
+    context: GpxContext | None = None,
+) -> bool:
+    """`plan_output` が保存先を返すか (**ディレクトリを作らない**純粋な問い合わせ)。
+
+    精密化の**前**に「成果物を残しうるか」を知りたい呼び出し側 (TOPAS の計算パターン, #294 —
+    保存しない解析で段ごとの出力を書かせない) のための判定で、`plan_output` と同じ優先順位を
+    なぞる (一致は `tests/test_gpxstore_would_save.py` が固定)。``plan_output`` を前倒しで呼ぶと
+    run ディレクトリを精密化の間ずっと確保したままになるので、決定そのものは後で呼ぶ。
+    """
+    if keep:
+        return True
+    if not save:
+        return False
+    ctx = context if context is not None else active_context()
+    if ctx is not None and not ctx.enabled:
+        return False
+    if ctx is not None and ctx.run_dir:
+        return True
+    return _root_dir("data", gpx_dir) is not None
+
+
 #: 成果物 **1 つ**のパスを名指しする engine 引数 (`run_auto_rietveld` / `run_topas_rietveld`)。
 KEEP_KEYS = ("keep_gpx", "keep_project")
 
@@ -567,4 +593,5 @@ __all__ = [
     "sanitize_label",
     "series_context",
     "unique_path",
+    "would_save",
 ]

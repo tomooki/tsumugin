@@ -51,7 +51,14 @@ from ..autorietveld.stagepolicy import (
     should_refine_cell,
 )
 from ..errors import TopasInputError, TopasRunError, TsumuginError
-from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
+from ..gpxstore import (
+    ArtifactPlan,
+    GpxContext,
+    ManifestEntry,
+    active_context,
+    plan_output,
+    would_save,
+)
 from ..gpxstore import record_artifact as _record_artifact
 from ..store import Ledger
 from .carry import carry_refined_values
@@ -82,12 +89,10 @@ from .parse import (
     refined_values_from_out,
 )
 from .result_export import (
-    accept_pattern_outputs,
     collect_pattern_outputs,
     discard_pattern_outputs,
     export_refined_cifs,
     profile_maps,
-    purge_pattern_outputs,
     source_symops,
     with_pattern_outputs,
 )
@@ -598,19 +603,17 @@ def run_topas_rietveld(
         #   「rwp・gof・n_params がビット同一で revert も立たない」段 = 無言 no-op の検出に要る。
         prev_rwp, prev_gof, prev_nvar = float("inf"), float("inf"), 0
 
-        # 【計算パターンを書かせるか】 (#294): 明らかに保存しない解析 (opt-out) では段の出力行を
-        #   描かない (系列 × 段 × 相の捨てるだけの I/O)。**保存先の決定そのものではない** — 決定は
-        #   段の後の `plan_output` (正本) で、ここは安全側の近似 (保存しうるなら書かせる; 外れても
-        #   I/O が無駄になるだけで、結果に載るかは保存の結果で決まる)。`plan_output` を段の前に
-        #   引くと run ディレクトリの確保が精密化の間ずっと宙に浮く (同名の並行 fit と取り合う)。
-        context = active_context()
-        want_patterns = keep_project is not None or (
-            bool(save_gpx) and (context is None or context.enabled)
+        # 【計算パターンを書かせるか】 (#294): 保存しない解析では段の出力行を描かない (系列 × 段 ×
+        #   相の捨てるだけの I/O)。判定は `plan_output` と同じ優先順位の `would_save` (ディレクトリを
+        #   作らない) — `plan_output` そのものは段の後 (run ディレクトリを精密化の間ずっと確保した
+        #   ままにしない; 同名の並行 fit と取り合う)。
+        want_patterns = would_save(
+            keep=keep_project, gpx_dir=gpx_dir, save=save_gpx, context=active_context()
         )
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
-        patterns_kept = False  # 最後に受理した段の Ycalc を退避できたか
+        best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
         for index, stage in enumerate(stages):
             before = doc
             note = ""
@@ -625,7 +628,7 @@ def run_topas_rietveld(
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
                 # 【計算パターンの出力行は描画用の文書にだけ足す】 (#294): 持ち越しの対象の
                 #   文書 (`doc`) には入れない — 段を重ねるたびに行が増えないように。
-                rendered = with_pattern_outputs(doc) if want_patterns else doc
+                rendered = with_pattern_outputs(doc, index) if want_patterns else doc
                 inp_text, unplaced = rendered.render_with_report()
                 # 出力行は TOPAS 7 の基本キーワード (xdd_out / phase_out_X)。実 tc.exe で全ベンチ構成
                 #   (ラボ X 線・CW 中性子・X 線+中性子 joint・TOF 多バンク・電池セル層) が受理する
@@ -658,18 +661,12 @@ def run_topas_rietveld(
                 if run is not None:
                     best_results = run.results_text
                     best_out = run.out_text
-                    # 受理した段の Ycalc を退避する (revert した段・失敗した段の出力は下で捨てる)。
-                    if want_patterns:
-                        patterns_kept = bool(
-                            _pattern_io(accept_pattern_outputs, work, ledger=ledger)
-                        )
+                    best_stage = index  # この段の Ycalc を最後にまとめる (段番号付きの名前)
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
-            if want_patterns:
-                _pattern_io(discard_pattern_outputs, work, ledger=ledger)
             if decision.is_noop:
                 # 【無言 no-op】: 段を適用したのに rwp/gof/母数がビット同一 = 何も精密化して
                 #   いない。**revert はしない** (検出のみ) — 効かない理由 (解放先が無い /
@@ -799,8 +796,12 @@ def run_topas_rietveld(
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
-        if want_patterns and patterns_kept:
-            fit_patterns = _pattern_io(collect_pattern_outputs, work, doc, ledger=ledger) or ()
+        if want_patterns and best_stage is not None:
+            fit_patterns = (
+                _pattern_io(collect_pattern_outputs, work, doc, best_stage, ledger=ledger) or ()
+            )
+        if want_patterns:
+            discard_pattern_outputs(work)  # まとめなかった (受理した段が無い) ときの生の出力も残さない
         # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
         #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
         #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。
@@ -841,10 +842,18 @@ def run_topas_rietveld(
                 atom_uiso=atom_uiso,
                 ledger=ledger,
                 stem_prefix="" if export_cif_dir else "refined_",
+                overwrite=not export_cif_dir,
             )
             if cif_dir
             else {}
         )
+        if out_project:
+            # 同じプロジェクトを回し直したとき、前の run の CIF / Ycalc を新しい INP/.out の横に残さない。
+            _drop_stale_exports(
+                out_project,
+                keep={*fit_pattern_paths, *(() if export_cif_dir else exported_cifs.values())},
+                cifs=not export_cif_dir,
+            )
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
@@ -922,25 +931,39 @@ def _in_project(path: str, project: str) -> str:
 def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
     """計算パターンのファイル操作を 1 つ行う。**失敗してもフィットを落とさない** (#294)。
 
-    ウイルス対策・索引付けがファイルを掴んでいる・ディスクが一杯、で ``OSError`` が出ても、
+    ウイルス対策・索引付けがファイルを掴んでいる・ディスクが一杯、読めない行、で例外が出ても、
     tc.exe が収束した精密化を捨てない (CIF の書き出しと同じ規律)。失敗は ledger
     ``m12_fit_pattern_error`` に残し、``None`` を返す (呼び出し側は計算パターンを空にする)。
-
-    失敗の後は計算パターンのファイルを**全て消す** (`result_export.purge_pattern_outputs`) —
-    途中まで退避した・書いたファイルが成果物の複製に乗り、別々の段のファイルが混ざって残るより、
-    無いと言う方が安全。後の段の退避が成功すれば、その段の組から作り直せる。
+    途中のファイルの後始末は `result_export.collect_pattern_outputs` 自身が行う。
     """
     try:
-        result = step(*args)
+        return step(*args)
     except Exception as exc:  # noqa: BLE001 — 観測 (ファイル操作・読み取り) の失敗でフィットを落とさない
         if ledger is not None:
             ledger.append(
                 "m12_fit_pattern_error",
                 {"step": step.__name__, "error": f"{type(exc).__name__}: {exc}"[:200]},
             )
-        purge_pattern_outputs(args[0])
         return None
-    return True if result is None else result
+
+
+def _drop_stale_exports(project: str, *, keep: "set[str]", cifs: bool) -> None:
+    """成果物の中の、この run が書いていない計算パターン (と CIF) を消す。
+
+    同じ ``keep_project`` を回し直すと INP/.out は上書きされるが、ヒストグラムの数が減った・
+    今回は書けなかった ``fit_h<i>.txt`` や、相が変わった ``refined_<相>.cif`` は前の run のまま
+    残り、新しい INP/.out の横で別の fit を名乗る。消せないものは放っておく (フィットを落とさない)。
+    """
+    patterns = ["fit_h*.txt", *(["refined_*.cif"] if cifs else [])]
+    kept = {str(Path(path)) for path in keep}
+    for pattern in patterns:
+        for path in Path(project).glob(pattern):
+            if str(path) in kept:
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 _PO_EXPANDED_LINE = re.compile(

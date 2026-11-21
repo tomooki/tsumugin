@@ -16,68 +16,69 @@ tc.exe の出力) ので、ここで結果の語彙へ写す。
 
 **計算パターンは精密化の run そのものに書かせる**: 最終値で ``iters 0`` の評価 run を足すと
 フレームごとに tc.exe が 1 回増え、値も ``.out`` の丸め (座標は 5 桁) を経たものになる。段ごとに
-出力行を足して描き (`with_pattern_outputs`)、受理した段の出力だけを退避し
-(`accept_pattern_outputs`)、最後に 1 度だけまとめる (`collect_pattern_outputs`)。
+**段番号の付いた名前**で出力行を描き (`with_pattern_outputs`)、最後に受理した段の出力だけを 1 度
+まとめ、残りの段の出力を消す (`collect_pattern_outputs`)。段の間でファイルを動かさないので、
+途中の失敗が別の段の出力を巻き込まない。
 """
 
 from __future__ import annotations
 
 import math
+import os
 import re
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from ..autorietveld.model import PhaseSpec
+from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
 from .inp import PhaseHistogramTerms, TopasDocument
 from .instrument import tchz_to_gsas_cw_profile
 from .parse import _NUM, named_refined_esds_from_out
 
 __all__ = [
     "AXIAL_KEY",
-    "accept_pattern_outputs",
     "collect_pattern_outputs",
     "discard_pattern_outputs",
     "export_refined_cifs",
-    "purge_pattern_outputs",
-    "source_symops",
     "profile_maps",
+    "source_symops",
     "with_pattern_outputs",
 ]
 
-#: 軸発散のキー。TOPAS の ``Simple_Axial_Model`` は**フィラメント長 [mm]** で、GSAS の ``SH/L``
-#: (無次元の (S+H)/L) とは量が違う — ``SH/L`` と名乗ると GSAS の装置ファイルへ誤って渡る。
-AXIAL_KEY = "Simple_Axial_Model"
+#: 軸発散のキー (`autorietveld.model.AXIAL_PROFILE_KEY`)。TOPAS の ``Simple_Axial_Model`` は
+#: **フィラメント長 [mm]** で、GSAS の ``SH/L`` (無次元の (S+H)/L) とは量が違う — ``SH/L`` と
+#: 名乗ると GSAS の装置ファイルへ誤って渡る。
+AXIAL_KEY = AXIAL_PROFILE_KEY
 
 _RAW_PREFIX = "ycalc_"
-#: 受理した段の生の出力の退避先 (`_RAW_PREFIX` で始まらない名前 — 次段の glob に掛からない)。
-_KEPT_PREFIX = "accepted_"
 _FIT_NAME = "fit_h{index}.txt"
 
 
 # ---------------------------------------------------------------- 計算パターン
 
 
-def _raw_xdd(index: int) -> str:
-    return f"{_RAW_PREFIX}h{index}.txt"
+def _raw_xdd(stage: int, index: int) -> str:
+    return f"{_RAW_PREFIX}s{stage}_h{index}.txt"
 
 
-def _raw_phase(index: int, phase_index: int) -> str:
-    return f"{_RAW_PREFIX}h{index}_p{phase_index}.txt"
+def _raw_phase(stage: int, index: int, phase_index: int) -> str:
+    return f"{_RAW_PREFIX}s{stage}_h{index}_p{phase_index}.txt"
 
 
-def with_pattern_outputs(doc: TopasDocument) -> TopasDocument:
-    """計算パターンの出力行を足した**描画用**の文書を返す (持ち越しの対象の文書は変えない)。
+def with_pattern_outputs(doc: TopasDocument, stage: int) -> TopasDocument:
+    """段 ``stage`` の計算パターンの出力行を足した**描画用**の文書を返す (持ち越しの対象の文書は
+    変えない)。
 
     ⚠ **出力行の後ろの ``Out()`` はその出力のレコードになる** (実 tc.exe で実測: ``phase_out_X``
     の後ろに置いた構造の ``Out`` が相のファイルへ**点ごとに** 6000 回書かれ、results.txt から
     消えた)。出力行の後で ``out "<results>" append`` に戻す。先頭ヒストグラムの ``xdd_out`` は
-    ``out "<results>"`` の宣言より前に描かれるので戻さない (宣言そのものが戻す)。
+    ``out "<results>"`` の宣言より前に描かれるので戻さない (宣言そのものが戻す)。描画の順序が
+    変わったら `tests/topas/test_result_export.py` の歯止めが落ちる。
     """
     restore = (f'out "{doc.results_path}" append',) if doc.results_path else ()
     histograms = []
     for index, hist in enumerate(doc.histograms):
         xdd = (
-            f'xdd_out "{_raw_xdd(index)}" load out_record out_fmt out_eqn '
+            f'xdd_out "{_raw_xdd(stage, index)}" load out_record out_fmt out_eqn '
             '{ "%.0f" = Xi; "\\t%.8g" = X; "\\t%.8g" = Yobs; "\\t%.8g" = Ycalc; '
             '"\\t%.10g\\n" = Get(weighting); }'
         )
@@ -86,8 +87,8 @@ def with_pattern_outputs(doc: TopasDocument) -> TopasDocument:
         for phase_index, phase in enumerate(doc.phases):
             term = terms.get(phase.phase_name, PhaseHistogramTerms())
             line = (
-                f'phase_out_X "{_raw_phase(index, phase_index)}" load out_record out_fmt out_eqn '
-                '{ "%.0f" = Xi; "\\t%.8g\\n" = Get(phase_ycalc); }'
+                f'phase_out_X "{_raw_phase(stage, index, phase_index)}" '
+                'load out_record out_fmt out_eqn { "%.0f" = Xi; "\\t%.8g\\n" = Get(phase_ycalc); }'
             )
             terms[phase.phase_name] = term.with_updates(extras=(*term.extras, line, *restore))
         histograms.append(hist.with_updates(extras=extras, phase_terms=terms))
@@ -95,40 +96,13 @@ def with_pattern_outputs(doc: TopasDocument) -> TopasDocument:
 
 
 def discard_pattern_outputs(workdir: Path) -> None:
-    """段の生の出力を消す (revert・失敗した段の出力。受理した段の分は先に退避してある)。"""
+    """段の生の出力を全て消す (成果物の複製に乗せない)。消せないファイルは放っておく
+    (後始末の失敗でフィットを落とさない)。"""
     for path in Path(workdir).glob(f"{_RAW_PREFIX}*.txt"):
-        path.unlink(missing_ok=True)
-
-
-def accept_pattern_outputs(workdir: Path) -> None:
-    """受理した段の生の出力を退避する (前に受理した段の分を置き換える)。
-
-    まとめる (`collect_pattern_outputs`) のは最後に 1 度だけ — 段ごとにまとめると最後の 1 回以外は
-    上書きされて捨てられる。退避は改名だけなので安い。前に受理した段の分は先に消す (今回の段が
-    書かなかったファイルを前段の分で埋めて、別の段の Ycalc を混ぜない)。
-    """
-    work = Path(workdir)
-    for path in work.glob(f"{_KEPT_PREFIX}*.txt"):
-        path.unlink()
-    for path in work.glob(f"{_RAW_PREFIX}*.txt"):
-        path.replace(work / f"{_KEPT_PREFIX}{path.name}")
-
-
-def purge_pattern_outputs(workdir: Path) -> None:
-    """計算パターンのファイルを全て消す (ファイル操作が途中で失敗したときの後始末)。
-
-    途中まで退避した・途中まで書いたファイルを成果物の複製に乗せない (別々の段のファイルが
-    ``fit_pattern_paths`` 空の結果の横に並ぶ)。**前に受理した段の完全な組も消える** — 失敗の後で
-    どの組が完全か判定するより、無いと言う方が安全 (失敗は ledger に残る)。消せないファイルは
-    放っておく (後始末の失敗でフィットを落とさない)。
-    """
-    work = Path(workdir)
-    for pattern in (f"{_RAW_PREFIX}*.txt", f"{_KEPT_PREFIX}*.txt", _FIT_NAME.format(index="*")):
-        for path in work.glob(pattern):
-            try:
-                path.unlink()
-            except OSError:
-                pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
@@ -154,47 +128,51 @@ def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
     return rows
 
 
-def collect_pattern_outputs(workdir: Path, doc: TopasDocument) -> "tuple[str, ...]":
-    """最後に受理した段の出力を ``fit_h<i>.txt`` へまとめ、退避した生の出力を消す。
+def collect_pattern_outputs(workdir: Path, doc: TopasDocument, stage: int) -> "tuple[str, ...]":
+    """段 ``stage`` (最後に受理した段) の出力を ``fit_h<i>.txt`` へまとめる。
 
-    相の寄与は相の x 範囲だけ書かれるので、範囲外は 0 (その点の寄与は実際に 0)。
+    相の寄与は相の x 範囲だけ書かれるので、範囲外は 0 (その点の寄与は実際に 0)。**例外でも**
+    段の生の出力は全て消し (成果物の複製に乗せない)、まとめ終えていない ``fit_h<i>.txt`` も残さない
+    (1 本でも欠けたら空 — ヒストグラム順の索引がずれる歯抜けを返さない)。
 
-    :returns: 書いたファイルのパス (ヒストグラム順)。1 本でも欠けたら空で何も残さない (歯抜けを
-        返さない — 受理した段が無い・tc.exe が書かなかった)。
+    :returns: 書いたファイルのパス (ヒストグラム順)
     """
     work = Path(workdir)
-    written: list[str] = []
-    complete = True
-    for index in range(len(doc.histograms)):
-        target = work / _FIT_NAME.format(index=index)
-        xdd_path = work / f"{_KEPT_PREFIX}{_raw_xdd(index)}"
-        phase_paths = [
-            work / f"{_KEPT_PREFIX}{_raw_phase(index, k)}" for k in range(len(doc.phases))
-        ]
-        if not xdd_path.is_file() or not all(p.is_file() for p in phase_paths):
-            complete = False
-            continue
-        pattern = _read_rows(xdd_path, 4)
-        phases = [_read_rows(path, 1) for path in phase_paths]
-        header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
-            f"ycalc[{phase.phase_name}]" for phase in doc.phases
-        ]
-        lines = ["#" + "\t".join(header)]
-        for xi in sorted(pattern):
-            x, yobs, ycalc, weight = pattern[xi]
-            contributions = [rows[xi][0] if xi in rows else 0.0 for rows in phases]
-            values = (x, yobs, ycalc, yobs - ycalc, weight, ycalc - sum(contributions),
-                      *contributions)
-            lines.append("\t".join(f"{value:.10g}" for value in values))
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        written.append(str(target))
-    for path in work.glob(f"{_KEPT_PREFIX}*.txt"):
-        path.unlink()
-    if not complete:
-        for path in written:
-            Path(path).unlink()
-        return ()
-    return tuple(written)
+    written: list[Path] = []
+    complete = False
+    try:
+        for index in range(len(doc.histograms)):
+            xdd_path = work / _raw_xdd(stage, index)
+            phase_paths = [
+                work / _raw_phase(stage, index, k) for k in range(len(doc.phases))
+            ]
+            if not xdd_path.is_file() or not all(p.is_file() for p in phase_paths):
+                return ()
+            pattern = _read_rows(xdd_path, 4)
+            phases = [_read_rows(path, 1) for path in phase_paths]
+            header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
+                f"ycalc[{phase.phase_name}]" for phase in doc.phases
+            ]
+            lines = ["#" + "\t".join(header)]
+            for xi in sorted(pattern):
+                x, yobs, ycalc, weight = pattern[xi]
+                contributions = [rows[xi][0] if xi in rows else 0.0 for rows in phases]
+                values = (x, yobs, ycalc, yobs - ycalc, weight, ycalc - sum(contributions),
+                          *contributions)
+                lines.append("\t".join(f"{value:.10g}" for value in values))
+            target = work / _FIT_NAME.format(index=index)
+            written.append(target)
+            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        complete = True
+        return tuple(str(path) for path in written)
+    finally:
+        discard_pattern_outputs(work)
+        if not complete:
+            for path in written:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 # ---------------------------------------------------------------- 装置プロファイル
@@ -320,8 +298,12 @@ def export_refined_cifs(
     atom_uiso: "Mapping[str, Mapping[str, float]]",
     ledger: object | None = None,
     stem_prefix: str = "",
+    overwrite: bool = False,
 ) -> dict[str, str]:
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
+
+    :param overwrite: True = 名前を相で決めて上書きする (成果物の中; 回し直しで古い CIF を残さない)。
+        False = 既存ファイルを上書きせず ``-1`` … を付ける (``export_cif_dir``; GSAS と同じ)
 
     空間群・元素は入力 CIF のまま (P1 に展開しない)。**対称操作は TOPAS が精密化に使ったもの**
     (`source_symops`: CIF に無ければ ``Sg/`` から補完した操作) を書く — H-M 名だけの CIF
@@ -330,10 +312,11 @@ def export_refined_cifs(
     「精密化後」と名乗らない)。書き出しの失敗はフィットを落とさない (GSAS 経路と同じ規律; 台帳の
     行は TOPAS の他の行と同じ ``m12_`` 接頭辞 — GSAS は ``m7_cif_export_error``)。
     """
+    import tempfile
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import unique_path
+    from ..gpxstore import sanitize_label
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -385,15 +368,43 @@ def export_refined_cifs(
                 # 精密化と同じ供給元 (`engine._build_document` も `source_symops` を使う)。
                 symops=source_symops(source)[1],
             )
-            # 名前の付け方は GSAS 経路の ``export_cif_dir`` と共有 (同じ相は同じ名前・``-1`` …)
-            path = unique_path(out_dir, f"{stem_prefix}{name}", ".cif")
-            # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)
-            tmp = path.with_name(path.name + ".partial")
+            # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)。一時名は
+            #   書き手ごとに一意 (並行して同じ置き場所へ書く fit と取り合わない)。
+            fd, tmp_name = tempfile.mkstemp(prefix=".refined-", suffix=".cif.partial", dir=out_dir)
+            os.close(fd)
+            tmp = Path(tmp_name)
             write_gsas_cif(structure, tmp, phase_name=name)
-            tmp.replace(path)
+            if overwrite:
+                # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
+                #   (古い run の CIF が新しい INP/.out の横に残らない)。
+                path = out_dir / f"{stem_prefix}{sanitize_label(name)}.cif"
+                tmp.replace(path)
+            else:
+                path = _claim(out_dir, f"{stem_prefix}{name}", tmp)
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
     return exported
+
+
+def _claim(directory: Path, stem: str, tmp: Path) -> Path:
+    """``tmp`` を上書きしない名前へ移す (GSAS 経路の ``export_cif_dir`` と同じ名前の付け方 —
+    `gpxstore.unique_path`: 同じ相は同じ名前・``-1`` …)。
+
+    「空いているか見てから書く」は並行する fit (マルチスタートの並列実行) が同じ名前を選び
+    互いに上書きする。名前の確保をファイルの排他作成 (``x``) で原子的に行い、取られていたら
+    次の番号へ進む。
+    """
+    from ..gpxstore import unique_path
+
+    while True:
+        candidate = unique_path(directory, stem, ".cif")
+        try:
+            with open(candidate, "x", encoding="utf-8"):
+                pass
+        except FileExistsError:
+            continue  # 見てから確保するまでの間に取られた
+        tmp.replace(candidate)
+        return candidate

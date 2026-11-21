@@ -25,7 +25,7 @@ import math
 from typing import Mapping
 
 from ..autorietveld.agreement import AgreementTolerances, is_agreement, parameter_agreements
-from ..autorietveld.model import AutoRietveldResult
+from ..autorietveld.model import AXIAL_PROFILE_KEY, AutoRietveldResult
 from .model import PROVENANCE_VARIED, Check, Claim, Determinacy, Scope, Witness, compose, weaker_determinacy
 
 __all__ = ["CLAIMS_VERSION", "base_claims", "with_convergence", "with_probe"]
@@ -156,7 +156,7 @@ def _entries(result: AutoRietveldResult):
         esds = result.hist_profile_esd[h] if h < len(result.hist_profile_esd) else {}
         for key, value in profile.items():
             # TOPAS の軸発散 (#294) はフィラメント長 [mm] で GSAS の装置パラメータ (SH/L) ではない。
-            unit = "mm" if key == "Simple_Axial_Model" else "gsas_instrument"
+            unit = "mm" if key == AXIAL_PROFILE_KEY else "gsas_instrument"
             yield (
                 f"profile:hist{h}.{key}", "profile", None, None, key, _finite(value),
                 _finite(esds.get(key)), unit, False, Scope.ABSOLUTE,

@@ -415,40 +415,87 @@ def test_a_file_error_on_the_patterns_does_not_drop_the_fit(
     """ウイルス対策が生の出力を掴んでいる等の ``OSError`` で精密化を捨てない (CIF と同じ規律)。"""
     from tsumugin.store import Ledger
 
-    def locked(_workdir):
+    def locked(*_args):
         raise PermissionError("locked by another process")
 
-    monkeypatch.setattr(eng, "accept_pattern_outputs", locked)
+    monkeypatch.setattr(eng, "collect_pattern_outputs", locked)
     fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821})])
     ledger = Ledger()
     result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES, ledger=ledger)
     assert result.final_rwp == pytest.approx(20.0)
-    assert result.fit_pattern_paths == (), "退避に失敗したのに別の段の Ycalc を名乗った"
+    assert result.fit_pattern_paths == (), "まとめられなかったのに Ycalc を名乗った"
     assert "PbSO4" in result.exported_cifs
     assert any(e.kind == "m12_fit_pattern_error" for e in ledger.entries)
     # 途中のファイルを成果物に残さない (別々の段のファイルが空の fit_pattern_paths の横に並ぶ)
     leftovers = [
         p.name for p in Path(result.project_path).iterdir()
-        if p.name.startswith(("ycalc_", "accepted_", "fit_h"))
+        if p.name.startswith(("ycalc_", "fit_h"))
     ]
     assert leftovers == []
+
+
+def test_rerunning_into_the_same_project_leaves_no_file_of_the_previous_run(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """同じ ``keep_project`` を回し直す: CIF は同じ名前で上書き (``-1`` を作らない)、前の run の
+    ``fit_h1.txt`` (今回はヒストグラム 1 本) も残さない — 新しい INP/.out の横で別の fit を名乗る。"""
+    project = tmp_path / "proj"
+    spec = PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")
+    fake_tc([(30.0, {}), (30.0, {})])
+    first = eng.run_topas_rietveld(
+        [_hist(synthetic_data), _hist(synthetic_data)], [spec],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert len(first.fit_pattern_paths) == 2
+    second = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [spec], recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert second.exported_cifs["PbSO4"] == first.exported_cifs["PbSO4"]
+    assert sorted(p.name for p in project.glob("refined_*")) == ["refined_PbSO4.cif"]
+    assert sorted(p.name for p in project.glob("fit_h*")) == ["fit_h0.txt"]
+
+
+def test_export_cif_dir_claims_a_name_another_writer_took_in_between(tmp_path, monkeypatch):
+    """「空いているか見てから書く」の間に並行する fit が同じ名前を取っても、上書きせず次の名前へ。"""
+    from tsumugin import gpxstore
+    from tsumugin.topas.result_export import _claim
+
+    taken = tmp_path / "X.cif"
+    real = gpxstore.unique_path
+    answers = iter([taken])  # 1 回目は「空いている」と見えたが、確保の直前に取られた
+
+    def racing(directory, stem, suffix):
+        nxt = next(answers, None)
+        if nxt is not None:
+            taken.write_text("other writer", encoding="ascii")
+            return nxt
+        return real(directory, stem, suffix)
+
+    monkeypatch.setattr(gpxstore, "unique_path", racing)
+    tmp = tmp_path / "w.partial"
+    tmp.write_text("mine", encoding="ascii")
+    path = _claim(tmp_path, "X", tmp)
+    assert path.name == "X-1.cif"
+    assert path.read_text(encoding="ascii") == "mine"
+    assert taken.read_text(encoding="ascii") == "other writer"
 
 
 def test_non_finite_phase_values_stay_visible_not_moved_to_the_background(tmp_path):
     """発散した相の値 (nan) を「範囲外 = 0」と読んで背景の列へ移さない。"""
     from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase
-    from tsumugin.topas.result_export import accept_pattern_outputs, collect_pattern_outputs
+    from tsumugin.topas.result_export import collect_pattern_outputs
 
-    (tmp_path / "ycalc_h0.txt").write_text(
+    (tmp_path / "ycalc_s3_h0.txt").write_text(
         "0\t20.0\t100\t90\t0.01\n1\t20.5\t101\t91\t0.01\ninf\t21\t1\t1\t1\n", encoding="ascii"
     )
-    (tmp_path / "ycalc_h0_p0.txt").write_text("0\tnan\n", encoding="ascii")
+    (tmp_path / "ycalc_s3_h0_p0.txt").write_text("0\tnan\n", encoding="ascii")
+    (tmp_path / "ycalc_s1_h0.txt").write_text("0\t1\t1\t1\t1\n", encoding="ascii")  # 別の段
     doc = TopasDocument(
         histograms=(TopasHistogram(data_path="d.xye"),),
         phases=(TopasPhase(phase_name="A", space_group="P1", cell={"a": Param(5.0)}),),
     )
-    accept_pattern_outputs(tmp_path)
-    (path,) = collect_pattern_outputs(tmp_path, doc)
+    (path,) = collect_pattern_outputs(tmp_path, doc, 3)
+    assert not list(tmp_path.glob("ycalc_*")), "段の生の出力を残した (成果物の複製に乗る)"
     header, rows = _read_fit(path)
     assert len(rows) == 2, "点の番号が読めない行 (inf) で全体を落とした/拾った"
     assert math.isnan(rows[0][header.index("ycalc[A]")])
