@@ -39,11 +39,7 @@ from .parse import (
     spherical_harmonics_blocks_from_out,
 )
 
-__all__ = ["PO_DIVERGED", "carry_refined_values", "po_coefficient_triples"]
-
-#: 発散した (非有限の) 選択配向の係数についての持ち越しの警告の頭。engine はこの頭で拾って
-#: validity の警告へ渡す (文言の言い換えで拾い漏らさない・別の選択配向の警告を拾わない)。
-PO_DIVERGED = "選択配向の係数が発散: "
+__all__ = ["carry_refined_values", "po_coefficient_triples"]
 
 
 def carry_refined_values(
@@ -96,11 +92,11 @@ def carry_refined_values(
             for _, coefficient, _ in po_coefficient_triples(line) or ():
                 carried.pop(coefficient.lstrip("!"), None)
             warnings.append(
-                f"{PO_DIVERGED}{name} (発散した係数を前段の有限の値に戻せないので持ち越しません)"
+                f"選択配向の係数が発散: {name} (発散した係数を前段の有限の値に戻せないので持ち越しません)"
             )
         else:
             blocks[name] = patched
-            warnings.append(f"{PO_DIVERGED}{name} (発散した係数は前段の値で持ち越します)")
+            warnings.append(f"選択配向の係数が発散: {name} (発散した係数は前段の値で持ち越します)")
     if blocks:
         histograms = [_with_expanded_harmonics(hist, blocks) for hist in histograms]
 

@@ -381,6 +381,16 @@ def test_asymmetric_profile_release_downgrades_to_shared_subset():
     assert pair.verdict in (SAME_ON_SHARED_SUBSET, SAME_SOLUTION)
 
 
+def test_a_non_finite_cell_still_disagrees_only_profiles_become_undetermined():
+    """発散 = UNDETERMINED はプロファイルだけ。格子の NaN は従来どおり一致しない (初期値依存の印の入力)。"""
+    from tsumugin.autorietveld.agreement import _verdict
+
+    cell = _verdict("cell", "p.a", 5.0, float("nan"), 0.001, 0.001, float("nan"), 1e-4, 3.0)
+    assert cell.verdict == DISAGREE
+    profile = _verdict("profile", "hist0.U", 1.0, float("nan"), None, None, float("nan"), 0.1, 3.0)
+    assert profile.verdict == UNDETERMINED
+
+
 def test_per_phase_profiles_are_compared_too():
     """多相の TOPAS は相ごとに TCHZ を持ち、値が違えば U..Y は phase_profile にしか無い (#294)。
     比べないと、開始点ごとに大きく違う幅でもプロファイルが「一致」に見える。"""

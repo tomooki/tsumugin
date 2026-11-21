@@ -70,7 +70,13 @@ from .cell_layers import (
     check_cell_layer_stages,
 )
 from .driver import run_tc
-from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
+from .flags import (
+    _CELL_DISPLACEMENT,
+    apply_stage,
+    check_stage_flags,
+    free_cell_axes,
+    po_line_key,
+)
 from .inp import (
     DEFAULT_SCALE,
     Param,
@@ -840,7 +846,7 @@ def run_topas_rietveld(
                         "m12_fit_pattern_error",
                         {"stage": best_stage, "error": f"{type(exc).__name__}: {exc}"[:200]},
                     )
-            if pattern_notes:
+            if pattern_notes and fit_patterns:  # まとめられなかったら「寄与 0 でまとめた」は嘘になる
                 # 相の寄与を 0 としてまとめた (その相の強度は ycalc_nonphase に入る) — 図を読む人に見える所へ
                 unsupported_warnings.extend(f"計算パターン: {note}" for note in pattern_notes)
                 if ledger is not None:
@@ -1074,11 +1080,6 @@ def _in_project(path: str, project: str) -> str:
     return str(saved) if saved.is_file() else ""
 
 
-_PO_EXPANDED_LINE = re.compile(
-    r"PO_Spherical_Harmonics\(\s*\w+\s*,\s*(\d+)\s+load\s+sh_Cij_prm\s*\{(.*?)\}\s*\)"
-)
-
-
 def _series_fixed_values(
     doc: TopasDocument,
     refined: "Mapping[str, float | None] | None" = None,
@@ -1112,12 +1113,12 @@ def _series_fixed_values(
                     value = math.nan
                 size.setdefault(phase_name, {})[f"h{index}"] = float(value)
             for line in terms.extras:
-                if not (match := _PO_EXPANDED_LINE.search(line)):
+                # 行の名前・次数は `flags.po_line_key`、係数の 3 つ組は `carry.po_coefficient_triples` —
+                #   持ち越し・凍結と同じ読み手 (短い形は係数が無く None — 値の無いものを 0 と報告しない)
+                key = po_line_key(line)
+                triples = po_coefficient_triples(line) if key else None
+                if key is None or triples is None:
                     continue
-                # 3 つ組の読み方は持ち越し (`topas.carry.po_coefficient_triples`) と共有
-                triples = po_coefficient_triples(line)
-                if triples is None:
-                    continue  # 3 つ組に揃わない行を、切り詰めて黙って読まない
                 # 係数の行は ``<項> <名前> <値>`` の 3 つ組 (名前の ``!`` = 固定)。発散した係数の
                 #   ブロックは持ち越されず前段の値のまま (`topas.carry`) なので、最後に受理した run で
                 #   解放していたのに有限値が無い係数は NaN (`result_export.diverged`; サイズと同じ規則)。
@@ -1135,7 +1136,7 @@ def _series_fixed_values(
                     if term not in SPHERICAL_HARMONIC_ORIGINS
                 }
                 orientation.setdefault(phase_name, {})[f"h{index}"] = {
-                    "order": int(match.group(1)), "coefficients": coefficients,
+                    "order": key[1], "coefficients": coefficients,
                 }
     # 【係数の無い固定も固定値として報告する】: 係数が空 (立方晶の 2 次 = 0 次だけ) の固定は
     #   `seed_fixed_values` が行を張らない (補正は恒等的に 1) ので、行からは読めない。

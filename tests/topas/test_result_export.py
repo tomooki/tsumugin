@@ -680,6 +680,16 @@ def test_a_diverged_parameter_still_counts_as_a_varied_parameter():
     assert n_params == 7
 
 
+def test_truncated_crt_spellings_and_macro_arguments_are_counted():
+    """古い CRT の切り詰めた綴り (``-1.#IO``・``1.#J``) も非有限、``CS_L(-nan(ind)``` もマクロ名ごと
+    1 字句と読まずに数える。"""
+    from tsumugin.topas.parse import is_nonfinite_token, nonfinite_refined_count
+
+    assert all(map(is_nonfinite_token, ["1.#QNB", "-1.#IO", "1.#J", "1.#R"]))
+    assert not any(map(is_nonfinite_token, ["1.5", "info", "abc#x"]))
+    assert nonfinite_refined_count("CS_L(-nan(ind)`) bkg @ 1` -1.#IO` 1.#J` x 0.1`") == 3
+
+
 def test_msvc_non_finite_values_do_not_become_parameters():
     """``1.#QNAN0``` / ``-1.#IND00``` の一部を名前 (QNAN/IND0) や値 0.0・esd 1.0 と読まない。"""
     from tsumugin.topas.parse import named_refined_values_from_out, refined_values_from_out
@@ -1018,6 +1028,31 @@ def test_a_phase_tc_wrote_no_file_for_contributes_zero_and_is_noted(
     assert any(row[header.index("ycalc[Major]")] > 0.0 for row in rows)
     notes = [e.payload for e in ledger.entries if e.kind == "m12_fit_pattern_note"]
     assert notes and "Minor" in notes[0]["notes"][0]
+
+
+def test_no_zero_contribution_note_when_the_patterns_could_not_be_assembled(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """h0 の相ファイルが無く (寄与 0 の note)、h1 の xdd が無くてまとめに失敗 — 消えた図についての
+    「寄与 0 でまとめました」を警告に残さない。"""
+    def drop(run_tc):
+        def wrapped(inp_text, *, workdir, **kwargs):
+            run = run_tc(inp_text, workdir=workdir, **kwargs)
+            for pattern in ("ycalc_*_h0_p0.txt", "ycalc_*_h1.txt"):
+                for path in Path(workdir).glob(pattern):
+                    path.unlink()
+            return run
+        return wrapped
+
+    fake_tc([(30.0, {})])
+    monkeypatch.setattr(eng, "run_tc", drop(eng.run_tc))
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data), _hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    assert result.fit_pattern_paths == ()
+    assert not any("計算パターン" in w for w in result.validity.warnings)
 
 
 def test_an_export_cif_dir_left_empty_says_why(fake_tc, synthetic_cif, synthetic_data, tmp_path):

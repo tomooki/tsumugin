@@ -48,8 +48,10 @@ _LIMIT = re.compile(r"_(LIMIT_(?:MIN|MAX)_[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
 
 #: C ランタイムが書く非有限の綴り (``nan``・``-nan(ind)``・``inf``・MSVC の ``1.#QNAN``/``1.#INF`` …)。
 #: tc.exe は MSVC の ``printf`` で書くので Python の ``float`` が読めない綴りが出る。
+#: 古い CRT は精度で切り詰めた綴り (``1.#QNB``・``-1.#IO``・``1.#J``・``1.#R``) も書くので、``#`` の後は
+#: 英字の並びなら何でも非有限とみなす (数として読める ``#`` を含む字句は無い)。
 _NONFINITE_TOKEN = re.compile(
-    r"[-+]?(?:nan(?:\(\w*\))?|inf(?:inity)?|\d\.#(?:QNAN|SNAN|IND|INF)\d*)", re.IGNORECASE
+    r"[-+]?(?:nan(?:\(\w*\))?|inf(?:inity)?|\d\.#[A-Za-z]+\d*)", re.IGNORECASE
 )
 
 
@@ -240,7 +242,9 @@ def diverged_names_from_out(out_text: str) -> frozenset[str]:
 
 
 #: 精密化の印 (バッククォート) の付いた字句。値の位置の字句だけを取る (名前・括弧・区切りを含まない)。
-_BACKTICKED_TOKEN = re.compile(r"(?<![^\s,(@])([^\s,`{}@]+)`")
+#: 字句は ``(`` を含まない — ただし末尾の ``(ind)`` のような括弧 1 組は字句の一部 (``-nan(ind)``)。
+#: ``CS_L(-nan(ind)``` をマクロ名ごと 1 つの字句と読まない。
+_BACKTICKED_TOKEN = re.compile(r"(?<![^\s,(@])([^\s,`{}@()]+(?:\([^\s,`{}@()]*\))?)`")
 
 
 def nonfinite_refined_count(out_text: str) -> int:
