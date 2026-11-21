@@ -124,9 +124,8 @@ def _phase_set_witness(result: object) -> tuple[Check, Witness]:
         return Check.UNEVALUATED, Witness(
             "residual_window_snr", {"reason": "multiple_histograms", "n_histograms": len(profiles)},
         )
-    two_theta = getattr(result, "residual_two_theta", ())
     return residual_window_witness(
-        two_theta,
+        getattr(result, "residual_two_theta", ()),
         getattr(result, "residual_intensity", ()),
         getattr(result, "residual_sigma", ()),
         getattr(result, "reflection_two_theta", None),
@@ -135,7 +134,7 @@ def _phase_set_witness(result: object) -> tuple[Check, Witness]:
 
 
 def _window_profile(
-    result: object, profile: "Mapping[str, float] | None", two_theta: object = None
+    result: object, profile: "Mapping[str, float] | None"
 ) -> "Mapping[str, float] | tuple[Mapping[str, float], ...] | None":
     """窓の幅に使う装置プロファイル (1 つ、または角度ごとに最も狭い幅を採る候補の組)。
 

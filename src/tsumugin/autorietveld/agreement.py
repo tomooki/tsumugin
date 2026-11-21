@@ -668,10 +668,14 @@ def _profile_items(
             AXIAL_PROFILE_KEY in one and AXIAL_PROFILE_KEY not in other and "SH/L" in other
             for one, other in ((pa, pb), (pb, pa))
         ):
-            out.append(unpaired(
-                f"hist{h}.axial",
-                "軸発散の量が違う (TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L) — 組にできない",
-            ))
+            # 主張の照合は実際のキーで引く (`claims.build.with_convergence`) — 両方の名前で名指す
+            out.extend(
+                unpaired(
+                    f"hist{h}.{key}",
+                    "軸発散の量が違う (TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L) — 組にできない",
+                )
+                for key in (AXIAL_PROFILE_KEY, "SH/L")
+            )
     return out
 
 

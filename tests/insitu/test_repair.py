@@ -786,3 +786,12 @@ def test_an_undetermined_fraction_is_a_repair_candidate_and_does_not_hide_its_ne
     frames = tuple(_frame(i, 8.0, {"alpha": f}) for i, f in enumerate(fracs))
     found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
     assert 2 in found and 3 in found
+
+
+def test_an_undetermined_fraction_at_either_end_of_the_series_is_a_repair_candidate():
+    """分率が決まっていないフレームは隣を要らない — 系列の両端でも修復の候補にする。"""
+    nan = float("nan")
+    fracs = [nan, 0.5, 0.5, 0.5, nan]
+    frames = tuple(_frame(i, 8.0, {"alpha": f}) for i, f in enumerate(fracs))
+    found = {d.frame_index for d in detect_discontinuities(SequentialRietveldResult(frames=frames))}
+    assert {0, 4} <= found

@@ -803,10 +803,11 @@ def run_topas_rietveld(
         lost_scales = sorted(fraction_scales & open_diverged)
         # 名前で分からない欠け (式の尺度 — 相間拘束の従属側 — の値が非有限で記録ごと落ちた) も同じ:
         #   受理した run の記録があるのに相の尺度が欠けたら、残りで割り直さない
-        if scale_values and set(scale_values) != {phase.phase_name for phase in doc.phases}:
+        #   (この fit の相の一部にだけ記録がある — 全く無いのは記録を出していない run)
+        model_phases = {phase.phase_name for phase in doc.phases}
+        if set(scale_values) & model_phases and not model_phases <= set(scale_values):
             lost_scales = lost_scales or sorted(
-                _fraction_scale_name(doc, phase.phase_name) for phase in doc.phases
-                if phase.phase_name not in scale_values
+                _fraction_scale_name(doc, name) for name in model_phases - set(scale_values)
             )
         if lost_scales:
             phase_fractions = {phase.phase_name: math.nan for phase in doc.phases}
@@ -963,7 +964,7 @@ def run_topas_rietveld(
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —
         #   run の無い段 (rwp=inf) は必ず revert される (`stagepolicy.decide_stage`) ので、文書の
-        #   解放の印は best_out を書いた run のもの。.out の走査は 1 回。
+        #   解放の印は best_out を書いた run のもの。
         # 受理した run があれば、.out が空でも判定する (空 = 有限の精密化値が 1 つも無い — 解放した
         #   項を種の値のまま「精密化値」と名乗らない)。
         refined_esds = named_refined_esds_from_out(best_out) if best_stage is not None else None

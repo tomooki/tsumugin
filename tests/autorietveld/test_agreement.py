@@ -466,7 +466,12 @@ def test_axial_divergence_of_the_two_engines_is_named_incomparable():
     )
     pair = _cmp(a, b)
     profile = next(c for c in pair.classes if c.param_class == "profile")
-    assert profile.n_incomparable == 1
+    # 主張の照合は実際のキーで引く (`claims.build.with_convergence`) — 両方の名前で名指す
+    assert profile.n_incomparable == 2
+    from tsumugin.autorietveld.agreement import AgreementTolerances, _profile_items
+
+    keys = {it.key for it in _profile_items(a, b, AgreementTolerances()) if it.verdict == INCOMPARABLE}
+    assert keys == {"hist0.Simple_Axial_Model", "hist0.SH/L"}
 
 
 def test_a_diverged_profile_term_is_undetermined_not_a_disagreement_nor_agreement():

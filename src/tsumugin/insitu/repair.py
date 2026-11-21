@@ -195,7 +195,11 @@ def detect_discontinuities(
         if med is not None and (not math.isfinite(f.rwp) or f.rwp > med + rwp_delta):
             reasons.append("rwp_local_median")
 
-        if 0 < i < n - 1:
+        # このフレームの分率が決まっていない (尺度が発散した TOPAS は NaN, #294) のは修復の候補 —
+        #   隣を要らないので系列の両端でも見る
+        if any(not math.isfinite(float(v)) for v in f.phase_fractions.values()):
+            reasons.append("fraction_deviation")
+        elif 0 < i < n - 1:
             left, right = frames[i - 1], frames[i + 1]
             names = set(f.phase_fractions) | set(left.phase_fractions) | set(right.phase_fractions)
             for name in sorted(names):
@@ -205,11 +209,8 @@ def detect_discontinuities(
                                 float(right.phase_fractions.get(name, 0.0)))
                     if math.isfinite(v)
                 ]
-                # このフレームの分率が決まっていない (尺度が発散した TOPAS は NaN, #294) のは修復の
-                #   候補。発散した隣は平均から外す (NaN の比較は常に偽で検出が黙って止まる)
-                if not math.isfinite(cur) or (
-                    neighbours and abs(cur - sum(neighbours) / len(neighbours)) > frac_delta
-                ):
+                # 発散した隣は平均から外す (NaN の比較は常に偽で検出が黙って止まる)
+                if neighbours and abs(cur - sum(neighbours) / len(neighbours)) > frac_delta:
                     reasons.append("fraction_deviation")
                     break
 
