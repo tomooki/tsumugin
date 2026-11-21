@@ -200,7 +200,7 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             {str(k): bool(v) for k, v in flags.items()} for flags in result.hist_profile_refined
         ],
         "hist_profile_esd": [
-            {str(k): finite_or_none(v) if v is not None else None for k, v in esds.items()}
+            {str(k): finite_or_none(v) for k, v in esds.items()}
             for esds in result.hist_profile_esd
         ],
         # 係数は発散すると NaN (#294) — null にする (JSON は非有限を書けず応答全体が error になる)
@@ -238,7 +238,7 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         },
         "phase_profile_esd": {
             phase: {
-                hkey: {k: finite_or_none(v) if v is not None else None for k, v in esds.items()}
+                hkey: {k: finite_or_none(v) for k, v in esds.items()}
                 for hkey, esds in per_hist.items()
             }
             for phase, per_hist in (result.phase_profile_esd or {}).items()

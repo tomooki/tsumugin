@@ -163,6 +163,26 @@ def _check_same_grid(
             )
 
 
+#: 計算パターンのファイルの固定の列 (この後に相ごとの ``ycalc[<相>]``)。
+_FIT_COLUMNS = ("x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase")
+#: TOPAS 経路が書く精密化後の CIF の先頭の注釈 (書き手の印)。
+OWN_CIF_MARK = "# tsumugin: refined structure from TOPAS (#294)"
+
+
+def is_own_output(path: "str | Path") -> bool:
+    """このモジュールが書いた計算パターン / CIF か (先頭行で見る)。
+
+    回し直しで前の run のファイルを片付けるとき、``keep_project`` に利用者が置いた同名のファイル
+    (別のプログラムの ``fit_h0.txt``・GSAS の ``refined_X.cif``) を消さないための判定。読めなければ偽。
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            first = handle.readline().rstrip("\r\n")
+    except OSError:
+        return False
+    return first == OWN_CIF_MARK or first.startswith("#" + "\t".join(_FIT_COLUMNS))
+
+
 def collect_pattern_outputs(
     workdir: Path,
     doc: TopasDocument,
@@ -212,9 +232,7 @@ def collect_pattern_outputs(
                         f"h{index} の相 {phase.phase_name!r} の寄与を tc.exe が書いていません"
                         " (範囲に計算点が無い相か) — 寄与 0 としてまとめました"
                     )
-            header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
-                f"ycalc[{phase.phase_name}]" for phase in doc.phases
-            ]
+            header = list(_FIT_COLUMNS) + [f"ycalc[{phase.phase_name}]" for phase in doc.phases]
             lines = ["#" + "\t".join(header)]
             for xi in sorted(pattern):
                 x, yobs, ycalc, weight = pattern[xi]
@@ -521,6 +539,7 @@ def export_refined_cifs(
                     structure, target, phase_name=name,
                     cell_esd=(cell_esd or {}).get(name),
                     atom_esd=_atom_esds(name, phase, coord_esd, occupancy_esd, uiso_esd),
+                    comment=OWN_CIF_MARK,
                 )
 
             stem = f"refined_{name}" if in_project else name

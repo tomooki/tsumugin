@@ -335,8 +335,12 @@ def write_gsas_cif(
     phase_name: str = "phase",
     cell_esd: "Sequence[float | None] | None" = None,
     atom_esd: "Mapping[str, Sequence[float | None]] | None" = None,
+    comment: "str | None" = None,
 ) -> Path:
     """:class:`Structure` を GSAS-II が確実に読む単一ブロック最小 CIF へ書き出す。🔵
+
+    :param comment: 先頭に置く CIF の注釈行 (``#`` から始まる 1 行; 書き手の印 — 回し直しで自分の
+        書いたファイルだけを片付けるため)
 
     :param cell_esd: (a,b,c,α,β,γ) の標準不確かさ。与えると ``8.4821(1)`` の表記で書く (精密化後の
         構造の書き出し, #294 — esd を伴わない精密化値は出版できない)。None・0 (対称で固定) の項は値だけ
@@ -359,7 +363,8 @@ def write_gsas_cif(
     cell_su = tuple(cell_esd or ()) + (None,) * 6
     cell_tags = ("length_a", "length_b", "length_c", "angle_alpha", "angle_beta", "angle_gamma")
     cell_values = (structure.a, structure.b, structure.c, structure.alpha, structure.beta, structure.gamma)
-    lines = [f"data_{re.sub(r'[^A-Za-z0-9_]', '_', phase_name)}"]
+    lines = [comment] if comment else []
+    lines.append(f"data_{re.sub(r'[^A-Za-z0-9_]', '_', phase_name)}")
     lines += [
         f"_cell_{tag} {_su_token(value, su, min_decimals=6) or f'{value:.6f}'}"
         for tag, value, su in zip(cell_tags, cell_values, cell_su)

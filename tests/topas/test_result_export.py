@@ -32,6 +32,7 @@ from tsumugin.topas.instrument import (
     tchz_to_gsas_cw_profile,
 )
 from tsumugin.topas.parse import named_refined_esds_from_out
+from tsumugin.topas.result_export import _FIT_COLUMNS, OWN_CIF_MARK
 
 # ---------------------------------------------------------------- 換算と読み取り (純関数)
 
@@ -87,6 +88,20 @@ def test_an_exactly_zero_esd_is_not_a_determined_value():
 
 
 # ---------------------------------------------------------------- 偽の tc.exe
+
+
+#: 前の run がこの書き手で書いたファイルの中身 (先頭行の印で自分のファイルと分かる)
+_OWN_CIF = OWN_CIF_MARK + "\ndata_PbSO4\n"
+_OWN_FIT = "#" + "\t".join(_FIT_COLUMNS) + "\tycalc[PbSO4]\n"
+
+
+def _previous(name: str) -> str:
+    """前の run が書いた ``name`` の中身 (この書き手の印付き)。印の形でない名前は利用者のメモ。"""
+    if name.endswith(".cif"):
+        return _OWN_CIF
+    if name.startswith("fit_h"):
+        return _OWN_FIT
+    return "user notes"
 
 
 def _hist(data: "tuple[Path, Path]") -> HistogramSpec:
@@ -442,7 +457,7 @@ def test_a_coordinate_that_diverged_and_was_frozen_is_nan_and_the_old_cif_is_rem
     同じ成果物の前の run の refined_<相>.cif も、新しい INP/.out の横に残さない。"""
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "refined_PbSO4.cif").write_text("previous run", encoding="ascii")
+    (project / "refined_PbSO4.cif").write_text(_OWN_CIF, encoding="utf-8")
     calls: list[str] = []
 
     def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
@@ -511,7 +526,7 @@ def test_a_run_with_no_accepted_stage_removes_its_stale_project_files(
     project = tmp_path / "proj"
     project.mkdir()
     for name in ("refined_PbSO4.cif", "fit_h0.txt"):
-        (project / name).write_text("previous run", encoding="ascii")
+        (project / name).write_text(_previous(name), encoding="utf-8")
     fake_tc([(None, {})])
     eng.run_topas_rietveld(
         [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
@@ -528,7 +543,7 @@ def test_a_rerun_removes_stale_extra_histograms_and_cifs_it_did_not_write_into_t
     project = tmp_path / "proj"
     project.mkdir()
     for name in ("refined_PbSO4.cif", "refined_PbSO4-1.cif", "fit_h1.txt", "user_notes.txt"):
-        (project / name).write_text("previous run", encoding="ascii")
+        (project / name).write_text(_previous(name), encoding="utf-8")
     fake_tc([(30.0, {})])
     result = eng.run_topas_rietveld(
         [_hist(synthetic_data)],
@@ -551,7 +566,7 @@ def test_an_in_project_rerun_removes_stale_collision_names_of_its_phases(
     """前の run の相どうしの衝突名 (refined_<相>-1.cif) は、この run が書かなければ消す。"""
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "refined_PbSO4-1.cif").write_text("previous run", encoding="ascii")
+    (project / "refined_PbSO4-1.cif").write_text(_OWN_CIF, encoding="utf-8")
     (project / "refined_Other.cif").write_text("not this run", encoding="ascii")
     fake_tc([(30.0, {})])
     result = eng.run_topas_rietveld(
@@ -1605,17 +1620,16 @@ def test_diverged_cell_strain_and_entry_displacement_are_nan_and_named():
         SimpleNamespace(phase_terms={"P": SimpleNamespace(cell_strain={"a": eps})}),
     ))
     strain, strain_esd = {"P": {"a_h0": 1e-4}}, {"P": {"a_h0": 1e-5}}
-    displacement, displacement_esd = [0.12], [0.01]
-    lost = eng._blank_diverged_offsets(
+    displacement, displacement_esd, lost = eng._blank_diverged_offsets(
         doc, {"eps_P_a_h0", cell_displacement_name(0)},
-        strain, strain_esd, displacement, displacement_esd,
+        strain, strain_esd, (0.12,), (0.01,),
     )
     assert math.isnan(strain["P"]["a_h0"]) and "a_h0" not in strain_esd["P"]
-    assert math.isnan(displacement[0]) and displacement_esd[0] is None
+    assert math.isnan(displacement[0]) and displacement_esd == (None,)
     assert sorted(lost) == ["P.cell_strain.a_h0", "h0.cell_displacement_mm"]
     # 発散が無ければ触らない
     strain2 = {"P": {"a_h0": 1e-4}}
-    assert eng._blank_diverged_offsets(doc, set(), strain2, {}, [0.1], [None]) == []
+    assert eng._blank_diverged_offsets(doc, set(), strain2, {}, (0.1,), (None,)) == ((0.1,), (None,), [])
     assert strain2["P"]["a_h0"] == 1e-4
 
 
@@ -1687,3 +1701,40 @@ def test_a_null_cell_axis_from_layer_2_does_not_crash_the_reconstruction():
 
     result = _result_from_dict({"refined_cells": {"P": [None, 5.0, 5.0, 90.0, 90.0, 90.0]}})
     assert math.isnan(result.refined_cells["P"][0]) and result.refined_cells["P"][1] == 5.0
+
+
+def test_a_rerun_keeps_user_files_that_only_share_the_name(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """keep_project に利用者が置いた同名のファイル (印が無い) は、この run が書かなくても消さない。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "fit_h1.txt").write_text("exported from another program", encoding="ascii")
+    (project / "refined_PbSO4.cif").write_text("data_mine\n_cell_length_a 8.48\n", encoding="ascii")
+    fake_tc([(None, {})])
+    eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert (project / "fit_h1.txt").exists()
+    assert (project / "refined_PbSO4.cif").exists()
+
+
+def test_the_refined_cif_starts_with_the_writer_mark(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    from tsumugin.topas.result_export import is_own_output
+
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    assert is_own_output(result.exported_cifs["PbSO4"])
+    assert all(is_own_output(path) for path in result.fit_pattern_paths)
+
+
+def test_a_non_finite_fixed_zero_point_is_rejected_up_front():
+    """発散したゼロ点 (NaN) を系列の固定値に渡すと全フレームが ``th2_offset = nan;`` で落ちる — 入口で断る。"""
+    with pytest.raises(ValueError, match="fixed_zero_deg"):
+        HistogramSpec(data_path="d.xye", instrument_path="i.prm", radiation=Radiation.XRAY_LAB,
+                      geometry=Geometry.BRAGG_BRENTANO, fixed_zero_deg=float("nan"))
+

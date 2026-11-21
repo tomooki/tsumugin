@@ -110,6 +110,7 @@ from .result_export import (
     discard_pattern_outputs,
     diverged,
     export_refined_cifs,
+    is_own_output,
     profile_maps,
     source_symops,
     with_pattern_outputs,
@@ -867,14 +868,17 @@ def run_topas_rietveld(
                 if ledger is not None:
                     ledger.append(
                         "m12_fit_pattern_error",
-                        {"stage": best_stage, "error": f"{type(exc).__name__}: {exc}"[:200]},
+                        # 段は他の m12 の行と同じくラベルで (段番号では突き合わせられない)
+                        {"stage": stages[best_stage].label,
+                         "error": f"{type(exc).__name__}: {exc}"[:200]},
                     )
             if pattern_notes and fit_patterns:  # まとめられなかったら「寄与 0 でまとめた」は嘘になる
                 # 相の寄与を 0 としてまとめた (その相の強度は ycalc_nonphase に入る) — 図を読む人に見える所へ
                 unsupported_warnings.extend(f"計算パターン: {note}" for note in pattern_notes)
                 if ledger is not None:
                     ledger.append(
-                        "m12_fit_pattern_note", {"stage": best_stage, "notes": pattern_notes}
+                        "m12_fit_pattern_note",
+                        {"stage": stages[best_stage].label, "notes": pattern_notes},
                     )
         elif want_patterns:
             # 受理した段が無い: 生の出力を成果物に残さない (まとめた・まとめに失敗した場合は
@@ -943,7 +947,8 @@ def run_topas_rietveld(
         #   書き手の名前の形 (``fit_h<数>.txt`` / この run の相の ``refined_<相>[-<数>].cif``) のファイルの
         #   うち、この run が書かなかったもの (受理した段が無い・まとめに失敗した・CIF を成果物の外へ
         #   書いた・その相を断った・ヒストグラムや相どうしの衝突が減った) を消す — 新しい INP/.out の横で
-        #   別の fit を名乗らせない。名前の形が合うものだけで、利用者のファイルは消さない (前の run の
+        #   別の fit を名乗らせない。名前の形が合い、**中身がこの書き手の印**で始まるものだけ
+        #   (`result_export.is_own_output`) — 利用者が置いた同名のファイルは消さない (前の run の
         #   ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
         if out_project:
             written = {Path(path).name.lower() for path in (*fit_pattern_paths, *exported_cifs.values())}
@@ -959,7 +964,11 @@ def run_topas_rietveld(
             except OSError:
                 listing = []
             for stale in listing:
-                if stale.name.lower() not in written and any(p.fullmatch(stale.name) for p in own):
+                if (
+                    stale.name.lower() not in written
+                    and any(p.fullmatch(stale.name) for p in own)
+                    and is_own_output(stale)
+                ):
                     unlink_quietly(stale)
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
@@ -974,16 +983,14 @@ def run_topas_rietveld(
         )
         profiles = profile_maps(doc, refined_esds, open_diverged)
         has_layers = any(spec.cell_layers is not None for spec in histograms)
-        cell_displacement, cell_displacement_esd = map(list, cell_displacements_from_records(
+        cell_displacement, cell_displacement_esd = cell_displacements_from_records(
             records.keyed, len(histograms), histograms
-        ))
+        )
         # 【ε・s₀ も発散したら NaN】: レコードは Out の値 = 発散の後に凍結した種でも有限に見える。
         #   s₀ は系列の固定値 (entry_displacement_mm) へそのまま渡される量 — 種を精密化値と名乗らない
-        other_lost = _blank_diverged_offsets(
+        cell_displacement, cell_displacement_esd, other_lost = _blank_diverged_offsets(
             doc, open_diverged, cell_strain, cell_strain_esd, cell_displacement, cell_displacement_esd
         )
-        cell_displacement = tuple(cell_displacement)
-        cell_displacement_esd = tuple(cell_displacement_esd)
         diverged_warnings = _diverged_value_warnings(
             profiles, crystallite_size_nm, preferred_orientation, open_diverged, other_lost
         )
@@ -1046,16 +1053,17 @@ def _blank_diverged_offsets(
     diverged: "frozenset[str] | set[str]",
     cell_strain: "dict[str, dict[str, float]]",
     cell_strain_esd: "dict[str, dict[str, float]]",
-    displacement: "list[float | None] | tuple[float | None, ...]",
-    displacement_esd: "list[float | None] | tuple[float | None, ...]",
-) -> "list[str]":
-    """発散した格子オフセット ε (``cell_strain``) と入射面の変位 s₀ を NaN にする (その場で)。
+    displacement: "tuple[float | None, ...]",
+    displacement_esd: "tuple[float | None, ...]",
+) -> "tuple[tuple[float | None, ...], tuple[float | None, ...], list[str]]":
+    """発散した格子オフセット ε (``cell_strain``; その場で) と入射面の変位 s₀ を NaN にする。
 
-    書き換えた結果の欄の名前を返す (警告用)。``displacement`` はリストに直してから渡す。
+    (s₀ の値, s₀ の esd, 書き換えた結果の欄の名前 — 警告用) を返す。
     """
     lost: list[str] = []
+    values, esds = list(displacement), list(displacement_esd)
     if not diverged:
-        return lost
+        return tuple(values), tuple(esds), lost
     for index, hist in enumerate(doc.histograms):
         for phase_name, terms in hist.phase_terms.items():
             for axis, eps in (terms.cell_strain or {}).items():
@@ -1065,14 +1073,13 @@ def _blank_diverged_offsets(
                     cell_strain_esd.get(phase_name, {}).pop(key, None)
                     lost.append(f"{phase_name}.cell_strain.{key}")
         if (
-            index < len(displacement)
-            and displacement[index] is not None
+            index < len(values)
+            and values[index] is not None
             and cell_displacement_name(index) in diverged
         ):
-            displacement[index] = math.nan  # type: ignore[index]
-            displacement_esd[index] = None  # type: ignore[index]
+            values[index], esds[index] = math.nan, None
             lost.append(f"h{index}.cell_displacement_mm")
-    return lost
+    return tuple(values), tuple(esds), lost
 
 
 def _diverged_value_warnings(
