@@ -236,7 +236,8 @@ operando では**セル・装置に由来する量は系列で共通**、試料�
 2. 結果から値を取る: ゼロ点 = **`hist_profile[0].Zero`**、選択配向 = **`preferred_orientation[相]["h0"]`**
    (`{"order", "coefficients"}` — **そのまま** `fixed_preferred_orientation` に渡す。項の組は空間群で
    決まるので手で組まない)、サイズ = **`crystallite_size_nm[相]["h0"]`**。
-   値が **`null`** (発散; `validity.warnings` にも出る) なら固定値に渡さない — null は「固定しない」と
+   値が **`null`** (発散; `validity.warnings` にも出る) なら固定値に渡さない (層の s₀
+   `hist_cell_displacement_mm` も同じ) — null は「固定しない」と
    読まれ、各フレームが黙ってその量を精密化する。代表フレームを回し直す。
    項の系統は相の Laue 群で決まる (立方晶 = `k41`/`k61`…、それ以外 = `y20`/`y22p`…)。系統が相と合わない
    固定値は精密化の前に `InvalidPhaseSpecError` で返る — 代表フレームが**別の相・多形**だった、

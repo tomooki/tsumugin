@@ -482,6 +482,8 @@ def export_refined_cifs(
             cell = refined_cells.get(name)
             if cell is None or len(cell) < 6:
                 raise ValueError("精密化後の格子が無い")
+            if not all(math.isfinite(float(v)) for v in cell[:6]):
+                raise ValueError("精密化後の格子が有限でない (発散)")
             atoms = []
             for site in phase.sites:
                 label = site.label
@@ -490,6 +492,10 @@ def export_refined_cifs(
                 uiso = atom_uiso.get(name, {}).get(label)
                 if xyz is None or occ is None or uiso is None:
                     raise ValueError(f"原子 {label} の精密化後の値が揃わない")
+                # 名前の持ち主の判定 (`_owner_phase`) が取りこぼした発散でも ``nan`` を CIF に書かない
+                #   (結果の値は依存した発散を `engine._blank_diverged_structure` が NaN にしてある)
+                if not all(math.isfinite(float(v)) for v in (*xyz, occ, uiso)):
+                    raise ValueError(f"原子 {label} の精密化後の値が有限でない (発散)")
                 origin = by_label.get(label)
                 atoms.append(Atom(
                     label=label,
@@ -535,13 +541,9 @@ def export_refined_cifs(
                 path = publish_written(write, out_dir, stem, ".cif")
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
-            fail(name, f"{type(exc).__name__}: {exc}")  # 一時ファイルの後始末は gpxstore 側
-            if in_project:
-                # 同じ成果物を回し直したとき、前の run のこの相の CIF を新しい INP/.out の横に残さない
-                #   (この相の名前 — 書き手が決めた自分の名前だけを消す)
-                stale = next(iter(candidate_paths(out_dir, f"refined_{name}", ".cif")))
-                if stale.name.lower() not in used:
-                    unlink_quietly(stale)
+            # 一時ファイルの後始末は gpxstore 側。成果物の中の前の run のこの相の CIF は呼び出し側
+            #   (`engine.run_topas_rietveld`) が、この run が書かなかった名前としてまとめて消す
+            fail(name, f"{type(exc).__name__}: {exc}")
     return exported
 
 

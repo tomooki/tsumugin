@@ -66,6 +66,7 @@ from ..store import Ledger
 from .carry import carry_refined_values, po_coefficient_triples
 from .cell_layers import (
     apply_cell_layers,
+    cell_displacement_name,
     cell_displacement_reference_warnings,
     cell_displacements_from_records,
     check_cell_layer_specs,
@@ -968,12 +969,19 @@ def run_topas_rietveld(
             doc, refined_esds, open_diverged
         )
         profiles = profile_maps(doc, refined_esds, open_diverged)
-        diverged_warnings = _diverged_value_warnings(
-            profiles, crystallite_size_nm, preferred_orientation, open_diverged
-        )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
-        cell_displacement, cell_displacement_esd = cell_displacements_from_records(
+        cell_displacement, cell_displacement_esd = map(list, cell_displacements_from_records(
             records.keyed, len(histograms), histograms
+        ))
+        # 【ε・s₀ も発散したら NaN】: レコードは Out の値 = 発散の後に凍結した種でも有限に見える。
+        #   s₀ は系列の固定値 (entry_displacement_mm) へそのまま渡される量 — 種を精密化値と名乗らない
+        other_lost = _blank_diverged_offsets(
+            doc, open_diverged, cell_strain, cell_strain_esd, cell_displacement, cell_displacement_esd
+        )
+        cell_displacement = tuple(cell_displacement)
+        cell_displacement_esd = tuple(cell_displacement_esd)
+        diverged_warnings = _diverged_value_warnings(
+            profiles, crystallite_size_nm, preferred_orientation, open_diverged, other_lost
         )
 
         return AutoRietveldResult(
@@ -1029,11 +1037,46 @@ def run_topas_rietveld(
         )
 
 
+def _blank_diverged_offsets(
+    doc: TopasDocument,
+    diverged: "frozenset[str] | set[str]",
+    cell_strain: "dict[str, dict[str, float]]",
+    cell_strain_esd: "dict[str, dict[str, float]]",
+    displacement: "list[float | None] | tuple[float | None, ...]",
+    displacement_esd: "list[float | None] | tuple[float | None, ...]",
+) -> "list[str]":
+    """発散した格子オフセット ε (``cell_strain``) と入射面の変位 s₀ を NaN にする (その場で)。
+
+    書き換えた結果の欄の名前を返す (警告用)。``displacement`` はリストに直してから渡す。
+    """
+    lost: list[str] = []
+    if not diverged:
+        return lost
+    for index, hist in enumerate(doc.histograms):
+        for phase_name, terms in hist.phase_terms.items():
+            for axis, eps in (terms.cell_strain or {}).items():
+                key = f"{axis}_h{index}"
+                if eps.name in diverged and key in cell_strain.get(phase_name, {}):
+                    cell_strain[phase_name][key] = math.nan
+                    cell_strain_esd.get(phase_name, {}).pop(key, None)
+                    lost.append(f"{phase_name}.cell_strain.{key}")
+        if (
+            index < len(displacement)
+            and displacement[index] is not None
+            and cell_displacement_name(index) in diverged
+        ):
+            displacement[index] = math.nan  # type: ignore[index]
+            displacement_esd[index] = None  # type: ignore[index]
+            lost.append(f"h{index}.cell_displacement_mm")
+    return lost
+
+
 def _diverged_value_warnings(
     profiles: ProfileMaps,
     crystallite_size_nm: "Mapping[str, Mapping[str, float]]",
     preferred_orientation: "Mapping[str, Mapping[str, Mapping[str, object]]]",
     diverged_names: "frozenset[str] | set[str]" = frozenset(),
+    other_fields: "Sequence[str]" = (),
 ) -> "tuple[str, ...]":
     """発散 (TOPAS が非有限を返した) を **1 つの** validity の警告にする (#294)。
 
@@ -1068,6 +1111,7 @@ def _diverged_value_warnings(
         for hkey, value in per_hist.items()
         if math.isnan(value)
     ]
+    found += list(other_fields)
     if not found and not diverged_names:
         return ()
     return (
@@ -1075,7 +1119,8 @@ def _diverged_value_warnings(
         f" 結果の欄 (null): {', '.join(sorted(set(found))) or '—'}"
         f" / パラメータ: {', '.join(sorted(diverged_names)) or '—'}"
         "。結果・CIF の該当値は精密化値ではありません (発散した構造の値がある相の CIF は書きません)。"
-        "系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation) へ"
+        "系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation /"
+        " 層の entry_displacement_mm) へ"
         "渡さないこと — null は「固定しない」と読まれ、各フレームがその量を精密化します",
     )
 

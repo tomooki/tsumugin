@@ -633,6 +633,13 @@ def _profile_items(
     # 【置き場所が違う項を黙って落とさない】: 片方がヒストグラムに、もう片方が相ごとに持つ項
     #   (多相の TOPAS fit と GSAS / 単相の fit) は組にできない — 比較不能として名指す
     #   (クラス判定を汚さず、件数に「比べられなかった」ことが残る)。
+    def unpaired(key: str, note: str) -> ParameterAgreement:
+        return ParameterAgreement(
+            param_class=PROFILE, key=key, value_a=None, value_b=None, esd_a=None, esd_b=None,
+            delta=None, z=None, metric=None, floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
+            note=note,
+        )
+
     # 長い方のヒストグラム数まで (片方の hist_profile が短くても、相ごとの値は黙って落とさない)
     for h in range(max(len(a.hist_profile), len(b.hist_profile))):
         pa = a.hist_profile[h] if h < len(a.hist_profile) else {}
@@ -642,24 +649,14 @@ def _profile_items(
                 key for per_hist in other.phase_profile.values() for key in per_hist.get(f"h{h}", {})
             }
             for key in sorted(only_here & per_phase):
-                out.append(ParameterAgreement(
-                    param_class=PROFILE, key=f"hist{h}.{key}", value_a=None, value_b=None,
-                    esd_a=None, esd_b=None, delta=None, z=None, metric=None,
-                    floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
-                    note=f"{side} は相ごと (phase_profile) に持つ — 組にできない",
-                ))
+                out.append(unpaired(f"hist{h}.{key}", f"{side} は相ごと (phase_profile) に持つ — 組にできない"))
         # 相ごとの値が片方にしか無い (相・ヒストグラム) — 黙って落とさず比較不能として名指す
         for one, other, side in ((a, b, "b"), (b, a, "a")):
             for phase, per_hist in one.phase_profile.items():
                 values = per_hist.get(f"h{h}")
                 if values and f"h{h}" not in other.phase_profile.get(phase, {}):
                     out.extend(
-                        ParameterAgreement(
-                            param_class=PROFILE, key=f"{phase}.h{h}.{key}", value_a=None,
-                            value_b=None, esd_a=None, esd_b=None, delta=None, z=None, metric=None,
-                            floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
-                            note=f"{side} にはこの相の相ごとの値が無い — 組にできない",
-                        )
+                        unpaired(f"{phase}.h{h}.{key}", f"{side} にはこの相の相ごとの値が無い — 組にできない")
                         for key in sorted(values)
                         if key not in (other.hist_profile[h] if h < len(other.hist_profile) else {})
                     )
@@ -669,11 +666,9 @@ def _profile_items(
             AXIAL_PROFILE_KEY in one and AXIAL_PROFILE_KEY not in other and "SH/L" in other
             for one, other in ((pa, pb), (pb, pa))
         ):
-            out.append(ParameterAgreement(
-                param_class=PROFILE, key=f"hist{h}.axial", value_a=None, value_b=None,
-                esd_a=None, esd_b=None, delta=None, z=None, metric=None,
-                floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
-                note="軸発散の量が違う (TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L) — 組にできない",
+            out.append(unpaired(
+                f"hist{h}.axial",
+                "軸発散の量が違う (TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L) — 組にできない",
             ))
     return out
 

@@ -178,7 +178,9 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         # 【ε は出版値】: 温度差をどれだけ吸収したかは ``refined_cells`` からは読めない
         #   (あちらは構造としての 1 本のセル)。空 dict = 張っていない/未対応経路。
         "cell_strain": {
-            phase: dict(axes) for phase, axes in (result.cell_strain or {}).items()
+            # 発散した ε は NaN (TOPAS, #294) → null
+            phase: {axis: finite_or_none(v) for axis, v in axes.items()}
+            for phase, axes in (result.cell_strain or {}).items()
         },
         # esd を伴わない精密化値は出版できない (±0.002% と ±0.4% で意味が反転する)。
         "cell_strain_esd": {

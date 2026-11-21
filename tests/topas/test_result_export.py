@@ -1592,3 +1592,59 @@ def test_real_fit_pattern_reproduces_the_final_rwp(real_pbso4):
     assert max(phase) > 0.0
     assert all(r[col["ycalc_nonphase"]] == pytest.approx(r[col["ycalc"]] - r[col["ycalc[PbSO4]"]],
                                                          abs=2e-6) for r in rows)
+
+
+def test_diverged_cell_strain_and_entry_displacement_are_nan_and_named():
+    """発散した ε と入射面の変位 s₀ は、後で凍結して Out が有限の種を書いても NaN (#294)。"""
+    from types import SimpleNamespace
+
+    from tsumugin.topas.cell_layers import cell_displacement_name
+
+    eps = SimpleNamespace(name="eps_P_a_h0")
+    doc = SimpleNamespace(histograms=(
+        SimpleNamespace(phase_terms={"P": SimpleNamespace(cell_strain={"a": eps})}),
+    ))
+    strain, strain_esd = {"P": {"a_h0": 1e-4}}, {"P": {"a_h0": 1e-5}}
+    displacement, displacement_esd = [0.12], [0.01]
+    lost = eng._blank_diverged_offsets(
+        doc, {"eps_P_a_h0", cell_displacement_name(0)},
+        strain, strain_esd, displacement, displacement_esd,
+    )
+    assert math.isnan(strain["P"]["a_h0"]) and "a_h0" not in strain_esd["P"]
+    assert math.isnan(displacement[0]) and displacement_esd[0] is None
+    assert sorted(lost) == ["P.cell_strain.a_h0", "h0.cell_displacement_mm"]
+    # 発散が無ければ触らない
+    strain2 = {"P": {"a_h0": 1e-4}}
+    assert eng._blank_diverged_offsets(doc, set(), strain2, {}, [0.1], [None]) == []
+    assert strain2["P"]["a_h0"] == 1e-4
+
+
+def test_a_non_finite_value_never_reaches_the_cif(synthetic_cif, tmp_path):
+    """持ち主の判定 (名前) が取りこぼした発散でも、nan を CIF に書かず相を断る。"""
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase, TopasSite
+    from tsumugin.topas.result_export import export_refined_cifs
+
+    phase = TopasPhase(
+        phase_name="P", space_group="Pm-3m",
+        cell={"a": Param(5.0), "b": Param.reference("Get(a)"), "c": Param.reference("Get(a)")},
+        sites=(TopasSite("A1", "Fe", Param(0.1), Param(0.1), Param(0.3)),),
+    )
+    doc = TopasDocument(histograms=(TopasHistogram(data_path="d.xye"),), phases=(phase,))
+    spec = PhaseSpec(structure_path=str(synthetic_cif), phase_name="P")
+    common = dict(
+        atom_occupancy={"P": {"A1": 1.0}}, atom_uiso={"P": {"A1": 0.01}},
+    )
+    finite_cell = {"P": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    assert export_refined_cifs(
+        str(tmp_path / "a"), [spec], doc, refined_cells=finite_cell,
+        atom_coords={"P": {"A1": (math.nan, 0.1, 0.3)}}, **common,
+    ) == {}
+    assert export_refined_cifs(
+        str(tmp_path / "b"), [spec], doc, refined_cells={"P": (math.nan, 5.0, 5.0, 90.0, 90.0, 90.0)},
+        atom_coords={"P": {"A1": (0.1, 0.1, 0.3)}}, **common,
+    ) == {}
+    # 対照: 有限なら書く
+    assert "P" in export_refined_cifs(
+        str(tmp_path / "c"), [spec], doc, refined_cells=finite_cell,
+        atom_coords={"P": {"A1": (0.1, 0.1, 0.3)}}, **common,
+    )
