@@ -106,6 +106,8 @@ def nano_at_every_anchor(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> fr
     1 行で知らせる。利用者がサイズを固定した相 (判定されない) は含めない。
     """
     floor = cfg.min_crystallite_size_nm
+    if floor <= 0:  # 下限なし = サイズを判定しないので知らせることも無い
+        return frozenset()
     seen: dict[str, bool] = {}
     for a in anchors:
         specs = a.specs_by_name

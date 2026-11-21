@@ -244,7 +244,8 @@ def _run_anchored_sequential(
         warnings.append(
             f"anchor@{a.frame_index}: admissibility (#290) — アンカーの fit が条件を満たしません"
             f" ({', '.join(reasons)})。「収束せず」として印を付けました (frames[].inadmissible)。"
-            "このアンカーの相集合/格子は区間の出発値なので、anchor_table を見直してください"
+            "このアンカーの相集合/格子は区間の出発値なので、anchor_table (指定したとき) か相の同定"
+            " (identifier/phases の catalog) を見直してください"
         )
     onsets: dict[str, int] = {}  # 新相 → bic が選んだ crossover の onset
 

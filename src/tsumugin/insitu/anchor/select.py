@@ -221,8 +221,11 @@ def select_crossover(
         # 失敗した fit は順位 (失敗の数) で既に数えている — 選択用の bic の和からは外して、残りの
         #   フレームの bic で比べられるようにする (外さないと失敗を避けられない区間で全候補が inf になり、
         #   選択が順番任せになる)。報告する total_bic は外さない
-        fb = [0.0 if fr_[j].refine_failed else v for j, v in zip(inner, fb)]
-        bb = [0.0 if br_[j].refine_failed else v for j, v in zip(inner, bb)]
+        #   どちらかの方向で失敗したフレームは**両方の**和から外す — 候補が同じフレームの集合の上で
+        #   比べられるように (片方だけ外すと、外したフレームの差 (~n_obs) が相集合の比較を呑む)
+        failed_any = [fr_[j].refine_failed or br_[j].refine_failed for j in inner]
+        fb = [0.0 if f else v for f, v in zip(failed_any, fb)]
+        bb = [0.0 if f else v for f, v in zip(failed_any, bb)]
     # 使えない/失敗のフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** —
     #   足す順序を変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
     pre_bad_f = _prefix_counts([bool(bad_f.get(j)) for j in inner])

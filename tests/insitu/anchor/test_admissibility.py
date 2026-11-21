@@ -1465,3 +1465,29 @@ def test_nano_warning_counts_diverged_sizes():
 
     a = dataclasses.replace(_anchor(0, (ALPHA, GHOST), {}), crystallite_size_nm={"alpha": 80.0, "ghost": float("nan")})
     assert nano_at_every_anchor((a,), CFG) == frozenset({"ghost"})
+
+
+
+# --- /code-review 第 19 巡 ---------------------------------------------------------------------
+
+def test_failed_frames_are_left_out_of_both_bic_sums():
+    """前方が frame 1・後方が frame 2 で失敗。frame 1 の後方の bic を大きく変えても選択は変わらない —
+    失敗したフレームは両方の和から外し、候補を同じフレーム (3) の上で比べる (片方だけ外すと、
+    外したフレームの差が選択を決めてしまう)。"""
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _fr(1, 1.0, ("alpha",), failed=True), 2: _one(2, 1.0), 3: _one(3, 5.0)})
+
+    def pick(b1_gof):
+        bwd = SegmentPass("backward", {1: _good_two(1, b1_gof), 2: _fr(2, 1.0, ("alpha", "ghost"), failed=True),
+                                       3: _good_two(3, 1.0)})
+        return select_crossover(seg, fwd, bwd, CFG).crossover_frame
+
+    assert pick(0.2) == pick(10.0)
+
+
+def test_nano_warning_is_off_without_a_floor():
+    from tsumugin.insitu.anchor.admissibility import nano_at_every_anchor
+
+    a = dataclasses.replace(_anchor(0, (ALPHA, GHOST), {}), crystallite_size_nm={"alpha": 80.0, "ghost": float("nan")})
+    assert nano_at_every_anchor((a,), AnchorConfig(min_crystallite_size_nm=0.0)) == frozenset()
