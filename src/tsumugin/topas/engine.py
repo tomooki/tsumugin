@@ -598,20 +598,15 @@ def run_topas_rietveld(
         #   「rwp・gof・n_params がビット同一で revert も立たない」段 = 無言 no-op の検出に要る。
         prev_rwp, prev_gof, prev_nvar = float("inf"), float("inf"), 0
 
-        # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
-        #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
-        #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。段の前に引くのは、
-        #   保存しない解析で計算パターンを書かせないため (#294: 系列 × 段 × 相の捨てるだけの I/O)。
-        #   入力の誤りはここまでに送出済み (段のループの中の失敗は rwp=inf に縮退する)。
-        plan = plan_output(
-            [h.data_path for h in histograms],
-            keep=keep_project,
-            gpx_dir=gpx_dir,
-            save=save_gpx,
-            ext="",
-            context=active_context(),
+        # 【計算パターンを書かせるか】 (#294): 明らかに保存しない解析 (opt-out) では段の出力行を
+        #   描かない (系列 × 段 × 相の捨てるだけの I/O)。**保存先の決定そのものではない** — 決定は
+        #   段の後の `plan_output` (正本) で、ここは安全側の近似 (保存しうるなら書かせる; 外れても
+        #   I/O が無駄になるだけで、結果に載るかは保存の結果で決まる)。`plan_output` を段の前に
+        #   引くと run ディレクトリの確保が精密化の間ずっと宙に浮く (同名の並行 fit と取り合う)。
+        context = active_context()
+        want_patterns = keep_project is not None or (
+            bool(save_gpx) and (context is None or context.enabled)
         )
-        want_patterns = bool(plan.path)
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
@@ -632,6 +627,10 @@ def run_topas_rietveld(
                 #   文書 (`doc`) には入れない — 段を重ねるたびに行が増えないように。
                 rendered = with_pattern_outputs(doc) if want_patterns else doc
                 inp_text, unplaced = rendered.render_with_report()
+                # 出力行は TOPAS 7 の基本キーワード (xdd_out / phase_out_X)。実 tc.exe で全ベンチ構成
+                #   (ラボ X 線・CW 中性子・X 線+中性子 joint・TOF 多バンク・電池セル層) が受理する
+                #   ことを確かめてある。失敗した段を出力行なしで回し直すことはしない — 異常終了の
+                #   理由は tc.exe の出力から特定できず、段そのものの失敗 (最大 timeout 秒) を倍にする。
                 run = run_tc(inp_text, workdir=work, basename=f"stage{index}", timeout=timeout)
                 rwp, gof, n_params = _metrics(run.out_text, run.results_text)
                 hits = limit_hits_from_out(run.out_text)
@@ -802,6 +801,17 @@ def run_topas_rietveld(
         fit_patterns: tuple[str, ...] = ()
         if want_patterns and patterns_kept:
             fit_patterns = _pattern_io(collect_pattern_outputs, work, doc, ledger=ledger) or ()
+        # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
+        #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
+        #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。
+        plan = plan_output(
+            [h.data_path for h in histograms],
+            keep=keep_project,
+            gpx_dir=gpx_dir,
+            save=save_gpx,
+            ext="",
+            context=active_context(),
+        )
         out_project = _save_project_artifact(
             work,
             plan,
@@ -922,7 +932,7 @@ def _pattern_io(step, *args, ledger: "Ledger | None"):  # noqa: ANN001, ANN202
     """
     try:
         result = step(*args)
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 — 観測 (ファイル操作・読み取り) の失敗でフィットを落とさない
         if ledger is not None:
             ledger.append(
                 "m12_fit_pattern_error",

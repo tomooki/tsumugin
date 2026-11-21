@@ -30,7 +30,7 @@ from typing import Mapping, Sequence
 from ..autorietveld.model import PhaseSpec
 from .inp import PhaseHistogramTerms, TopasDocument
 from .instrument import tchz_to_gsas_cw_profile
-from .parse import named_refined_esds_from_out
+from .parse import _NUM, named_refined_esds_from_out
 
 __all__ = [
     "AXIAL_KEY",
@@ -132,19 +132,25 @@ def purge_pattern_outputs(workdir: Path) -> None:
 
 
 def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
-    """``Xi`` → 値の列。読めない行は飛ばす (非有限は捨てる — 発散を値と読まない)。"""
+    """``Xi`` → 値の列。点の番号が読めない行は飛ばす。
+
+    **非有限の値は NaN のまま残す** (捨てない): 捨てるとその点の相の寄与が「範囲外 = 0」と
+    区別できなくなり、相の強度が ``ycalc_nonphase`` (背景の列) へ黙って移る。NaN は書いた
+    ファイルでも NaN で、読み手に「この点は値が無い」と見える。
+    """
     rows: dict[int, tuple[float, ...]] = {}
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         tokens = line.split()
         if len(tokens) != width + 1:
             continue
         try:
-            xi = int(float(tokens[0]))
+            xi = float(tokens[0])
             values = tuple(float(token) for token in tokens[1:])
         except ValueError:
             continue
-        if all(math.isfinite(value) for value in values):
-            rows[xi] = values
+        if not math.isfinite(xi):
+            continue  # 点の番号が無い行は位置を決められない
+        rows[int(xi)] = tuple(value if math.isfinite(value) else math.nan for value in values)
     return rows
 
 
@@ -194,7 +200,6 @@ def collect_pattern_outputs(workdir: Path, doc: TopasDocument) -> "tuple[str, ..
 # ---------------------------------------------------------------- 装置プロファイル
 
 
-_NUM = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
 _TCHZ_ARG = re.compile(rf"(!?)(pk([uvwzxy])\d+\w*)\s*,\s*({_NUM})")
 _AXIAL = re.compile(rf"Simple_Axial_Model\(\s*(!?)(\w+)\s*,\s*({_NUM})\s*\)")
 _ZERO_DECL = re.compile(rf"^prm (!?)(ze(\d+)) ({_NUM})")
@@ -367,7 +372,9 @@ def export_refined_cifs(
                     type_symbol=origin.type_symbol if origin is not None else site.element,
                     x=float(xyz[0]), y=float(xyz[1]), z=float(xyz[2]),
                     occ=float(occ), uiso=float(uiso),
-                    # 動いていない座標は入力 CIF の桁数で書く (1/3 を 0.33333 に化けさせない)
+                    # 入力 CIF と同じ値の座標だけ入力の桁数で書く (`_coord_token`)。TOPAS は特殊位置へ
+                    #   吸着した値 (1/3 → 0.33333333) を返すので、4 桁の 0.3333 だった座標も 5 桁の
+                    #   0.33333 で書かれる (桁を減らして 1/3 から遠ざけることはない)。
                     coord_error=origin.coord_error if origin is not None else None,
                 ))
             structure = replace(

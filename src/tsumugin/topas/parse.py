@@ -137,8 +137,11 @@ def refined_values_from_out(out_text: str) -> "list[tuple[float, float | None]]"
 #: ``do_errors`` が無いときの ``name 8.47``` (esd 無しでもバッククォートは付く, 実測)。
 #: **バッククォートが「精密化された値」の印** — 固定値 (``!name 0.0``) とキーワード
 #: (``lo 1.5405``) には付かないので、名前の取り違えで値を持ち越すことがない。
-#: 名前と値は同じ行にある (行を跨いで組にしない)。
-_NAMED_REFINED = re.compile(rf"(?<![\w!@.])([A-Za-z_]\w*)[ \t]*,?[ \t]*({_NUM})`")
+#: 名前と値は同じ行にある (行を跨いで組にしない)。3 つ目の組は esd (``_esd``; 無ければ空)。
+#: esd の後ろの ``_LIMIT_…`` は読まない。
+_NAMED_REFINED = re.compile(
+    rf"(?<![\w!@.])([A-Za-z_]\w*)[ \t]*,?[ \t]*({_NUM})`(?:_({_NUM}))?"
+)
 
 #: 値がパラメータではなく**報告値**のマクロ。``MVW(m, v, name w)`` の ``w`` は TOPAS が
 #: 計算して書き戻す重量分率で、入力値は使われない (格子を解放すると体積 ``v`` にも esd が付く)。
@@ -166,19 +169,22 @@ def named_refined_values_from_out(out_text: str) -> dict[str, float]:
     値のままなので持ち越す必要が無い。報告値 (``MVW``) は除く。有限でない値は拾わない
     (発散した値を次段の出発点にしない)。
     """
+    return {name: value for name, value, _ in _named_refined(out_text)}
+
+
+def _named_refined(out_text: str) -> "list[tuple[str, float, float | None]]":
+    """名前付きの精密化値の (名前, 値, esd) — 値と esd の読み手が共有する唯一の走査。
+
+    報告値 (``MVW``) と相関行列を除き、値が有限でないものは拾わない。esd は書かれていなければ
+    (``do_errors`` 無し)・有限でなければ ``None``。
+    """
     text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
-    values: dict[str, float] = {}
-    for name, token in _NAMED_REFINED.findall(text):
+    found: list[tuple[str, float, "float | None"]] = []
+    for name, token, esd_token in _NAMED_REFINED.findall(text):
         value = _to_float(token)
         if value is not None:
-            values[name] = value
-    return values
-
-
-#: ``_NAMED_REFINED`` に esd (``_esd``) の捕捉を足したもの。esd の後ろの ``_LIMIT_…`` は読まない。
-_NAMED_REFINED_ESD = re.compile(
-    rf"(?<![\w!@.])([A-Za-z_]\w*)[ \t]*,?[ \t]*({_NUM})`(?:_({_NUM}))?"
-)
+            found.append((name, value, _to_float(esd_token) if esd_token else None))
+    return found
 
 
 def named_refined_esds_from_out(out_text: str) -> "dict[str, float | None]":
@@ -192,14 +198,10 @@ def named_refined_esds_from_out(out_text: str) -> "dict[str, float | None]":
     決まっていない場合で、「誤差 0 で決まった」ではない (結果の esd は 2 状態 ``>0`` / ``None``;
     0 を渡すと比較の z 値の分母が 0 になる)。
     """
-    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
-    esds: dict[str, "float | None"] = {}
-    for name, token, esd_token in _NAMED_REFINED_ESD.findall(text):
-        if _to_float(token) is None:
-            continue
-        esd = _to_float(esd_token) if esd_token else None
-        esds[name] = esd if esd is not None and esd > 0.0 else None
-    return esds
+    return {
+        name: esd if esd is not None and esd > 0.0 else None
+        for name, _, esd in _named_refined(out_text)
+    }
 
 
 def background_values_from_out(out_text: str) -> "list[tuple[float, ...] | None]":
