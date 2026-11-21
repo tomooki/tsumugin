@@ -27,10 +27,11 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
+from ..autorietveld.cif_normalize import Structure
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
-from .inp import PhaseHistogramTerms, TopasDocument
+from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import unlink_quietly
 from .parse import _NUM
@@ -210,7 +211,9 @@ _ZERO_DECL = re.compile(rf"^prm (!?)(ze(\d+)) ({_NUM})")
 _ZERO_CONST = re.compile(rf"^th2_offset = ({_NUM});$")
 
 def _tchz_entries(
-    peak_type: str, value_of, esds: "Mapping[str, float | None]"  # noqa: ANN001
+    peak_type: str,
+    value_of: "Callable[[str, float, bool], float]",
+    esds: "Mapping[str, float | None]",
 ) -> "dict[str, tuple[float, bool, float | None]]":
     """``TCHZ_Peak_Type`` 行 → GSAS のキー → (値, 解放したか, esd)。TCHZ でなければ空。
 
@@ -315,19 +318,11 @@ def profile_maps(
             for phase in doc.phases
         }
         hkey = f"h{index}"
-        # NaN どうしは等しくないので、比べるときだけ NaN を同じ印にする (同じく発散した相を
-        #   「値が違う」と読んで、一致している有限の項まで落とさない)。
-        distinct = {
-            tuple(sorted(
-                (key, ("nan" if math.isnan(value) else value, free, esd))
-                for key, (value, free, esd) in found.items()
-            ))
-            for found in phase_entries.values()
-        }
-        if len(distinct) == 1 and all(phase_entries.values()):
-            # 【全相で同じときだけヒストグラムの値と名乗る】: 単相、または解放していない (種のまま)。
-            #   TCHZ を持たない相が 1 つでもあれば名乗らない (残りの相の値をヒストグラムの値にしない)。
-            #   このとき相ごとの欄には載せない (同じ値を 2 か所に置くと一致判定・claims で二重に数える)。
+        if len(doc.phases) == 1 and all(phase_entries.values()):
+            # 【置き場所は相の数で決める (値では決めない)】: 単相は U..Y をヒストグラムの値として
+            #   `hist_profile` に、多相は相ごとに `phase_profile` に。値が一致するかで置き場所を変えると、
+            #   同じモデルの 2 つの fit (片方は発散で全相 NaN、片方は相ごとに違う値) で同じ量が別の
+            #   キーに入り、一致判定・claims が組にできない。同じ値を 2 か所にも置かない (二重計上)。
             entries.update(next(iter(phase_entries.values())))
         else:
             for name, found in phase_entries.items():
@@ -356,7 +351,7 @@ def profile_maps(
 # ---------------------------------------------------------------- 精密化後の構造 (CIF)
 
 
-def source_symops(structure: object) -> "tuple[str, tuple[str, ...]]":
+def source_symops(structure: Structure) -> "tuple[str, tuple[str, ...]]":
     """相の ``(TOPAS の空間群記号, 対称操作)`` — **精密化 (`engine._build_document`) と CIF の
     書き出しが共有する唯一の供給元**。CIF の操作があればそれ、無ければ TOPAS の ``Sg/`` から補完
     (`symmetry.ensure_symops`)。両者が別々に決めると、書き出した CIF の操作が精密化に使った操作と
@@ -365,8 +360,8 @@ def source_symops(structure: object) -> "tuple[str, tuple[str, ...]]":
     from .structure import to_topas_spacegroup
     from .symmetry import ensure_symops
 
-    sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)  # type: ignore[attr-defined]
-    return sg, ensure_symops(sg, structure.symops)  # type: ignore[attr-defined]
+    sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
+    return sg, ensure_symops(sg, structure.symops)
 
 
 def export_refined_cifs(
@@ -484,14 +479,14 @@ def export_refined_cifs(
 
 def _atom_esds(
     name: str,
-    phase: object,
+    phase: TopasPhase,
     coord_esd: "Mapping[str, Mapping[str, Sequence[float | None]]] | None",
     occupancy_esd: "Mapping[str, Mapping[str, float | None]] | None",
     uiso_esd: "Mapping[str, Mapping[str, float | None]] | None",
 ) -> "dict[str, tuple[float | None, ...]]":
     """原子ラベル → (x, y, z, occ, Uiso) の esd (結果の欄と同じ値。無いものは None)。"""
     out: dict[str, tuple["float | None", ...]] = {}
-    for site in phase.sites:  # type: ignore[attr-defined]
+    for site in phase.sites:
         xyz = tuple((coord_esd or {}).get(name, {}).get(site.label) or (None, None, None))
         out[site.label] = (
             *xyz,

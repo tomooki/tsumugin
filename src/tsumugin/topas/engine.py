@@ -896,7 +896,9 @@ def run_topas_rietveld(
         refined_esds = named_refined_esds_from_out(best_out) if best_stage is not None else None
         preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, refined_esds)
         profiles = profile_maps(doc, refined_esds)
-        diverged_warnings = _diverged_value_warnings(profiles, crystallite_size_nm)
+        diverged_warnings = _diverged_value_warnings(
+            profiles, crystallite_size_nm, preferred_orientation
+        )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(
             records.keyed, len(histograms), histograms
@@ -956,7 +958,9 @@ def run_topas_rietveld(
 
 
 def _diverged_value_warnings(
-    profiles: ProfileMaps, crystallite_size_nm: "Mapping[str, Mapping[str, float]]"
+    profiles: ProfileMaps,
+    crystallite_size_nm: "Mapping[str, Mapping[str, float]]",
+    preferred_orientation: "Mapping[str, Mapping[str, Mapping[str, object]]]",
 ) -> "tuple[str, ...]":
     """解放したのに発散した (NaN の) プロファイル・結晶子サイズを validity の警告にする (#294)。
 
@@ -978,6 +982,13 @@ def _diverged_value_warnings(
         if math.isnan(value)
     ]
     found += [
+        f"{phase}.{hkey}.preferred_orientation.{name}"
+        for phase, per_hist in preferred_orientation.items()
+        for hkey, block in per_hist.items()
+        for name, value in dict(block.get("coefficients") or {}).items()  # type: ignore[union-attr]
+        if isinstance(value, float) and math.isnan(value)
+    ]
+    found += [
         f"{phase}.{hkey}.crystallite_size_nm"
         for phase, per_hist in crystallite_size_nm.items()
         for hkey, value in per_hist.items()
@@ -988,7 +999,8 @@ def _diverged_value_warnings(
     return (
         "解放したのに TOPAS が有限の値を返さなかった (発散した) 量があります (結果では null): "
         + ", ".join(sorted(set(found)))
-        + "。系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm) へ渡さないこと — null は"
+        + "。系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation)"
+        " へ渡さないこと — null は"
         " 「固定しない」と読まれ、各フレームがその量を精密化します",
     )
 

@@ -289,15 +289,35 @@ def _read_atom_loop(lines: list[str]) -> list[Atom]:
     return atoms
 
 
-def _su_token(value: float, su: "float | None") -> "str | None":
+def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "str | None":
     """``value(su)`` の結晶学の表記 (su の先頭が 1 なら 2 桁、それ以外は 1 桁)。su が無い・0 以下・
-    非有限なら None (呼び出し側の既定の書式 — 0 は「対称で厳密に固定」で、括弧を付けない)。"""
+    非有限なら None (呼び出し側の既定の書式 — 0 は「対称で厳密に固定」で、括弧を付けない)。
+
+    - su は**十進で四捨五入**する (``round()`` の偶数丸めも、2 進の ``floor(x+0.5)`` も、ちょうど
+      半分の su を小さく書く — 不確かさを過小に報告しない)。丸めで 20 以上になったら 1 桁減らす
+      (``0.0195`` → ``(20)`` でなく ``(2)``; ``(10)`` は 2 桁の規則のとおり残す)
+    - ``min_decimals``: 値の小数の最小桁数 (座標は 5 — ``0.3334(3)`` の 4 桁は GSAS-II の SytSym が
+      1/3 の特殊位置と読む; 5 桁にして su も同じ単位で ``0.33337(30)`` と書く)
+    """
+    from decimal import ROUND_HALF_UP, Decimal
+
     if su is None or not math.isfinite(su) or su <= 0.0 or not math.isfinite(value):
         return None
-    exponent = math.floor(math.log10(su))
-    digits = max(-exponent + (1 if su / 10.0**exponent < 2.0 else 0), 0)
-    # 四捨五入 (round() は偶数丸めで、ちょうど半分の su を小さく書く — 不確かさを過小に報告しない)
-    return f"{value:.{digits}f}({math.floor(su * 10.0**digits + 0.5)})"
+    exact = Decimal(repr(su))
+    exponent = exact.adjusted()
+    def units_at(places: int) -> int:
+        return int(exact.scaleb(places).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+    # 小数の桁は 0 以上 (su ≥ 10 は整数の位で書く: 12(25))
+    digits = max(-exponent + (1 if exact.scaleb(-exponent) < 2 else 0), 0)
+    units = units_at(digits)
+    if units >= 20 and digits > 0 and units_at(digits - 1) < 20:
+        digits -= 1
+        units = units_at(digits)
+    if digits < min_decimals:
+        digits = min_decimals
+        units = units_at(digits)
+    return f"{value:.{digits}f}({units})"
 
 
 def write_gsas_cif(
@@ -361,7 +381,7 @@ def write_gsas_cif(
     for at in structure.atoms:
         su = tuple((atom_esd or {}).get(at.label) or ()) + (None,) * 5
         x, y, z = (
-            _su_token(value, su[k])
+            _su_token(value, su[k], min_decimals=5)
             or _coord_token(value, None if at.coord_error is None else at.coord_error[k])
             for k, value in enumerate((at.x, at.y, at.z))
         )

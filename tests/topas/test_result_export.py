@@ -314,8 +314,9 @@ def test_a_diverged_crystallite_size_is_nan_not_the_seed(
     assert math.isnan(result.crystallite_size_nm["PbSO4"]["h0"])
 
 
-def test_phases_that_diverged_alike_still_share_the_finite_terms():
-    """NaN どうしは等しくない — 比べるときに同じ印にして、一致している有限の項まで落とさない。"""
+def test_multi_phase_profiles_go_per_phase_whatever_their_values():
+    """置き場所は相の数で決まる: 多相は値が一致していても (発散で NaN でも) phase_profile に載る —
+    値で置き場所を変えると、同じモデルの 2 つの fit で同じ量が別のキーに入り組にできない。"""
     from tsumugin.topas.inp import (
         Param,
         PhaseHistogramTerms,
@@ -342,8 +343,22 @@ def test_phases_that_diverged_alike_still_share_the_finite_terms():
     )
     # u だけ有限の精密化値、他の解放した項は .out に有限値が無い (nan)
     profiles = profile_maps(doc, named_refined_esds_from_out("r_wp 5\n pku0_S 0.02`_0.001\n"))
-    assert profiles.hist_profile[0]["U"] == pytest.approx(0.02 / GSAS_SIGMA_TO_TCHZ)
-    assert math.isnan(profiles.hist_profile[0]["W"])
+    assert "U" not in profiles.hist_profile[0]
+    for phase in ("A", "B"):
+        assert profiles.phase_profile[phase]["h0"]["U"] == pytest.approx(0.02 / GSAS_SIGMA_TO_TCHZ)
+        assert math.isnan(profiles.phase_profile[phase]["h0"]["W"])
+
+
+def test_diverged_orientation_coefficients_are_warned_too():
+    """選択配向の係数が発散 (nan) しても、ゼロ点・サイズと同じく固定値へ渡さないよう警告する。"""
+    from tsumugin.topas.result_export import ProfileMaps
+
+    empty = ProfileMaps((), (), (), {}, {}, {})
+    warnings = eng._diverged_value_warnings(
+        empty, {}, {"P": {"h0": {"order": 4, "coefficients": {"y20": float("nan"), "y40": 0.1}}}}
+    )
+    assert warnings and "P.h0.preferred_orientation.y20" in warnings[0]
+    assert "fixed_preferred_orientation" in warnings[0]
 
 
 def test_cif_cells_come_only_from_this_fit_not_the_fallbacks():
@@ -460,7 +475,7 @@ def test_exported_cif_carries_the_standard_uncertainties(
     # 偽 .out の esd は 0.001 → 先頭が 1 なので 2 桁の su
     assert "_cell_length_a 8.4821(10)" in text
     pb = next(line for line in text.splitlines() if line.startswith("Pb "))
-    assert "0.1879(10)" in pb
+    assert "0.18790(100)" in pb  # 座標は小数 5 桁以上 (4 桁の 1/3 を SytSym が特殊位置と読む)
     # 読み手は括弧を捨てて読む (往復できる)
     assert read_structure_cif(result.exported_cifs["PbSO4"]).a == pytest.approx(8.4821)
 
@@ -472,6 +487,10 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(8.482064, 0.00012) == "8.48206(12)"   # 先頭 1 → 2 桁
     assert _su_token(0.18790, 0.0004) == "0.1879(4)"
     assert _su_token(12.3, 2.5) == "12(3)"  # 四捨五入 (偶数丸めで不確かさを過小に書かない)
+    assert _su_token(1.0, 6.5e-05) == "1.00000(7)"  # 2 進の floor(x+0.5) は (6) にする
+    assert _su_token(1.0, 0.0195) == "1.00(2)"  # 丸めで 20 になったら 1 桁減らす
+    assert _su_token(123.4, 25.0) == "123(25)"  # su ≥ 10 は整数の位
+    assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 座標は 5 桁以上
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
     assert _su_token(0.25, None) is None
 
