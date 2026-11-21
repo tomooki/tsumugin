@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from ...autorietveld.model import PhaseSpec
 from ...gpxstore import GpxContext, gpx_context
 from ...store.ledger import Ledger
@@ -22,8 +24,6 @@ from ..model import (
     PhaseAppearance,
     SequentialRietveldResult,
 )
-import dataclasses
-
 from .admissibility import frame_inadmissibility, nano_at_every_anchor
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig
@@ -265,8 +265,8 @@ def _run_anchored_sequential(
         assembled.update(path)
         # 新相の出現として記録する onset は選定が決める (`CrossoverChoice.phase_onset_frame`; 規則は
         #   select の 1 か所)。admissibility=False では crossover の onset と同じ (旧挙動)。
-        onset = choice.phase_onset_frame if choice.reason == "bic_crossover" else choice.onset_frame
-        phase_onsets = dict(choice.phase_onset_frames) if choice.reason == "bic_crossover" else {}
+        onset = choice.phase_onset_frame
+        phase_onsets = dict(choice.phase_onset_frames)
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
             "right": seg.right.frame_index if seg.right else None,
@@ -409,4 +409,5 @@ def _collect_appearances(
                     continue
                 if float(fr.phase_fractions.get(nm, 0.0)) > 0.0:
                     _record(nm, fr, fr.frame_index, {"onset_from_crossover": False, "unconverged": True})
+        appearances.sort(key=lambda a: a.frame_index)  # フレーム順 (2 周目の分を混ぜた後も)
     return appearances

@@ -64,11 +64,18 @@ def _new_phase_fraction(fr: FrameRietveldResult, new_phases: "frozenset[str]") -
 def _is_monotonic(
     inner: "list[int]", s: int, fwd: "dict[int, FrameRietveldResult]",
     bwd: "dict[int, FrameRietveldResult]", new_phases: "frozenset[str]",
+    bad_f: "Mapping[int, tuple[str, ...]] | None" = None,
+    bad_b: "Mapping[int, tuple[str, ...]] | None" = None,
 ) -> bool:
-    """crossover 位置 s で組んだ経路の新相分率が非減少 (転移方向に単調増加) か。"""
+    """crossover 位置 s で組んだ経路の新相分率が非減少 (転移方向に単調増加) か。
+
+    admissibility (#290) で非許容のフレームの分率 (ゴースト相を含みうる) は単調性の判定に使わない。
+    """
     fracs = []
     for idx, j in enumerate(inner):
-        src = fwd if idx < s else bwd
+        src, bad = (fwd, bad_f) if idx < s else (bwd, bad_b)
+        if bad and bad.get(j):
+            continue
         fr = src.get(j)
         fracs.append(_new_phase_fraction(fr, new_phases) if fr is not None else 0.0)
     return all(fracs[i] <= fracs[i + 1] + 1e-9 for i in range(len(fracs) - 1))
@@ -219,7 +226,7 @@ def select_crossover(
     n_fail: list[int] = []
     for s in range(0, m + 1):
         tb = sum(fb[:s]) + sum(bb[s:])
-        mono = _is_monotonic(inner, s, fr_, br_, new_phases)
+        mono = _is_monotonic(inner, s, fr_, br_, new_phases, bad_f, bad_b)
         cands.append((s, tb, mono))
         n_bad.append(pre_bad_f[s] + suf_bad_b[s] if cfg.admissibility else 0)
         n_fail.append(pre_fail_f[s] + suf_fail_b[s])

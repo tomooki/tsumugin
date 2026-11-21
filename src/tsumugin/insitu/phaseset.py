@@ -36,8 +36,10 @@ class PhaseSetCompletionReport:
     :param union: 系列全体で 1 度でも使われた相名の和集合 (フレーム順の初出順、安定)
     :param frames_with_missing: 相集合が `union` の**真部分集合**だったフレームの
         (フレーム番号, 欠けていた相名の列) のタプル。フレーム番号昇順
-    :param is_complete: 全フレームが `union` と同じ相集合を使っていたか
-        (`frames_with_missing` が空であることと同値)
+    :param is_complete: 全フレームが `union` と同じ相集合を使っていたか (`frames_with_missing` が空)。
+        **例外**: 全フレームが「収束せず」(#290) で検査できるフレームが 1 つも無いときは False
+        (`frames_with_missing` も空) — 再フィットの対象ではなく相集合/アンカーの見直しが要るので
+        「完全」とは言わない。`recommendation` がその旨を言う
     :param recommendation: 第3層への提案文。`is_complete=False` の場合、欠落フレームを
         `union` の全相で再フィットし分率を比較するよう促す (Rwp では検出できない旨を明記)
     """
@@ -503,23 +505,22 @@ def flag_nonmonotonic_fraction(
         else:
             runs[-1].append(v)
     judged = [v for run in runs for v in run]
+    n_excluded = len(fractions) - len(judged)
 
     if len(judged) < 3:
-        excluded = len(fractions) - len(judged)
         return NonMonotonicReport(
             phase_name=phase_name,
             turning_points=0,
             flagged=False,
             fractions=fractions,
             reason=(
-                f"判定できるフレーム (「収束せず」の {excluded} 枚を除く) が 3 未満のため振動判定を"
-                "行いません。" if excluded else "フレーム数が 3 未満のため振動判定を行いません。"
+                f"判定できるフレーム (「収束せず」の {n_excluded} 枚を除く) が 3 未満のため振動判定を"
+                "行いません。" if n_excluded else "フレーム数が 3 未満のため振動判定を行いません。"
             ),
         )
 
     turning_points = sum(_count_turning_points(tuple(run), min_amplitude) for run in runs if run)
     flagged = turning_points > max_turning_points
-    n_excluded = len(fractions) - len(judged)
     split_note = (
         f" ⚠ 「収束せず」(#290) の {n_excluded} 枚を除き {sum(1 for r in runs if r)} 区間に切って数えました"
         " — 除いた所をまたぐ振動は数えていません (frames[].inadmissible を見てください)。"

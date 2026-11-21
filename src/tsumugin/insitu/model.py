@@ -581,8 +581,14 @@ def phase_reason(kind: str, phase: str, detail: str, axis: "str | None" = None) 
 
 
 def _reason_heads(phase: str) -> tuple[str, ...]:
-    return (f"size:{phase}=", f"insignificant:{phase}=",
-            *(f"cell_drift:{phase}.{ax}=" for ax in "abc"))
+    """相 ``phase`` に掛かる理由の頭 (`phase_reason` と同じ書式を PHASE_REASON_KINDS から作る)。"""
+    heads: list[str] = []
+    for kind in PHASE_REASON_KINDS:
+        if kind == "cell_drift":
+            heads.extend(f"{kind}:{phase}.{ax}=" for ax in "abc")
+        else:
+            heads.append(f"{kind}:{phase}=")
+    return tuple(heads)
 
 
 def reason_phase(reason: str, phase_names: "tuple[str, ...]") -> "str | None":

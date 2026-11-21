@@ -21,7 +21,6 @@ M8 の `rietveld_tools` と同じ設計 (二重反転回避): 閉ループ丸ご
 
 from __future__ import annotations
 
-
 import csv
 import math
 from typing import Callable, Mapping, NoReturn, Sequence
@@ -299,7 +298,11 @@ def _jsonable(v: object) -> object:
 
 
 def _inadmissible_from(value: object) -> tuple[str, ...]:
-    """``frames[].inadmissible`` (理由の列; ``seq_result_to_dict`` は常に列で出す) を往復で戻す (#290)。"""
+    """``frames[].inadmissible`` (理由の列; ``seq_result_to_dict`` は常に列で出す) を往復で戻す (#290)。
+
+    入力は**理由の列**。文字列は理由 1 つとして受ける (1 文字ずつのタプルにしない)。CSV の ``|`` で
+    つないだ形は入力の形式ではない (CSV は人と他ツール向けの書き出しで、ここへは戻さない)。
+    """
     if not value:
         return ()
     if isinstance(value, str):  # 理由 1 つの文字列 (1 文字ずつのタプルにしない)

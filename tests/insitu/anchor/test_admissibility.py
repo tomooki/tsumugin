@@ -1257,3 +1257,43 @@ def test_anchor_mode_checks_size_but_not_drift_or_significance():
              cells={"alpha": (99.0, 99.0, 99.0, 90.0, 90.0, 90.0), "ghost": CELL_G})
     reasons = frame_inadmissibility(fr, {"alpha": CELL_A}, CFG, anchor_frame=True)
     assert len(reasons) == 1 and reasons[0].startswith("size:ghost")
+
+
+
+# --- /code-review 第 14 巡 ---------------------------------------------------------------------
+
+def test_monotonic_tie_break_ignores_rejected_fractions():
+    from tsumugin.insitu.anchor.select import _is_monotonic
+
+    inner = [1, 2, 3]
+    fwd = {j: _one(j, 1.0) for j in inner}
+    spike = dataclasses.replace(_good_two(2), phase_fractions={"alpha": 0.1, "ghost": 0.9})
+    bwd = {1: dataclasses.replace(_good_two(1), phase_fractions={"alpha": 0.8, "ghost": 0.2}),
+           2: spike, 3: dataclasses.replace(_good_two(3), phase_fractions={"alpha": 0.6, "ghost": 0.4})}
+    assert not _is_monotonic(inner, 0, fwd, bwd, frozenset({"ghost"}))
+    assert _is_monotonic(inner, 0, fwd, bwd, frozenset({"ghost"}), {}, {2: ("size:ghost=1nm<5nm",)})
+
+
+def test_appearances_are_in_frame_order():
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+
+    B = PhaseSpec(structure_path="b.cif", phase_name="beta")
+    bad = ("size:ghost=2nm<5nm",)
+
+    def three(j, g, b, bad_=False):
+        fr = _fr(j, 1.0, ("alpha", "ghost", "beta"))
+        fr = dataclasses.replace(fr, phase_fractions={"alpha": 1 - g - b, "ghost": g, "beta": b})
+        return dataclasses.replace(fr, inadmissible=bad) if bad_ else fr
+
+    frames = (_one(0, 1.0), three(1, 0.3, 0.0, True), three(2, 0.0, 0.2))
+    apps = _collect_appearances(frames, (), frozenset({"alpha"}), {})
+    assert [(a.phase_name, a.frame_index) for a in apps] == [("ghost", 1), ("beta", 2)]
+    assert B.phase_name == "beta"
+
+
+def test_reason_heads_follow_the_kinds():
+    from tsumugin.insitu.model import PHASE_REASON_KINDS, phase_reason, reason_phase
+
+    for kind in PHASE_REASON_KINDS:
+        r = phase_reason(kind, "P", "x", axis="b" if kind == "cell_drift" else None)
+        assert reason_phase(r, ("P",)) == "P"
