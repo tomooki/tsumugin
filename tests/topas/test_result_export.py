@@ -435,6 +435,45 @@ def test_a_phase_with_a_diverged_structure_value_gets_no_refined_cif(
     )
 
 
+def test_a_coordinate_that_diverged_and_was_frozen_is_nan_and_the_old_cif_is_removed(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """座標が発散し後の段で凍結されても、結果の座標は NaN (凍結した記録の値を精密化値と名乗らない)。
+    同じ成果物の前の run の refined_<相>.cif も、新しい INP/.out の横に残さない。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "refined_PbSO4.cif").write_text("previous run", encoding="ascii")
+    calls: list[str] = []
+
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        calls.append(inp_text)
+        out_text = _fake_out(inp_text, 30.0 - len(calls), {"PbSO4_Pb_x": 0.19})
+        if len(calls) == 2:
+            out_text = out_text.replace("PbSO4_Pb_x 0.19`_0.001", "PbSO4_Pb_x -nan(ind)`")
+
+        class R:
+            pass
+
+        run = R()
+        run.out_text, run.results_text, run.stdout = out_text, _fake_results(out_text, 20.0), ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=(
+            *_STRUCTURE_STAGES,
+            RefinementStage(label="S2", flags={"cell": True, "freeze_others": ["cell"]}),
+        ),
+        keep_project=str(project),
+    )
+    assert not any(s.reverted for s in result.stage_results)
+    assert math.isnan(result.atom_coords["PbSO4"]["Pb"][0])
+    assert not math.isnan(result.atom_coords["PbSO4"]["Pb"][2])
+    assert "PbSO4" not in result.exported_cifs
+    assert not (project / "refined_PbSO4.cif").exists(), "前の run の CIF が残った"
+
+
 def test_a_diverged_scale_does_not_block_the_structure_cif(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):

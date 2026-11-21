@@ -83,6 +83,7 @@ from .inp import (
     PhaseHistogramTerms,
     TopasDocument,
     TopasPhase,
+    _site_slugs,
     _slug,
     scale_param_name,
 )
@@ -829,6 +830,11 @@ def run_topas_rietveld(
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
         cell_esd = _cell_esd_map(records, doc)
+        # 【発散した構造の値も NaN】 (#294): 後の段で凍結されて有限の記録が出ていても、発散した名前の
+        #   値は精密化値ではない (プロファイル・サイズ・選択配向と同じ規則; ② では null)
+        _blank_diverged_structure(
+            doc, open_diverged, refined_cells, atom_coords, atom_occupancy, atom_uiso
+        )
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
@@ -1043,6 +1049,41 @@ def _diverged_value_warnings(
         "系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm / fixed_preferred_orientation) へ"
         "渡さないこと — null は「固定しない」と読まれ、各フレームがその量を精密化します",
     )
+
+
+def _blank_diverged_structure(
+    doc: TopasDocument,
+    diverged: "set[str] | frozenset[str]",
+    refined_cells: "dict[str, tuple[float, ...]]",
+    atom_coords: "dict[str, dict[str, CoordTriple]]",
+    atom_occupancy: "dict[str, dict[str, float]]",
+    atom_uiso: "dict[str, dict[str, float]]",
+) -> None:
+    """発散した (非有限を返した) 構造パラメータの結果の値を NaN にする (その場で書き換える)。
+
+    名前は描画と同じ付け方 (`inp._site_slugs`: ``<相>_<サイト>_<x|y|z|occ|beq>``・``<相>_<軸>``)。
+    """
+    if not diverged:
+        return
+    for phase in doc.phases:
+        name, stem = phase.phase_name, _slug(phase.phase_name)
+        if name in refined_cells:
+            cell = list(refined_cells[name])
+            for k, axis in enumerate(_CELL_ORDER):
+                if f"{stem}_{axis}" in diverged:
+                    cell[k] = math.nan
+            refined_cells[name] = tuple(cell)
+        for label, site_slug in _site_slugs(phase).items():
+            base = f"{stem}_{site_slug}"
+            if label in atom_coords.get(name, {}):
+                atom_coords[name][label] = tuple(  # type: ignore[assignment]
+                    math.nan if f"{base}_{axis}" in diverged else value
+                    for axis, value in zip(_COORD_AXES, atom_coords[name][label])
+                )
+            if f"{base}_occ" in diverged and label in atom_occupancy.get(name, {}):
+                atom_occupancy[name][label] = math.nan
+            if f"{base}_beq" in diverged and label in atom_uiso.get(name, {}):
+                atom_uiso[name][label] = math.nan
 
 
 def _cells_from_this_fit(

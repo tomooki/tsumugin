@@ -536,6 +536,12 @@ def export_refined_cifs(
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")  # 一時ファイルの後始末は gpxstore 側
+            if in_project:
+                # 同じ成果物を回し直したとき、前の run のこの相の CIF を新しい INP/.out の横に残さない
+                #   (この相の名前 — 書き手が決めた自分の名前だけを消す)
+                stale = next(iter(candidate_paths(out_dir, f"refined_{name}", ".cif")))
+                if stale.name.lower() not in used:
+                    unlink_quietly(stale)
     return exported
 
 

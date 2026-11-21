@@ -627,7 +627,10 @@ def _profile_items(
     # 【置き場所が違う項を黙って落とさない】: 片方がヒストグラムに、もう片方が相ごとに持つ項
     #   (多相の TOPAS fit と GSAS / 単相の fit) は組にできない — 比較不能として名指す
     #   (クラス判定を汚さず、件数に「比べられなかった」ことが残る)。
-    for h, (pa, pb) in enumerate(zip(a.hist_profile, b.hist_profile)):
+    # 長い方のヒストグラム数まで (片方の hist_profile が短くても、相ごとの値は黙って落とさない)
+    for h in range(max(len(a.hist_profile), len(b.hist_profile))):
+        pa = a.hist_profile[h] if h < len(a.hist_profile) else {}
+        pb = b.hist_profile[h] if h < len(b.hist_profile) else {}
         for only_here, other, side in ((set(pa) - set(pb), b, "b"), (set(pb) - set(pa), a, "a")):
             per_phase = {
                 key for per_hist in other.phase_profile.values() for key in per_hist.get(f"h{h}", {})

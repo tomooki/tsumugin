@@ -435,6 +435,16 @@ def test_a_phase_profile_present_on_one_side_only_is_named_incomparable():
     assert profile.n_incomparable == 2
 
 
+def test_per_phase_values_beyond_the_shorter_hist_profile_are_not_dropped():
+    a, b = _result(), _result()
+    a = AutoRietveldResult(**{**a.__dict__, "hist_profile": ({"Zero": 0.0}, {"Zero": 0.0}),
+                               "phase_profile": {"P": {"h1": {"U": 1.0}}}})
+    b = AutoRietveldResult(**{**b.__dict__, "hist_profile": ({"Zero": 0.0},)})
+    pair = _cmp(a, b)
+    profile = next(c for c in pair.classes if c.param_class == "profile")
+    assert profile.n_incomparable == 1
+
+
 def test_axial_divergence_of_the_two_engines_is_named_incomparable():
     """TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L は同じ役の別の量 — 黙って落とさない。"""
     a, b = _result(), _result()
