@@ -344,6 +344,7 @@ def test_series_skip_unconverged_frames_and_round_trip_keeps_the_mark():
     seq = SequentialRietveldResult(frames=(_good_two(0), flagged, _good_two(2)))
     for s in (seq, _result_from_dict(seq_result_to_dict(seq))):
         assert s.frames[1].inadmissible == ("size:ghost=2nm<5nm",)
+        assert s.frames[1].crystallite_size_nm == {"alpha": 80.0, "ghost": 60.0}
         assert s.fraction_series("ghost", basis="weight")[0] == (0.0, 2.0)
         assert s.cell_series("ghost")[0] == (0.0, 2.0)
 
