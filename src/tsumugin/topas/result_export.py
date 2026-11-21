@@ -462,8 +462,7 @@ def export_refined_cifs(
         name = spec.phase_name
         try:
             phase = phases[name]
-            prefix = f"{_slug(name)}_"
-            lost = sorted(n for n in diverged_names if n.startswith(prefix))
+            lost = sorted(n for n in diverged_names if _owner_phase(n, phases) == name)
             if lost:
                 raise ValueError(f"発散した精密化値があるので精密化後の構造を書きません: {lost}")
             source = read_structure_cif(spec.structure_path)
@@ -525,6 +524,13 @@ def export_refined_cifs(
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")  # 一時ファイルの後始末は gpxstore 側
     return exported
+
+
+def _owner_phase(parameter: str, phases: "Mapping[str, TopasPhase]") -> "str | None":
+    """パラメータ名 (``<相の slug>_…``) の持ち主の相。**最も長く一致する slug** が持ち主 — 相
+    ``KMnHCF`` と ``KMnHCF_cub`` があるとき ``KMnHCF_cub_a`` を前者の値と読まない。"""
+    owners = [name for name in phases if parameter.startswith(f"{_slug(name)}_")]
+    return max(owners, key=lambda name: len(_slug(name)), default=None)
 
 
 def _atom_esds(

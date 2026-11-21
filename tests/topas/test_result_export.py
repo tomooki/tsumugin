@@ -613,7 +613,9 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 1/3 の近くは 5 桁
     assert _su_token(0.12345, 0.003, min_decimals=5) == "0.123(3)"  # それ以外は慣習のまま
     assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.1235(2)"
-    assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25(2)"  # 2 桁以下は対象外
+    assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25120(2000)"  # 0.25(2) も 1/4 と読まれる
+    assert _su_token(0.12502, 0.0003, min_decimals=5) == "0.12502(30)"  # 1/8 (Fd-3m の 32e 等)
+    assert _su_token(0.2512, 0.2, min_decimals=5) == "0.3(2)"  # su ≥ 0.05 は対象外
     assert _su_token(0.2502, 0.002, min_decimals=5) == "0.25020(200)"  # 0.250 は 1/4 と読まれる
     # 1/3 の近くは su が大きくても 5 桁 (0.333(2) は SytSym が 1/3 と読み多重度が変わる)
     assert _su_token(0.3331, 0.002, min_decimals=5) == "0.33310(200)"
@@ -809,6 +811,16 @@ def test_rerunning_into_the_same_project_overwrites_the_cif_and_reports_only_thi
     assert second.exported_cifs["PbSO4"] == first.exported_cifs["PbSO4"]
     assert sorted(p.name for p in project.glob("refined_*")) == ["refined_PbSO4.cif"]
     assert second.fit_pattern_paths == (str(project / "fit_h0.txt"),)
+
+
+def test_a_diverged_name_belongs_to_the_longest_matching_phase():
+    """相 KMnHCF と KMnHCF_cub: ``KMnHCF_cub_a`` の発散で KMnHCF の CIF を止めない。"""
+    from tsumugin.topas.result_export import _owner_phase
+
+    phases = {"KMnHCF": object(), "KMnHCF_cub": object()}
+    assert _owner_phase("KMnHCF_cub_a", phases) == "KMnHCF_cub"  # type: ignore[arg-type]
+    assert _owner_phase("KMnHCF_O1_x", phases) == "KMnHCF"  # type: ignore[arg-type]
+    assert _owner_phase("ze0", phases) is None  # type: ignore[arg-type]
 
 
 def test_phases_whose_names_fold_together_do_not_overwrite_each_other(

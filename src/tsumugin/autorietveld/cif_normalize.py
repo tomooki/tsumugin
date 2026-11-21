@@ -296,10 +296,11 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
     - su は**十進で四捨五入**する (``round()`` の偶数丸めも、2 進の ``floor(x+0.5)`` も、ちょうど
       半分の su を小さく書く — 不確かさを過小に報告しない)。丸めで 20 以上になったら 1 桁減らす
       (``0.0195`` → ``(20)`` でなく ``(2)``; ``(10)`` は 2 桁の規則のとおり残す)
-    - ``min_decimals``: 座標は 5 — **特殊位置の座標 n/12 (0・1/4・1/3・1/2 …) の近くの値だけ** 5 桁に
-      する (``0.3334(3)``・``0.250(2)`` は GSAS-II の SytSym が特殊位置と読み多重度が変わる;
-      ``0.33337(30)``・``0.25020(200)``)。多重度の正しさを su の桁の慣習 (1〜2 桁) より優先する。
-      小数 3〜4 桁で書く値だけが対象 (2 桁以下は 1/12 の格子より粗く「近い」を決められない)
+    - ``min_decimals``: 座標は 5 — **特殊位置の座標 n/24 (0・1/8・1/4・1/3・1/2 …) の近くの値だけ** 5 桁
+      にする (``0.3334(3)``・``0.250(2)``・``0.25(2)`` は GSAS-II の SytSym が特殊位置と読み多重度が
+      変わる; ``0.33337(30)``・``0.25020(200)``・``0.25120(2000)``)。多重度の正しさを su の桁の慣習
+      (1〜2 桁) より優先する。小数 2〜4 桁で書く値が対象 — 1 桁以下 (su ≥ 0.05) は 1/24 の格子より
+      粗く「近い」を決められない (その座標はそもそも決まっていない)
     """
     from decimal import ROUND_HALF_UP, Decimal
 
@@ -316,7 +317,7 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
     if units >= 20 and digits > 0 and units_at(digits - 1) < 20:
         digits -= 1
         units = units_at(digits)
-    if 3 <= digits < min_decimals and _near_special(value, digits):
+    if 2 <= digits < min_decimals and _near_special(value, digits):
         # 1/3・1/6・1/12 の近くだけ桁を足す (それ以外は 1〜2 桁の su の慣習を崩さない)
         digits = min_decimals
         units = units_at(digits)
@@ -324,12 +325,13 @@ def _su_token(value: float, su: "float | None", *, min_decimals: int = 0) -> "st
 
 
 def _near_special(value: float, digits: int) -> bool:
-    """``digits`` 桁に丸めた値が特殊位置の座標 n/12 (0・1/12・1/6・1/4・1/3・1/2 …) から 1 単位以内か。
+    """``digits`` 桁に丸めた値が特殊位置の座標 n/24 (0・1/12・1/8・1/6・1/4・1/3・3/8・1/2 …; Fd-3m の
+    1/8 を含む) から 1 単位以内か。
 
     GSAS-II の SytSym は書かれた値を特殊位置へ吸着して読む — 4 桁の ``0.3333`` は 1/3、su の桁に
     丸めた ``0.250(2)`` (0.2502) は 1/4 の特殊位置になり多重度が変わる。一般位置の座標をそう読ませない。"""
-    n = round(value * 12)
-    return abs(value - n / 12) <= 10.0 ** -digits
+    n = round(value * 24)
+    return abs(value - n / 24) <= 10.0 ** -digits
 
 
 def write_gsas_cif(
