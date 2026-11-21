@@ -37,7 +37,10 @@ _METRIC_KEYS = ("r_p", "r_wp", "r_exp", "gof", "r_wp_dash", "r_exp_dash")
 # ``443.12`_540.51_LIMIT_MIN_0.3``。esd の後ろに _LIMIT_… が続くことがある。
 # ``do_errors`` が無いと esd は付かず ``8.479139``` になる (実測) — 印はバッククォートの方。
 _NUM = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
-_REFINED = re.compile(rf"({_NUM})`(?:_({_NUM}))?")
+#: 値・esd とも、MSVC の非有限の綴り (``1.#QNAN0`` / ``-1.#IND00``) の一部を数と読まない —
+#: 値は英字・``#``・数字・``.`` の直後から始めず、esd は数の字句で終わるときだけ読む
+#: (``1.#QNAN0``` を値 0.0、``0.002`_1.#QNAN0`` を esd 1.0 と読まない)。
+_REFINED = re.compile(rf"(?<![A-Za-z#\d.])({_NUM})`(?:_({_NUM})(?![\dA-Za-z.#]))?")
 _LIMIT = re.compile(r"_(LIMIT_(?:MIN|MAX)_[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
 
 
@@ -154,7 +157,7 @@ def refined_values_from_out(out_text: str) -> "list[tuple[float, float | None]]"
 #: esd の後ろの ``_LIMIT_…`` は読まない。esd は数の字句で**終わっていなければ**読まない —
 #: MSVC の非有限の綴り ``1.#QNAN`` / ``1.#INF`` の先頭 ``1`` を esd 1.0 と読まない (esd は None)。
 _NAMED_REFINED = re.compile(
-    rf"(?<![\w!@.])([A-Za-z_]\w*)[ \t]*,?[ \t]*({_NUM})`(?:_({_NUM})(?![\dA-Za-z.#]))?"
+    rf"(?<![\w!@.#])([A-Za-z_]\w*)[ \t]*,?[ \t]*({_NUM})`(?:_({_NUM})(?![\dA-Za-z.#]))?"
 )
 
 #: 値がパラメータではなく**報告値**のマクロ。``MVW(m, v, name w)`` の ``w`` は TOPAS が

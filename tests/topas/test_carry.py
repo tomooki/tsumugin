@@ -120,9 +120,10 @@ def test_a_cubic_block_is_carried_and_its_origin_stays_fixed_on_release():
     assert "k00 !po_P_h0_c00" in _po_line_with_coefficients(line, True)
 
 
-def test_a_diverged_orientation_coefficient_surfaces_as_nan_not_the_previous_value():
-    """#294: 選択配向の係数は名前付きの値と違い、.out の係数ブロックを**そのまま**持ち越す — 発散した
-    係数 (nan) は前段の値で埋まらず NaN として結果に出て、固定値へ渡さないよう警告される。"""
+def test_a_diverged_orientation_block_is_not_carried_and_reports_nan_not_the_previous_value():
+    """#294: 発散した係数 (``-nan(ind)``) を含むブロックは次段の INP に持ち越さない (tc.exe が読めず
+    以降の全段が revert される)。前段の行のまま進めるが、結果は前段の値を「精密化値」と名乗らず NaN、
+    固定値へ渡さないよう警告される。"""
     import math
 
     from tsumugin.topas import engine as eng
@@ -140,13 +141,32 @@ def test_a_diverged_orientation_coefficient_surfaces_as_nan_not_the_previous_val
         "\t\t\tk61   po_P_h0_c61   0.2`_0.01\n"
         "\t\t\t} ) \n"
     )
-    doc, _ = carry_refined_values(doc, out)
+    doc, carry_warnings = carry_refined_values(doc, out)
+    (line,) = doc.histograms[0].phase_terms["P"].extras
+    assert "nan" not in line.lower(), "発散した係数を次段の INP に持ち越した"
+    assert "k41 po_P_h0_c41 0.16809" in line, "発散した係数を前段の値に戻していない"
+    assert "k61 po_P_h0_c61 0.2" in line, "同じブロックの有限の係数まで捨てた"
+    assert any("po_P_h0" in w for w in carry_warnings)
     orientation, _ = eng._series_fixed_values(doc, named_refined_esds_from_out(out))
     coefficients = orientation["P"]["h0"]["coefficients"]
     assert math.isnan(coefficients["k41"]), "発散した係数が前段の値 (0.16809) で報告された"
-    assert coefficients["k61"] == 0.2
+    assert coefficients["k61"] == pytest.approx(0.2)
     warnings = eng._diverged_value_warnings(ProfileMaps((), (), (), {}, {}, {}), {}, orientation)
     assert warnings and "P.h0.preferred_orientation.k41" in warnings[0]
+
+
+def test_a_diverged_block_without_a_previous_expansion_is_not_carried():
+    """前段が短い形 (係数が一度も持ち越されていない) なら戻す値が無い — そのブロックは持ち越さない。"""
+    doc = _doc(extras=("PO_Spherical_Harmonics(po_P_h0, 4)",))
+    out = _OUT + (
+        "      PO_Spherical_Harmonics(po_P_h0, 4 load sh_Cij_prm {\n"
+        "\t\t\ty00   !po_P_h0_c00  1.00000\n"
+        "\t\t\ty20   po_P_h0_c20   1.#QNAN0`\n"
+        "\t\t\t} ) \n"
+    )
+    doc, carry_warnings = carry_refined_values(doc, out)
+    assert doc.histograms[0].phase_terms["P"].extras == ("PO_Spherical_Harmonics(po_P_h0, 4)",)
+    assert any("持ち越しません" in w for w in carry_warnings)
 
 
 def test_series_fixed_orientation_of_a_cubic_phase_drops_the_origin():

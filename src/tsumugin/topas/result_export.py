@@ -197,7 +197,9 @@ def collect_pattern_outputs(
             phases: list[dict[int, tuple[float, ...]]] = []
             for k, phase in enumerate(doc.phases):
                 path = work / _raw_phase(stage, index, k)
-                if path.is_file():
+                # 空のファイル (0 バイト) は「書かれていない」と同じ扱い (寄与 0 + note) — 片方だけ
+                #   黙って 0 にしない
+                if path.is_file() and path.stat().st_size > 0:
                     rows = _read_rows(path, 2)
                     if not rows and path.stat().st_size > 0:
                         raise ValueError(f"{path.name} に読める行がありません")

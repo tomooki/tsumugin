@@ -1080,12 +1080,18 @@ def _series_fixed_values(
                 if not (match := _PO_EXPANDED_LINE.search(line)):
                     continue
                 tokens = match.group(2).split()
-                # 係数は .out のブロックをそのまま持ち越した字句 — 発散した係数は C ランタイムの
-                #   綴り (``-nan(ind)``・``1.#QNAN`` …) で来るので NaN と読む (float() は例外を投げ、
-                #   収束した精密化を結果の組み立てで落とす)。
+                # 係数の行は ``<項> <名前> <値>`` の 3 つ組 (名前の ``!`` = 固定)。発散した係数の
+                #   ブロックは持ち越されず前段の値のまま (`topas.carry`) なので、最後に受理した run で
+                #   解放していたのに有限値が無い係数は NaN (`result_export.diverged`; サイズと同じ規則)。
+                #   C ランタイムの非有限の綴りが行に残っていても NaN と読む (float() で落とさない)。
                 coefficients = {
                     tokens[k]: (
-                        math.nan if is_nonfinite_token(tokens[k + 2]) else float(tokens[k + 2])
+                        math.nan
+                        if is_nonfinite_token(tokens[k + 2])
+                        or diverged(
+                            tokens[k + 1].lstrip("!"), not tokens[k + 1].startswith("!"), refined
+                        )
+                        else float(tokens[k + 2])
                     )
                     for k in range(0, len(tokens) - 2, 3)
                     if tokens[k] not in SPHERICAL_HARMONIC_ORIGINS

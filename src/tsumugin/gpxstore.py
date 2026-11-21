@@ -125,12 +125,12 @@ def claim_unique_path(directory: "str | Path", stem: str, suffix: str) -> Path:
 _CLAIM_PERMISSION_LIMIT = 64
 
 
-def publish_unique(tmp: "str | Path", directory: "str | Path", stem: str, suffix: str) -> Path:
+def _move_to_claimed(tmp: "str | Path", directory: "str | Path", stem: str, suffix: str) -> Path:
     """書き終えた ``tmp`` を、上書きしない名前 (`claim_unique_path`) へ移して返す。
 
     **中身を書き終えてから名前を確保する** — 先に確保すると、書いている間 (と、その間にプロセスが
     殺されたとき) 正規の名前に空のファイルが残る。移動に失敗したら確保した空のファイルを消す。
-    両エンジンの ``export_cif_dir`` の書き出しが共有する。
+    `publish_written` の後半。
     """
     candidate = claim_unique_path(directory, stem, suffix)
     try:
@@ -192,7 +192,7 @@ def replace_with_retry(source: Path, target: Path, attempts: int = 5) -> None:
 def publish_written(
     write: "Callable[[Path], object]", directory: "str | Path", stem: str, suffix: str
 ) -> Path:
-    """``write(一時パス)`` で書き、`publish_unique` で上書きしない名前へ移して返す (両エンジンの
+    """``write(一時パス)`` で書き、上書きしない名前を原子的に確保して移して返す (両エンジンの
     ``export_cif_dir`` の書き出しが共有する唯一の手順)。
 
     一時名は書き手ごとに一意 (並行する fit と取り合わない)。``tempfile.mkstemp`` は使わない —
@@ -203,7 +203,7 @@ def publish_written(
     tmp = _tmp_name(Path(directory), suffix)
     try:
         write(tmp)
-        return publish_unique(tmp, directory, stem, suffix)
+        return _move_to_claimed(tmp, directory, stem, suffix)
     except BaseException:
         unlink_quietly(tmp)
         raise
@@ -725,7 +725,6 @@ __all__ = [
     "candidate_paths",
     "claim_unique_path",
     "publish_to",
-    "publish_unique",
     "publish_written",
     "replace_with_retry",
     "unique_path",

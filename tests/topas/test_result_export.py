@@ -501,8 +501,24 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 1/3 の近くは 5 桁
     assert _su_token(0.12345, 0.003, min_decimals=5) == "0.123(3)"  # それ以外は慣習のまま
     assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.1235(2)"
+    assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25(2)"  # 1/4 は有限小数 — 足さない
+    assert _su_token(0.3334, 0.02, min_decimals=5) == "0.33(2)"  # 4 桁でなければ足さない
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
     assert _su_token(0.25, None) is None
+
+
+def test_msvc_non_finite_values_do_not_become_parameters():
+    """``1.#QNAN0``` / ``-1.#IND00``` の一部を名前 (QNAN/IND0) や値 0.0・esd 1.0 と読まない。"""
+    from tsumugin.topas.parse import named_refined_values_from_out, refined_values_from_out
+
+    out = (
+        "r_wp 5\n prm ze0 1.#QNAN0` min -1\n"
+        " TCHZ_Peak_Type(pku0_P, -1.#IND00`_0.001, pkv0_P,-0.002`_0.0015)\n"
+    )
+    assert named_refined_values_from_out(out) == {"pkv0_P": -0.002}
+    assert named_refined_esds_from_out(out) == {"pkv0_P": 0.0015}
+    assert refined_values_from_out(out) == [(-0.002, 0.0015)]
+    assert refined_values_from_out("pkv0_P, 0.002`_1.#QNAN0") == [(0.002, None)]
 
 
 def test_an_accepted_run_with_an_empty_out_reports_released_values_as_diverged(
@@ -524,14 +540,11 @@ def test_an_accepted_run_with_an_empty_out_reports_released_values_as_diverged(
     assert math.isnan(result.hist_profile[0]["U"])
 
 
-def test_publish_unique_reports_the_move_failure_even_if_the_claim_cannot_be_removed(
+def test_publish_written_reports_the_move_failure_even_if_cleanup_cannot_remove_files(
     tmp_path, monkeypatch
 ):
-    """移動も確保したファイルの削除も掴まれて失敗するとき、元の (移動の) 例外を上げる。"""
+    """移動も確保したファイル・一時ファイルの削除も掴まれて失敗するとき、元の (移動の) 例外を上げる。"""
     from tsumugin import gpxstore
-
-    tmp = tmp_path / "w.partial"
-    tmp.write_text("mine", encoding="ascii")
 
     def locked_replace(source, target, attempts=5):
         raise PermissionError("move locked")
@@ -542,7 +555,9 @@ def test_publish_unique_reports_the_move_failure_even_if_the_claim_cannot_be_rem
     monkeypatch.setattr(gpxstore, "replace_with_retry", locked_replace)
     monkeypatch.setattr(Path, "unlink", locked_unlink)
     with pytest.raises(PermissionError, match="move locked"):
-        gpxstore.publish_unique(tmp, tmp_path, "X", ".cif")
+        gpxstore.publish_written(
+            lambda p: p.write_text("mine", encoding="ascii"), tmp_path, "X", ".cif"
+        )
 
 
 def test_export_cif_dir_writes_there_like_the_gsas_path(
@@ -701,30 +716,25 @@ def test_phases_whose_names_fold_together_do_not_overwrite_each_other(
 
 
 def test_a_failed_move_does_not_leave_an_empty_cif_under_the_real_name(tmp_path, monkeypatch):
-    from tsumugin.gpxstore import publish_unique
-
-    tmp = tmp_path / "w.partial"
-    tmp.write_text("mine", encoding="ascii")
+    from tsumugin.gpxstore import publish_written
 
     def locked(self, target):
         raise PermissionError("locked")
 
     monkeypatch.setattr(Path, "replace", locked)
     with pytest.raises(PermissionError):
-        publish_unique(tmp, tmp_path, "X", ".cif")
-    assert not (tmp_path / "X.cif").exists()
+        publish_written(lambda p: p.write_text("mine", encoding="ascii"), tmp_path, "X", ".cif")
+    assert not list(tmp_path.iterdir()), "確保した空ファイル・一時ファイルを残した"
 
 
 def test_export_cif_dir_claims_a_name_another_writer_took_in_between(tmp_path):
     """名前は排他作成で原子的に確保する: 既に取られた名前 (並行する fit が先に確保した・壊れた
     シンボリックリンクのように存在確認では見えない名前) は上書きせず次の番号へ。"""
-    from tsumugin.gpxstore import publish_unique
+    from tsumugin.gpxstore import publish_written
 
     (tmp_path / "X.cif").write_text("other writer", encoding="ascii")
     (tmp_path / "X-1.cif").write_text("third writer", encoding="ascii")
-    tmp = tmp_path / "w.partial"
-    tmp.write_text("mine", encoding="ascii")
-    path = publish_unique(tmp, tmp_path, "X", ".cif")
+    path = publish_written(lambda p: p.write_text("mine", encoding="ascii"), tmp_path, "X", ".cif")
     assert path.name == "X-2.cif"
     assert path.read_text(encoding="ascii") == "mine"
     assert (tmp_path / "X.cif").read_text(encoding="ascii") == "other writer"
@@ -855,6 +865,21 @@ def test_phase_rows_on_another_grid_are_not_joined_to_the_observed_points(tmp_pa
     with pytest.raises(ValueError, match="合いません"):
         collect_pattern_outputs(tmp_path, doc, 0)
     assert not list(tmp_path.glob("*.txt")), "途中の出力を残した"
+
+
+def test_an_empty_phase_file_is_noted_like_a_missing_one(tmp_path):
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase
+    from tsumugin.topas.result_export import collect_pattern_outputs
+
+    (tmp_path / "ycalc_s0_h0.txt").write_text("0\t20.0\t100\t90\t0.01\n", encoding="ascii")
+    (tmp_path / "ycalc_s0_h0_p0.txt").write_text("", encoding="ascii")
+    doc = TopasDocument(
+        histograms=(TopasHistogram(data_path="d.xye"),),
+        phases=(TopasPhase(phase_name="A", space_group="P1", cell={"a": Param(5.0)}),),
+    )
+    notes: list[str] = []
+    (path,) = collect_pattern_outputs(tmp_path, doc, 0, notes)
+    assert notes and "'A'" in notes[0]
 
 
 def test_an_unreadable_pattern_file_is_an_error_not_an_empty_figure(tmp_path):

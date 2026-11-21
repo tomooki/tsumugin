@@ -27,10 +27,14 @@ TOPAS は精密化後、**INP そのものに精密化値を埋め込んだも�
 
 from __future__ import annotations
 
+import re
+from typing import Sequence
+
 from .flags import po_line_key
 from .inp import TopasDocument, TopasHistogram
 from .parse import (
     background_values_from_out,
+    is_nonfinite_token,
     named_refined_values_from_out,
     spherical_harmonics_blocks_from_out,
 )
@@ -70,6 +74,23 @@ def carry_refined_values(
             histograms[index] = histograms[index].with_updates(background_values=row)
 
     blocks = spherical_harmonics_blocks_from_out(out_text)
+    # 【発散した係数のブロックは持ち越さない】 (#294): ブロックは .out の字句をそのまま次段の INP に
+    #   するので、``-nan(ind)`` 等が入ると tc.exe が読めず、以降の全段が rwp=inf で revert される。
+    #   名前付きの値 (非有限は拾わない) と同じく前段の行のまま進め、結果は `result_export.diverged`
+    #   が NaN にする (前段の値を「精密化値」と名乗らない)。
+    #   発散した係数だけを前段の値に戻し、同じブロックの有限の係数はこの段の精密化値で持ち越す。
+    #   前段の値が無い (短い形のまま) なら、そのブロックは持ち越さない。
+    previous = _current_po_lines(histograms)
+    for name, line in list(blocks.items()):
+        if not any(map(is_nonfinite_token, line.split())):
+            continue
+        patched = _patch_nonfinite_coefficients(line, previous.get(name))
+        if patched is None:
+            del blocks[name]
+            warnings.append(f"選択配向 {name} の係数が発散した (非有限) ので持ち越しません")
+        else:
+            blocks[name] = patched
+            warnings.append(f"選択配向 {name} の発散した (非有限の) 係数は前段の値で持ち越します")
     if blocks:
         histograms = [_with_expanded_harmonics(hist, blocks) for hist in histograms]
 
@@ -89,3 +110,45 @@ def _with_expanded_harmonics(hist: TopasHistogram, blocks: "dict[str, str]") -> 
             extras.append(blocks.get(key[0], line) if key else line)
         terms[phase_name] = term.with_updates(extras=tuple(extras))
     return hist.with_updates(phase_terms=terms)
+
+
+_PO_COEFFICIENTS = re.compile(r"\{(.*)\}")
+
+
+def _current_po_lines(histograms: "Sequence[TopasHistogram]") -> "dict[str, str]":
+    """文書の選択配向の行 (名前 → 行)。発散した係数を前段の値へ戻すのに使う。"""
+    lines: dict[str, str] = {}
+    for hist in histograms:
+        for term in hist.phase_terms.values():
+            for line in term.extras:
+                if key := po_line_key(line):
+                    lines[key[0]] = line
+    return lines
+
+
+def _coefficient_triples(line: str) -> "list[list[str]] | None":
+    """係数展開形の ``{ <項> <名前> <値> … }`` を 3 つ組の列に。短い形 (係数が無い) なら None。"""
+    match = _PO_COEFFICIENTS.search(line)
+    if match is None:
+        return None
+    tokens = match.group(1).split()
+    if len(tokens) % 3:
+        return None
+    return [tokens[k:k + 3] for k in range(0, len(tokens), 3)]
+
+
+def _patch_nonfinite_coefficients(line: str, previous: "str | None") -> "str | None":
+    """``line`` の非有限の係数を ``previous`` (前段の行) の同じ名前の値に戻した行。戻せなければ None。"""
+    triples = _coefficient_triples(line)
+    before = _coefficient_triples(previous) if previous else None
+    if triples is None or before is None:
+        return None
+    old = {name.lstrip("!"): value for _, name, value in before}
+    for triple in triples:
+        if is_nonfinite_token(triple[2]):
+            value = old.get(triple[1].lstrip("!"))
+            if value is None or is_nonfinite_token(value):
+                return None
+            triple[2] = value
+    head = line[: line.index("{") + 1]
+    return f"{head} {' '.join(' '.join(t) for t in triples)} }} )"
