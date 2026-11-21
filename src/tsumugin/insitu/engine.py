@@ -70,7 +70,7 @@ def _lattice_entry(
 ) -> "dict[str, float] | None":
     """変化点判定の格子履歴の 1 点。代表相の格子が無ければ 0 (従来どおり)。
 
-    発散した軸を NaN で返した格子 (TOPAS, #294) は**直前の点を据え置く** — NaN を入れると差・中央値・
+    発散した軸を NaN で返した格子 (TOPAS, #294) は**その軸だけ直前の点を据え置く** — NaN を入れると差・中央値・
     MAD がすべて NaN になり、以後 ``window`` フレームの格子ジャンプ判定が黙って止まる。据え置く点が
     まだ無ければ None (呼び出し側が最初の有限の点で埋め戻す — 0 を置くと次の有限の点が巨大な跳びに見える)。
     """
@@ -79,7 +79,10 @@ def _lattice_entry(
     entry = {"a": float(cell[0]), "b": float(cell[1]), "c": float(cell[2])}
     if all(math.isfinite(v) for v in entry.values()):
         return entry
-    return dict(history[-1]) if history else None
+    if not history:
+        return None
+    # 発散した軸だけ据え置く (有限の軸の跳びは変化点の信号として残す)
+    return {axis: value if math.isfinite(value) else history[-1][axis] for axis, value in entry.items()}
 
 
 def _append_lattice(

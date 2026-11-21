@@ -604,6 +604,10 @@ def test_a_diverged_scale_does_not_block_the_structure_cif(
     result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES)
     assert "PbSO4" in result.exported_cifs
     assert any("PbSO4_scale_h0" in w for w in result.validity.warnings)
+    # 相分率は Scale の和で割った値・wt% も Scale から — 尺度が発散したら決まらない (null)
+    assert all(math.isnan(v) for v in result.phase_fractions.values()) and result.phase_fractions
+    assert all(math.isnan(v) for v in result.phase_weight_fractions.values())
+    assert any("phase_fractions" in w for w in result.validity.warnings)
 
 
 def test_a_phase_tc_wrote_no_file_for_is_warned_in_validity_too(
@@ -1748,3 +1752,36 @@ def test_a_rerun_removes_own_cifs_of_phases_it_no_longer_has_and_never_overwrite
     assert not (project / "refined_Gone.cif").exists()
     assert (project / "refined_PbSO4.cif").read_text(encoding="ascii") == "data_mine\n"
     assert Path(result.exported_cifs["PbSO4"]).name == "refined_PbSO4-1.cif"
+
+
+def test_stale_outputs_compare_full_paths_and_need_the_writer_mark(tmp_path):
+    """別の場所へ書いた同名の CIF で成果物の中の古い CIF を守らない。印の無いファイルは返さない。"""
+    from tsumugin.topas.result_export import stale_outputs
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "refined_x.cif").write_text(_OWN_CIF, encoding="utf-8")
+    (project / "fit_h0.txt").write_text(_OWN_FIT, encoding="utf-8")
+    (project / "fit_h1.txt").write_text("someone else's", encoding="ascii")
+    (project / "notes.cif").write_text(_OWN_CIF, encoding="utf-8")
+    elsewhere = tmp_path / "cifs" / "refined_x.cif"
+    stale = stale_outputs(project, [elsewhere, project / "fit_h0.txt"])
+    assert [p.name for p in stale] == ["refined_x.cif"]
+
+
+def test_an_explicitly_named_parameter_is_followed_when_it_diverges():
+    """描画は明示の ``Param.name`` を使う — 発散の照合も同じ名前で (名前の付け方を写さない)。"""
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase, TopasSite
+
+    phase = TopasPhase(
+        phase_name="P", space_group="P1",
+        cell={"a": Param(5.0, name="my_a"), "b": Param(5.0), "c": Param(5.0),
+              "al": Param(90.0), "be": Param(90.0), "ga": Param(90.0)},
+        sites=(TopasSite("A1", "Fe", Param(0.1, name="my_x"), Param(0.1), Param(0.3)),),
+    )
+    doc = TopasDocument(histograms=(TopasHistogram(data_path="d.xye"),), phases=(phase,))
+    cells = {"P": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    coords = {"P": {"A1": (0.1, 0.1, 0.3)}}
+    eng._blank_diverged_structure(doc, {"my_a", "my_x"}, cells, coords, {}, {})
+    assert math.isnan(cells["P"][0]) and cells["P"][1] == 5.0
+    assert math.isnan(coords["P"]["A1"][0]) and coords["P"]["A1"][1] == 0.1

@@ -96,6 +96,8 @@ def fit_values(result: object, *, include_cell: bool) -> tuple[FitValue, ...]:
     for phase, atoms in (getattr(result, "atom_coords", {}) or {}).items():
         esd_ph = coord_esd.get(phase, {})
         for label, xyz in atoms.items():
+            if not all(math.isfinite(float(v)) for v in xyz):
+                continue  # 発散した値 (TOPAS は NaN, #294) は比較集合に入れない
             raw = esd_ph.get(label) or (None, None, None)
             sig = tuple(float(s) if _refined_esd(s) else 0.0 for s in raw)
             out.append(FitValue("coord", f"coord:{phase}.{label}", tuple(map(float, xyz)), sig,  # type: ignore[arg-type]
@@ -103,6 +105,8 @@ def fit_values(result: object, *, include_cell: bool) -> tuple[FitValue, ...]:
     occ_esd = getattr(result, "atom_occupancy_esd", {}) or {}
     for phase, atoms in (getattr(result, "atom_occupancy", {}) or {}).items():
         for label, occ in atoms.items():
+            if not math.isfinite(float(occ)):
+                continue
             e = occ_esd.get(phase, {}).get(label)
             ok = _refined_esd(e)
             out.append(FitValue("occupancy", f"occ:{phase}.{label}", float(occ), float(e) if ok else 0.0, ok))
@@ -111,6 +115,8 @@ def fit_values(result: object, *, include_cell: bool) -> tuple[FitValue, ...]:
         for phase, cell in (getattr(result, "refined_cells", {}) or {}).items():
             esds = cell_esd.get(phase) or (None,) * 6
             for axis, value, e in zip(_CELL_AXES, cell, esds):
+                if not math.isfinite(float(value)):
+                    continue
                 ok = _refined_esd(e)
                 out.append(FitValue("cell", f"cell:{phase}.{axis}", float(value), float(e) if ok else 0.0, ok))
     return tuple(out)

@@ -170,3 +170,10 @@ def test_a_mixed_site_sum_is_the_occupancy_weighted_mean_of_its_species(tmp_path
         t.replace(i, el)
         pure.append(_bv_sum(t[i], t.get_neighbors(t[i], 3.5)))
     assert mixed == pytest.approx(0.5 * pure[0] + 0.5 * pure[1], rel=1e-9)
+
+
+def test_a_diverged_value_is_not_evaluated(nacl):
+    """発散した値 (TOPAS は NaN, #294) で結晶化学を判定しない — NaN の距離は近接に数えられず素通る。"""
+    result, _ = _result_from_cif(nacl, "P", cell=(float("nan"), 5.64, 5.64, 90.0, 90.0, 90.0))
+    got = crystal_chemistry("P", nacl, result)
+    assert got["crystal_chemistry"][0] is Check.UNEVALUATED

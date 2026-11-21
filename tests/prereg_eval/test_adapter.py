@@ -176,3 +176,16 @@ def test_chi2_is_none_not_a_crash_when_the_accepted_stage_has_no_gof():
 
     stage = SimpleNamespace(gof=None, n_params=3, reverted=False)
     assert result_chi2(SimpleNamespace(stage_results=(stage,), n_obs=100)) is None
+
+
+def test_diverged_values_are_left_out_of_the_comparison_set():
+    """発散した値 (TOPAS は NaN, #294) は比較集合に入れない。"""
+    nan = float("nan")
+    result = _result(
+        refined_cells={"P": (nan, 5.0, 6.0, 90.0, 90.0, 120.0)},
+        atom_coords={"P": {"Zn1": (1 / 3, 2 / 3, 0.0), "O1": (nan, 2 / 3, 0.38)}},
+        atom_occupancy={"P": {"Zn1": nan, "O1": 0.97}},
+    )
+    keys = {v.key for v in fit_values(result, include_cell=True)}
+    assert "coord:P.O1" not in keys and "occ:P.Zn1" not in keys and "cell:P.a" not in keys
+    assert {"coord:P.Zn1", "occ:P.O1", "cell:P.b"} <= keys

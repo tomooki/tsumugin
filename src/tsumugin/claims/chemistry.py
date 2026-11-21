@@ -71,6 +71,11 @@ def _refined_structure(structure_path: str, phase: str, result: object):
     missing = [at.label for at in base.atoms if at.label not in coords or at.label not in occ]
     if missing:
         raise LookupError(f"相 {phase!r} の原子 {missing} の精密化後の値が結果に無い")
+    values = [*cells[phase], *(v for at in base.atoms for v in (*coords[at.label], occ[at.label]))]
+    if not all(math.isfinite(float(v)) for v in values):
+        # 発散した値 (TOPAS は NaN, #294) で結晶化学を判定しない — NaN の距離は近接に数えられず検査が
+        #   素通る (UNEVALUATED に落とす)
+        raise LookupError(f"相 {phase!r} の精密化後の値に有限でないもの (発散) がある")
     a, b, c, al, be, ga = (float(v) for v in cells[phase])
     atoms = tuple(
         replace(at, x=float(coords[at.label][0]), y=float(coords[at.label][1]),

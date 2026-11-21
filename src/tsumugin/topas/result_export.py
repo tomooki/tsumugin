@@ -24,6 +24,7 @@ tc.exe の出力) ので、ここで結果の語彙へ写す。
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -167,6 +168,8 @@ def _check_same_grid(
 _FIT_COLUMNS = ("x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase")
 #: TOPAS 経路が書く精密化後の CIF の先頭の注釈 (書き手の印)。
 OWN_CIF_MARK = "# tsumugin: refined structure from TOPAS (#294)"
+#: この書き手が成果物の中に書くファイルの名前の形 (`_FIT_NAME` / ``refined_<相>[-<数>].cif``)。
+_OWN_NAME = re.compile(r"fit_h\d+\.txt|refined_.*\.cif", re.IGNORECASE)
 
 
 def is_own_output(path: "str | Path") -> bool:
@@ -181,6 +184,29 @@ def is_own_output(path: "str | Path") -> bool:
     except OSError:
         return False
     return first == OWN_CIF_MARK or first.startswith("#" + "\t".join(_FIT_COLUMNS))
+
+
+def stale_outputs(project: "str | Path", written: "Sequence[str | Path]") -> "list[Path]":
+    """成果物 ``project`` の中で、この書き手の印付きの計算パターン (``fit_h<数>.txt``) / CIF
+    (``refined_*.cif``) のうち ``written`` (この run が書いたパス) に無いもの。
+
+    回し直しで前の run のファイル (受理した段が無い・まとめに失敗した・CIF を成果物の外へ書いた・相を
+    断った・相やヒストグラムが減った) を新しい INP/.out の横に残さないため。名前の形と中身の印
+    (`is_own_output`) の両方が合うものだけ — 利用者が置いた同名のファイルは返さない。比べるのは
+    完全なパス (別の場所へ書いた同名のファイルで成果物の中の古いファイルを守らない)。
+    """
+    def key(path: "str | Path") -> str:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+    kept = {key(path) for path in written}
+    try:
+        listing = list(Path(project).iterdir())
+    except OSError:
+        return []
+    return [
+        path for path in listing
+        if _OWN_NAME.fullmatch(path.name) and key(path) not in kept and is_own_output(path)
+    ]
 
 
 def collect_pattern_outputs(

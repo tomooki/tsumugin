@@ -765,3 +765,14 @@ def test_run_recipe_search_raises_a_phase_spec_error_instead_of_failing_every_ca
 
     with pytest.raises(InvalidPhaseSpecError, match="Ox"):
         run_recipe_search([_H], [_P], runner=runner, names=("default", "serious"))
+
+
+def test_a_one_sided_diverged_axis_is_a_cell_disagreement():
+    """片方だけ発散した軸 (TOPAS は NaN, #294) を一致に数えない。"""
+    from tsumugin.autorietveld.search import _cell_disagreements
+
+    a = _result(9.0, cells={"ph": (10.0, 10.0, 10.0, 90.0, 90.0, 90.0)})
+    b = _result(9.0, cells={"ph": (float("nan"), 10.0, 10.0, 90.0, 90.0, 90.0)})
+    assert [d.split()[0] for d in _cell_disagreements(a, b, 1e-4)] == ["ph.a"]
+    both = _result(9.0, cells={"ph": (float("nan"), 10.0, 10.0, 90.0, 90.0, 90.0)})
+    assert _cell_disagreements(b, both, 1e-4) == ()

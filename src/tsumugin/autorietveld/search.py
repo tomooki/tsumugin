@@ -617,6 +617,9 @@ def _cell_disagreements(
             continue
         for label, x, y in zip(labels, cell, other):
             if not (math.isfinite(x) and math.isfinite(y)):
+                # 片方だけ発散 (TOPAS は NaN, #294) は一致でない。両方なら比べようがない
+                if math.isfinite(x) != math.isfinite(y):
+                    out.append(f"{name}.{label} {x:.6g} vs {y:.6g}")
                 continue
             denom = max(abs(x), abs(y), 1e-12)
             if abs(x - y) / denom > rel_tol:

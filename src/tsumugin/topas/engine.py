@@ -110,8 +110,8 @@ from .result_export import (
     discard_pattern_outputs,
     diverged,
     export_refined_cifs,
-    is_own_output,
     profile_maps,
+    stale_outputs,
     source_symops,
     with_pattern_outputs,
 )
@@ -796,6 +796,21 @@ def run_topas_rietveld(
         phase_fractions = (
             {n: v / scale_total for n, v in scale_values.items()} if scale_total > 0 else {}
         )
+        # 【尺度が発散したら分率は全部決まらない】: 相分率は Scale の和で割った値・wt% も TOPAS が Scale
+        #   から計算する — 1 相の尺度が発散 (最後の run で記録が落ちる・後で凍結した種) なら全相 NaN
+        #   (残りの相だけで和 1 に割り直して「その相 100%」と言わない)
+        fraction_scales = {
+            (terms.scale.name if terms.scale is not None and terms.scale.name else None)
+            or scale_param_name(phase_name, 0)
+            for phase_name, terms in (
+                doc.histograms[0].phase_terms.items() if doc.histograms else ()
+            )
+        } | {scale_param_name(phase.phase_name, 0) for phase in doc.phases}
+        lost_scales = sorted(fraction_scales & open_diverged)
+        if lost_scales:
+            phase_fractions = {phase.phase_name: math.nan for phase in doc.phases}
+            weight_fractions = {phase.phase_name: math.nan for phase in doc.phases}
+            weight_fraction_esd = {phase.phase_name: None for phase in doc.phases}
         # 【受理した run が無ければ出発値】: ``best_results`` が空 = 全段が revert/失敗。
         atom_coords, atom_coord_esd, coord_gaps = _atom_coord_maps(
             records if best_results else None, doc
@@ -938,26 +953,11 @@ def run_topas_rietveld(
             if cif_dir
             else {}
         )
-        # 【前の run のファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この書き手の名前の形
-        #   (``fit_h<数>.txt`` / ``refined_*.cif``) で**中身がこの書き手の印**で始まる
-        #   (`result_export.is_own_output`) ファイルのうち、この run が書かなかったもの (受理した段が無い・
-        #   まとめに失敗した・CIF を成果物の外へ書いた・その相を断った・相やヒストグラムが減った) を消す —
-        #   新しい INP/.out の横で別の fit を名乗らせない。利用者が置いた同名のファイル (印が無い) は
-        #   消さない (前の run の ``stage<N>.*`` 等は複製の上書きの既存の振る舞い)。
+        # 【前の run のファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この書き手の印付きの
+        #   計算パターン・CIF のうち、この run が書かなかったものを消す (`result_export.stale_outputs`)
         if out_project:
-            written = {Path(path).name.lower() for path in (*fit_pattern_paths, *exported_cifs.values())}
-            own = re.compile(r"fit_h\d+\.txt|refined_.*\.cif", re.IGNORECASE)
-            try:
-                listing = list(Path(out_project).iterdir())
-            except OSError:
-                listing = []
-            for stale in listing:
-                if (
-                    stale.name.lower() not in written
-                    and own.fullmatch(stale.name)
-                    and is_own_output(stale)
-                ):
-                    unlink_quietly(stale)
+            for stale in stale_outputs(out_project, (*fit_pattern_paths, *exported_cifs.values())):
+                unlink_quietly(stale)
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —
@@ -979,6 +979,8 @@ def run_topas_rietveld(
         cell_displacement, cell_displacement_esd, other_lost = _blank_diverged_offsets(
             doc, open_diverged, cell_strain, cell_strain_esd, cell_displacement, cell_displacement_esd
         )
+        if lost_scales:
+            other_lost = [*other_lost, "phase_fractions", "phase_weight_fractions"]
         diverged_warnings = _diverged_value_warnings(
             profiles, crystallite_size_nm, preferred_orientation, open_diverged, other_lost
         )
@@ -1152,9 +1154,11 @@ def _blank_diverged_structure(
         return expr is not None and bool(set(re.findall(r"[A-Za-z_]\w*", expr)) & diverged)
 
     def lost(phase_name: str, key: str, own_name: str, param: "Param | None" = None) -> bool:
-        # 個別の名前・組/持ち上げの式・値そのものが参照の式 (``=<式>;``) のどれかが発散した名前を使う
+        # 個別の名前 (明示の ``Param.name`` が勝つ — 描画と同じ)・組/持ち上げの式・値そのものが参照の式
+        #   (``=<式>;``) のどれかが発散した名前を使う
+        own = (param.name if param is not None and param.name else None) or own_name
         return (
-            own_name in diverged
+            own in diverged
             or uses_lost(expressions.get((phase_name, key)))
             or (param is not None and param.is_reference and uses_lost(param.expression))
         )
@@ -1162,7 +1166,10 @@ def _blank_diverged_structure(
     for phase in doc.phases:
         name, stem = phase.phase_name, _slug(phase.phase_name)
         if name in refined_cells:
-            gone = {axis for axis in _CELL_ORDER if lost(name, f"cell.{axis}", f"{stem}_{axis}")}
+            gone = {
+                axis for axis in _CELL_ORDER
+                if lost(name, f"cell.{axis}", f"{stem}_{axis}", phase.cell.get(axis))
+            }
             for axis, param in phase.cell.items():
                 if _reference_source(param) in gone:
                     gone.add(axis)  # ``b =Get(a);`` — 参照先が発散したら参照元も
