@@ -1734,59 +1734,6 @@ def test_sequential_refuses_phase_id_with_cell_layers_before_any_frame(monkeypat
     assert "histograms" not in captured
 
 
-def test_candidate_outside_every_cell_layer_rejects_only_that_candidate():
-    """層補正の系列で新相候補がどの層にも属さない (#289) のは、その候補の棄却 — 包んだ runner で
-    `check_phase_id_with_cell_layers` を抜けても、それまでのフレームの精密化を失わない。"""
-    from tsumugin.errors import CellLayerOrphanPhaseError
-
-    res = _dup_label_series(["dup", "good"], exc=CellLayerOrphanPhaseError("相 ['dup'] が層に無い"))
-    assert len(res.frames) == 4
-    assert [a.phase_name for a in res.appearances] == ["good"]
-    refused = [e for e in res.ledger.entries if e.kind == "m9_phaseid_trial_refused"]
-    assert refused[0].payload["error_type"] == "CellLayerOrphanPhaseError"
-    assert any("dup" in w and "cell_layers" in w and "重複" not in w for w in res.warnings), res.warnings
-
-
-def test_orphan_phase_is_its_own_error_type_at_the_topas_entry():
-    """どの層にも属さない相は TOPAS の入口で `CellLayerOrphanPhaseError` (試行の棄却に使う型)。
-
-    送出元を入口の 1 か所にしているので、`make_runner` を通らず `run_topas_rietveld` を包んだ runner でも
-    同じ型になる。綴り違いだけなら従来どおりの `TopasInputError` (候補の棄却にしない)。
-    """
-    from tsumugin.errors import CellLayerOrphanPhaseError, TopasInputError
-    from tsumugin.topas.cell_layers import check_cell_layer_specs
-
-    hist = _series_hist()
-    with pytest.raises(CellLayerOrphanPhaseError, match="mp-123"):
-        check_cell_layer_specs([hist], ["mono", "cubic", "tetra", "Al", "mp-123"])
-    with pytest.raises(TopasInputError) as info:
-        check_cell_layer_specs([hist], ["mono", "cubic", "Al"])  # tetra は層にいるが相に無い (綴り違い側)
-    assert not isinstance(info.value, CellLayerOrphanPhaseError)
-
-
-def _series_hist():
-    from tsumugin.autorietveld.model import Geometry, HistogramSpec, Radiation
-
-    return HistogramSpec(
-        data_path="d.xye", instrument_path="i.instprm", radiation=Radiation.XRAY_SYNCHROTRON,
-        geometry=Geometry.DEBYE_SCHERRER, data_format="XYE", cell_layers=_series_stack(),
-    )
-
-
-def test_orphan_mixed_with_other_problems_is_not_a_candidate_refusal():
-    """置き忘れに他の問題 (綴り違い・光学系) が混ざるときは通常の TopasInputError — 候補の棄却に見せない。"""
-    from dataclasses import replace
-
-    from tsumugin.autorietveld.model import Radiation
-    from tsumugin.errors import CellLayerOrphanPhaseError, TopasInputError
-    from tsumugin.topas.cell_layers import check_cell_layer_specs
-
-    tof = replace(_series_hist(), radiation=Radiation.NEUTRON_TOF)
-    with pytest.raises(TopasInputError) as info:
-        check_cell_layer_specs([tof], ["mono", "cubic", "tetra", "Al", "mp-123"])
-    assert not isinstance(info.value, CellLayerOrphanPhaseError)
-
-
 def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
     """文字列の光学系も入口の箱の検査とフレームの HistogramSpec で同じ (反射) に読む。"""
     from dataclasses import replace

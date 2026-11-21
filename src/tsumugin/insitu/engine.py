@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Callable, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld.model import AutoRietveldResult, PhaseSpec
-from ..errors import CellLayerOrphanPhaseError, DuplicateAtomLabelError
+from ..errors import DuplicateAtomLabelError
 from ..gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 
 if TYPE_CHECKING:
@@ -759,7 +759,7 @@ def _try_add_phase(
         ledger.append("m9_phaseid_error", {"frame": frame_idx, "error": repr(exc)[:200]})
         return base_result, None, f"frame {frame_idx}: 相同定に失敗 ({type(exc).__name__})"
     best: "tuple[AutoRietveldResult, PhaseSpec, dict] | None" = None
-    refused: list[tuple[str, str]] = []  # (候補, 棄却理由)
+    refused: list[str] = []
     for cand_spec, meta in candidates:
         # 【同定スコアゲート】: 残差を説明していない候補 (score ≤ 閾値) は試行に回さない。
         #   後段の選択は「受理基準を満たす中で最小 Rwp」だが Rwp は母数増で必ず下がるため、
@@ -791,12 +791,10 @@ def _try_add_phase(
         try:
             with gpx_context(trial_ctx):
                 trial = runner(frame, trial_phases, base_cells)
-        except (DuplicateAtomLabelError, CellLayerOrphanPhaseError) as exc:
+        except DuplicateAtomLabelError as exc:
             # 【候補の構造の誤りは、その候補の棄却】: 現行相は同じフレームの base 精密化を通って
             #   いるので、ここで出る重複は候補の CIF のもの。系列ごと止めると、それまでの全フレームの
             #   結果が ② で error dict に化ける。相同定の失敗 (`m9_phaseid_error`) と同じく候補だけ外す。
-            #   層補正の系列で候補がどの層にも属さない (#289) のも同じ扱い — 自己申告の無い runner
-            #   (包んだ runner) で `check_phase_id_with_cell_layers` を抜けても系列は止まらない。
             ledger.append(
                 "m9_phaseid_trial_refused",
                 {
@@ -805,11 +803,7 @@ def _try_add_phase(
                     "error_type": type(exc).__name__, "error": str(exc)[:300],
                 },
             )
-            refused.append((
-                cand_spec.phase_name,
-                "原子ラベルが重複" if isinstance(exc, DuplicateAtomLabelError)
-                else "cell_layers のどの層にも属さない",
-            ))
+            refused.append(cand_spec.phase_name)
             continue
         trial_rwp = float(trial.final_rwp)
         new_frac = float(trial.phase_fractions.get(cand_spec.phase_name, 0.0))
@@ -839,8 +833,8 @@ def _try_add_phase(
             best = (trial, cand_spec, meta)
 
     refused_warn = (
-        f"frame {frame_idx}: 候補 {[name for name, _ in refused]} は精密化できず棄却 ("
-        + "; ".join(f"{name}: {why}" for name, why in refused) + ") (ledger m9_phaseid_trial_refused)"
+        f"frame {frame_idx}: 候補 {refused} は原子ラベルが重複して精密化できず棄却"
+        " (ledger m9_phaseid_trial_refused)"
         if refused
         else None
     )
@@ -1105,19 +1099,13 @@ def check_series_layer_phases(
 def check_phase_id_with_cell_layers(phase_id: "PhaseIdConfig | None", runner: object) -> None:
     """新相の自動同定 (``phase_id``) と電池セルの層補正 (``cell_layers``) の併用を回す前に止める (#289)。
 
-    自動同定で入る相 (MP 由来の名前) は事前に層へ書けず、層の相は系列の全相名に対して検めるので先回りも
-    書けない。併用すると系列の途中で相を試した瞬間に `check_cell_layer_specs` が止まり、それまでの
-    フレームの精密化が失われる。runner は `make_runner` が ``_cell_layers`` を自己申告する (``_backend`` /
-    ``_fr318_charge_constraint`` / ``_parallel_safe`` と同じ慣行 — 包んだ runner はどれも申告を失う)。
+    自動同定で入る相 (MP 由来の名前) は事前に層へ書けないので、併用すると系列の途中で相を試した瞬間に
+    `check_cell_layer_specs` が止まり、それまでのフレームの精密化が失われる (main でも同じ)。runner は
+    `make_runner` が ``_cell_layers`` を自己申告する (``_backend`` / ``_parallel_safe`` と同じ慣行)。
 
     :raises ValueError: ``phase_id`` が有効で runner が ``cell_layers`` を持つ
     """
-    refuse_phase_id_with_cell_layers(phase_id, getattr(runner, "_cell_layers", None) is not None)
-
-
-def refuse_phase_id_with_cell_layers(phase_id: "PhaseIdConfig | None", has_cell_layers: bool) -> None:
-    """`check_phase_id_with_cell_layers` の本体 (② は runner を組む前に spec から判定する)。"""
-    if phase_id is None or not phase_id.enabled or not has_cell_layers:
+    if phase_id is None or not phase_id.enabled or getattr(runner, "_cell_layers", None) is None:
         return
     raise ValueError(
         "phase_id (新相の自動同定) と cell_layers は併用できません — 自動で入る相はどの層にも属さず、"
@@ -1229,8 +1217,6 @@ def make_runner(
         initial_cells: "dict[str, Cell] | None",
         initial_fractions: "dict[str, float] | None" = None,
     ) -> AutoRietveldResult:
-        # 層に無い相 (自動同定の候補など) は `run_topas_rietveld` の入口 `check_cell_layer_specs` が
-        # データを読む前に `CellLayerOrphanPhaseError` で止める (規則は `layer_phase_mismatch` の 1 か所)。
         with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
             frame_fixed = fixed if cell_layers is None else {
                 **fixed, "cell_layers": cell_layers.restricted_to(p.phase_name for p in phases),

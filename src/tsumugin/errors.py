@@ -93,17 +93,6 @@ class TopasInputError(TsumuginError, ValueError):
     """
 
 
-class CellLayerOrphanPhaseError(TopasInputError):
-    """電池セルの層補正 (``cell_layers``) を持つ系列で、精密化する相がどの層にも属さないとき。
-
-    送出元は TOPAS 経路の入口 `topas.cell_layers.check_cell_layer_specs` で、データを読む前に出す
-    (系列の runner に限らず、`run_topas_rietveld` を直接包んだ runner でも同じ型になる)。系列の初期相は
-    runner を作る時点で検めるので、系列で出るのは**新相の試行** (自動同定で入る MP 由来の相は層に書けない)。
-    逐次解析の相追加トライアルはこれを `DuplicateAtomLabelError` と同じく**その候補の棄却**として捕まえ、
-    系列は止めない (それまでのフレームの精密化を失わない)。
-    """
-
-
 class LedgerIntegrityError(TsumuginError):
     """永続 ledger (JSONL) の破損を検出したときに送出 (EDGE-003 / NFR-105)。
 

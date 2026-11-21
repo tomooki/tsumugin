@@ -40,7 +40,7 @@ from ..autorietveld.cell_layers import (
     resolve_layer_mu,
 )
 from ..autorietveld.model import Geometry, HistogramSpec, RefinementStage
-from ..errors import CellLayerOrphanPhaseError, TopasInputError
+from ..errors import TopasInputError
 from .inp import Param, TopasDocument, TopasHistogram, TopasPhase, _fmt
 
 __all__ = [
@@ -146,18 +146,13 @@ def check_cell_layer_specs(
         TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項 / s₀ が光学系ごとの箱の外 (#295)
     """
     names = set(phase_names)
-    problems: list[str] = []  # 置き忘れ (どの層にも属さない相) 以外の問題
-    orphaned: list[str] = []  # 置き忘れ — 種類で分けて持つ (例外の型を件数でなく種類で決める)
+    problems: list[str] = []
     for index, spec in enumerate(histograms):
         stack = spec.cell_layers
         if stack is None:
             continue
         where = f"ヒストグラム {index}"
-        unknown, orphans = layer_phase_mismatch(stack, names)
-        if unknown:
-            problems.append(f"{where}: {_unknown_phase_message(unknown, sorted(names))}")
-        if orphans:
-            orphaned.append(f"{where}: {_orphan_phase_message(orphans)}")
+        problems.extend(f"{where}: {p}" for p in layer_phase_problems(stack, names))
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
@@ -180,12 +175,8 @@ def check_cell_layer_specs(
                 f"{where}: 反射の profile 項 (薄層の深さ方向の広がり) は v1 未実装です。terms から profile を"
                 "外してください (Bruker の反射参照も使っていません)"
             )
-    if problems or orphaned:
-        # 置き忘れ**だけ**なら専用の型で (逐次解析の相追加トライアルが「その候補の棄却」として捕まえる;
-        # 自動同定で入る相は層に書けない — #289)。他の問題 (綴り違い・µ・光学系) が混ざれば通常の型 —
-        # 入力の誤りを「候補の棄却」に見せない。TopasInputError の子なので従来の捕まえ方とも互換。
-        error = TopasInputError if problems else CellLayerOrphanPhaseError
-        raise error("cell_layers の指定を受け付けられません — " + "; ".join(orphaned + problems))
+    if problems:
+        raise TopasInputError("cell_layers の指定を受け付けられません — " + "; ".join(problems))
 
 
 def check_cell_layer_stages(

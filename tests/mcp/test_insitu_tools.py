@@ -1312,14 +1312,6 @@ def test_sequential_rietveld_cell_layers_with_phase_id_is_an_error_dict(monkeypa
     )
     assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
     assert "runner" not in seq
-    # 出るはずの相を層に書いても「綴り違い」ではなく併用不可と答える (先に綴りを検めると誤誘導になる)
-    expected = {**_FIXED_LAYERS, "layers": [
-        {"name": "Cu", "thickness_mm": 0.01, "phases": ["alpha", "delta"], "mu_cm": 442.6}]}
-    out = sequential_rietveld(
-        frames, initial, phase_id={"elements": ["Ca", "Te", "O"]},
-        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": expected},
-    )
-    assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
     # runner を注入しても (make_runner(cell_layers=...) を直接渡す) 例外でなく error dict
     from tsumugin.autorietveld.cell_layers import CellLayerStack
     from tsumugin.autorietveld.model import Geometry, Radiation
@@ -1487,23 +1479,3 @@ def test_export_brml_frames_degrades_unsupported_zip_member(tmp_path, kw):
     out = export_brml_frames(str(src), str(tmp_path / "o"))
     assert out["error_type"] == "ValueError"
 
-
-def test_sequential_rietveld_malformed_cell_layers_is_reported_before_phase_id(monkeypatch):
-    """層の spec 自体が壊れていれば、併用不可より先にその誤りを答える (理由の順序を誤導しない)。"""
-    _capture_seq(monkeypatch)
-    frames, initial = _frames_and_phases()
-    out = sequential_rietveld(
-        frames, initial, phase_id={"elements": ["Ca"]},
-        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": {**_FIXED_LAYERS, "layers": "oops"}},
-    )
-    assert out["error_type"] == "ValueError" and "phase_id" not in out["error"], out
-
-
-def test_sequential_rietveld_non_dict_cell_layers_is_reported_before_phase_id(monkeypatch):
-    _capture_seq(monkeypatch)
-    frames, initial = _frames_and_phases()
-    out = sequential_rietveld(
-        frames, initial, phase_id={"elements": ["Ca"]},
-        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": [_FIXED_LAYERS]},
-    )
-    assert out["error_type"] == "ValueError" and "dict" in out["error"] and "phase_id" not in out["error"], out

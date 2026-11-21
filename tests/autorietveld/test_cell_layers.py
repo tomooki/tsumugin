@@ -481,7 +481,7 @@ def test_restricted_to_refuses_an_indirect_mu_basis_on_a_shrinking_layer():
 
 
 def test_documented_box_rule_matches_the_constants():
-    """③ への指示 (skill / PLAYBOOK / ② docstring / 設計) に書いた箱の数字は定数と一致する。
+    """箱の式は設計 §5.1 の 1 か所に書き、③ への指示 (skill / PLAYBOOK / ② docstring) はそこを指す。
 
     定数を変えて文書を直し忘れると、誤った指示 (= 実装バグと同等に有害) が残るので落とす。
     """
@@ -493,19 +493,21 @@ def test_documented_box_rule_matches_the_constants():
         TRANSMISSION_DISPLACEMENT_RATIO,
     )
 
-    rule = "max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は旧 ±2 mm と出発値 ±2 mm の包絡)"
     assert TRANSMISSION_DISPLACEMENT_RATIO == pytest.approx(10 / 280)
     assert REFLECTION_DISPLACEMENT_LIMIT_MM == 2.0 and DISPLACEMENT_REFINE_WINDOW_MM == 2.0
     root = Path(__file__).resolve().parents[2]
+    design = (root / "docs/design/topas-cell-layer-corrections/architecture.md").read_text(encoding="utf-8")
+    assert "max((10/280)·R·sinω, 2) mm" in design and "精密化は旧 ±2 mm と出発値 ±2 mm の包絡" in design
     for rel in (
         "plugins/tsumugin/skills/insitu/SKILL.md",
         "docs/tasks/m9-insitu-sequential/AGENT_PLAYBOOK.md",
+        "docs/tasks/operando-diagnosis/AGENT_PLAYBOOK.md",
         "src/tsumugin/mcp/insitu_tools.py",
         "src/tsumugin/mcp/rietveld_tools.py",
     ):
         text = (root / rel).read_text(encoding="utf-8")
-        assert rule in text, rel
-        assert re.search(r"反射[^。\n]{0,4}±2 mm", text), rel  # 反射の箱 (s₀ に ±REFLECTION_...)
+        assert "±10 mm" in text and "§5.1" in text, rel
+        assert re.search(r"反射[^。\n]{0,4}±2 mm", text), rel
 
 
 def test_box_does_not_change_with_the_frames_phase_set():

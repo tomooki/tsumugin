@@ -140,7 +140,7 @@ axes, bc = pseudo_variable_series(result, "phase", lambda c: c[1] / c[2])
   `anchor_table` が参照する相と `base_phases`) — 綴り違い・置き忘れはどちらも**回す前に** error dict。
 - `phase_id` (新相の自動同定) とは**併用できない** (自動で入る相を層に書けない)。出る相が分かって
   いるなら初期相と層に書く。
-- 変位の箱 (#295): 透過は |s₀| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は旧 ±2 mm と出発値 ±2 mm の包絡)、反射 ±2 mm。窓の箔が数 mm 上流にある
+- 変位の箱 (#295): 透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す)、反射 ±2 mm。窓の箔が数 mm 上流にある
   透過セルは窓を最上流の層として書く。
 
 ## 7′. 電気化学制約 (FR-318, 電気化学 operando のみ)
