@@ -128,7 +128,6 @@ def select_crossover(
         return CrossoverChoice(None, float("inf"), reason="empty")
 
     # --- #290 相ごとの admissibility (比較の前に掛ける) ---
-    specs = _anchor_specs(seg)
     bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg)
     bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg)
     # 経路選定で「使えない」= 非許容 **または精密化の失敗**。失敗は admissibility の理由には
@@ -231,6 +230,7 @@ def select_crossover(
         checker = bond_checker
         if checker is None:
             from ...autorietveld.validity import check_bond_validity as checker  # 遅延 import
+        specs = _anchor_specs(seg)
         cache: dict[tuple[str, int], bool] = {}
 
         def _ok(s: int) -> bool:

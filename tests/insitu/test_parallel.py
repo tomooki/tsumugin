@@ -182,9 +182,9 @@ def test_warnings_from_parallel_tasks_are_merged_in_the_serial_order(monkeypatch
     def wrap(name, label):
         original = getattr(anchor_engine, name)
 
-        def run(seg, frames, runner, charge_constraint, sink, *, cfg=None):
+        def run(seg, frames, runner, charge_constraint, sink):
             sink.append(f"{label}@{seg.frame_indices[0]}")
-            return original(seg, frames, runner, charge_constraint, sink, cfg=cfg)
+            return original(seg, frames, runner, charge_constraint, sink)
 
         monkeypatch.setattr(anchor_engine, name, run)
 

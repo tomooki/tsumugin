@@ -420,18 +420,20 @@ BIC は残差を雑音と仮定するので、背景の合わせ残しのよう�
 - 読み方: `crossovers[].admissibility` = `"kept"` (影響なし) / `"moved"` (BIC 最良を棄却して経路を変えた;
   動いたフレームは `moved_frames`) / `"unconverged"` (採用経路に条件を満たさないフレームが残った)。
   **不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`)** — `size:<相>=…` /
-  `cell_drift:<相>.a=…` / `insignificant:<相>=…` / `validity_failed` / `refine_failed`。
+  `cell_drift:<相>.a=…` / `insignificant:<相>=…` / `validity_failed` (精密化の失敗は理由にならない —
+  `frames[].refine_failed` で見る。経路選定では失敗した fit も「使えない」と数える)。
 - **`frames[i].inadmissible` が空でないフレームは「収束せず」**。M10 は黙って BIC 最良を採らず、採った
   結果に理由を付けて返す。**そのフレームの相集合・相分率を結論 (相図・相分率 vs 時間) に使わない**
   (`parametric_fit` の転移推定・`check_phase_set`・`repair_frames` はこのフレームを自動で除く。格子の系列は
   理由が**その相**に掛かるときだけ除く — 少数相が有意でないだけなら主相の格子は残る)。区間の前方/後方の両方とも非許容のほか、
-  crossover が 1 回しか許されないため許容な側を採れなかったフレーム (`rejected` に片方向しか無い)
-  と、**アンカーフレーム自身** (相集合にゴーストが入ったアンカー; `warnings` に `anchor@<i>`) も入る。
+  crossover が 1 回しか許されないため許容な側を採れなかったフレーム (**`crossovers[].forced_frames`**
+  で読む — `rejected` の方向の数からは推さない: 片側区間や反対側の失敗も片方向になる) と、**アンカーフレーム自身** (相集合にゴーストが入ったアンカー; `warnings` に `anchor@<i>`) も入る。
   連続して出るなら相集合そのものを疑う (手順 5 の `check_phase_set`、`anchor_table` の見直し)。
 - 格子のずれは**軸ごとに**区間を挟むアンカーの値の範囲 [min, max] ± 5% から測る (区間内の正当な伸縮は両端の間にある; 異方的な変化の途中も許容)。端点区間
   (最初/最後のアンカーの外) は片方しか無いので、そこで格子が 5% 以上正当に動く系列はアンカーを足す。
 - 閾値は**分率**で書く (`0.01` = 1 wt%)。1 以上は百分率の取り違えとして error dict になる。
-- 前方/後方パスは非許容の fit から次フレームへ引き継がない (直近の許容な fit から出発する)。
+- admissibility は経路の**選択と印**だけを変え、fit そのものは変えない (前方/後方パスの warm-start は
+  旧来どおり)。新相の出現として記録した onset は `crossovers[].phase_onset_frame` (=`appearances`)。
   `crossovers[].forced_frames` = 「収束せず」のうち反対側のパスは許容だった (crossover 1 回の制約)
   フレーム。`write_sequential_csv` の CSV には末尾に `inadmissible` 列 (理由の `|` 区切り) が付く。
 - **真の相でも弾かれることがある**: 発散した fit (サイズが下限クランプ 1 nm・mustrain 負) は相が実在

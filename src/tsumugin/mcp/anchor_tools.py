@@ -135,6 +135,9 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 "crossover_frame": p["crossover_frame"],
                 "total_bic": finite_or_none(p["total_bic"]),
                 "onset_frame": p["onset_frame"],
+                # #290: 新相の出現として記録した onset (appearances[].frame_index と一致)。crossover の
+                #   onset が「収束せず」のとき次の収束フレームへ送られるので onset_frame と違いうる
+                "phase_onset_frame": p.get("phase_onset_frame", p["onset_frame"]),
                 "monotonic": bool(p["monotonic"]),
                 "reason": p["reason"],
                 # FR-335: 結合ゲートの効き ("" 未適用 / kept / moved / no_valid_candidate)。

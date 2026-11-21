@@ -36,11 +36,7 @@ if TYPE_CHECKING:
     from ..model import Cell, FrameRietveldResult
     from .model import AnchorConfig
 
-__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility", "RUNAWAY_KINDS"]
-
-#: 「暴走」の理由 (fit 自体が非物理)。有意性 (``insignificant:``) は相の量の問題であって fit の暴走では
-#: ないので含めない — warm-start を据え置くのはこちらだけ (`segment._run_directional`)。
-RUNAWAY_KINDS = ("size:", "cell_drift:")
+__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility"]
 
 _LENGTHS = ("a", "b", "c")
 
@@ -76,8 +72,9 @@ def crystallite_sizes_nm(res: object) -> dict[str, float]:
 def pass_inadmissibility(
     fr: "FrameRietveldResult", start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
 ) -> tuple[str, ...]:
-    """前方/後方パスの 1 フレームの非許容理由 — パスの warm-start (`segment`) と経路選定 (`select`) が
-    **同じ規則**で判定するための唯一の入口。
+    """前方/後方パスの 1 フレームの非許容理由 (経路選定 `select` の入口)。
+
+    admissibility は経路の**選択と印**だけを変え、fit そのもの (パスの warm-start) は変えない。
 
     - 相の仕様 (固定サイズの有無) は**そのパスを走らせたアンカー** (``start``) のもの
     - 格子の基準は区間を挟む両アンカー (``start`` と ``other``)

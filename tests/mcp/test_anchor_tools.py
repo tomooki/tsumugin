@@ -336,6 +336,7 @@ def test_anchored_sequential_exposes_admissibility_rejections():
     assert c["unconverged_frames"] == []
     assert c["moved_frames"] == [1]
     assert c["forced_frames"] == []
+    assert c["phase_onset_frame"] is None  # ゴーストを退けた = 新相の出現なし
     f1 = out["frames"][1]
     assert f1["phase_names"] == ["mono"]
     assert f1["inadmissible"] == []
@@ -351,3 +352,27 @@ def test_anchored_sequential_admissibility_is_configurable_from_json():
     )
     assert out["crossovers"][0]["admissibility"] == ""
     assert out["frames"][1]["phase_names"] == ["mono", "cubic"]
+
+
+def test_anchored_sequential_exposes_the_phase_onset_moved_off_an_unconverged_frame():
+    """★#290: crossover の onset が「収束せず」なら、出現として記録した onset (phase_onset_frame) を別に出す。"""
+    def runner(frame, phases, initial_cells):
+        names = [p.phase_name for p in phases]
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        res = _stub_result(phases)
+        import dataclasses
+
+        size = {n: {"h0": 1.0 if j == 1 and (n == "cubic" or not two) else 80.0} for n in names}
+        return dataclasses.replace(
+            res, final_gof=1.0 if two else 2.0, final_rwp=7.0 if two else 14.0, crystallite_size_nm=size
+        )
+
+    frames = [_frame(i) for i in range(5)]
+    out = anchored_sequential(
+        frames, [_phase("mono"), _phase("cubic")], anchor_table={"0": ["mono"], "4": ["mono", "cubic"]},
+        base_phases=[_phase("mono")], runner=runner,
+    )
+    (c,) = out["crossovers"]
+    assert c["onset_frame"] == 1 and c["phase_onset_frame"] == 2
+    assert [a["frame_index"] for a in out["appearances"] if a["phase_name"] == "cubic"] == [2]

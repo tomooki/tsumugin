@@ -215,7 +215,8 @@ repair_frames(result, frames, phases,
 全域に広がらない。`crossovers[].total_bic` で相数選定を検算できる。呼び方は `insitu` skill 手順 3′。
 
 **bic の比較の前に相ごとの admissibility が掛かる** (#290, 既定 ON): 結晶子 ≥ 5 nm・格子が軸ごとに区間を
-挟むアンカーの値の範囲 ±5% 以内・多相なら各相 > 1 wt% かつ > 3 esd (`min_weight_fraction` は **wt% 基準**
+挟むアンカーの値の範囲 ±5% 以内・区間の争点の相 (両アンカーに共通でない
+相) は > 1 wt% かつ > 3 esd (両アンカーが確定した微量相とアンカー自身は有意性で落とさない) (`min_weight_fraction` は **wt% 基準**
 — Scale 基準の `auto_freeze_minor_cells` とは座標系が違う)。背景の合わせ残しを nm 級の幅広い「相」が
 吸って BIC で勝つ病理 (実系列 180 フレーム中 36) を止める。診断では次を読む:
 

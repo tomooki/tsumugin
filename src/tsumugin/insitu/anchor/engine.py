@@ -62,8 +62,6 @@ def _anchor_inadmissibility(anchor: Anchor, cfg: AnchorConfig) -> tuple[str, ...
     基準なので検めない。有意性も検めない — アンカーの相集合は確定 (同定 or `anchor_table`) の
     判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
-    if anchor.fallback and not anchor.rwp < float("inf"):
-        return ()
     specs = {sp.phase_name: sp for sp in anchor.phase_specs}
     return frame_inadmissibility(
         _anchor_frame_result(anchor), {}, cfg, specs, significance_phases=frozenset()
@@ -256,7 +254,7 @@ def _run_anchored_sequential(
         seg_, direction = task
         sink: list[str] = []  # タスクごとに集めて入力の順で合流する (警告の順を逐次と同じにする)
         refine = refine_segment_forward if direction == "forward" else refine_segment_backward
-        return refine(seg_, frames, runner, charge_constraint, sink, cfg=cfg), sink
+        return refine(seg_, frames, runner, charge_constraint, sink), sink
 
     # 区間の前方/後方パスはそれぞれアンカーから出発する独立な逐次 → 区間 × 方向で並列にできる。
     tasks = [(seg, direction) for seg in segments for direction in ("forward", "backward")]
@@ -267,12 +265,21 @@ def _run_anchored_sequential(
         choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
+        # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
+        #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
+        onset = choice.onset_frame
+        if onset is not None and onset in choice.unconverged:
+            later = [j for j in seg.frame_indices if j > onset and j not in choice.unconverged]
+            onset = later[0] if later else None
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
             "right": seg.right.frame_index if seg.right else None,
             "inner": list(seg.frame_indices), "reason": choice.reason,
             "crossover_frame": choice.crossover_frame, "total_bic": choice.total_bic,
             "onset_frame": choice.onset_frame, "monotonic": choice.monotonic,
+            # 新相の出現として記録した onset (crossover の onset が「収束せず」なら次の収束フレーム;
+            #   appearances[].frame_index と一致する)。crossover の onset_frame とは別に残す。
+            "phase_onset_frame": onset,
             "bond_gate": choice.bond_gate,
             # #290: 相ごとの admissibility — 採られなかった側を含む非許容フレームと理由、
             #   採用経路に残った「収束せず」のフレーム。③ が「なぜその相集合を採らなかったか」を
@@ -321,12 +328,6 @@ def _run_anchored_sequential(
                 "(FR-335) の僅差帯で結合妥当な経路が 1 つもありません。bic 最良を保持しましたが、"
                 "**採用経路の構造は物理的に疑わしい** — 相集合そのものを見直してください"
             )
-        # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
-        #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
-        onset = choice.onset_frame
-        if onset is not None and onset in choice.unconverged:
-            later = [j for j in seg.frame_indices if j > onset and j not in choice.unconverged]
-            onset = later[0] if later else None
         if onset is not None and seg.right is not None:
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
@@ -367,11 +368,11 @@ def _collect_appearances(
     appearances: list[PhaseAppearance] = []
     seen: set[str] = set()
     for fr in frame_results:
-        if fr.inadmissible:
-            continue  # #290: 「収束せず」のフレームを新相の出現の根拠にしない
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
+            if not fr.phase_usable(nm):
+                continue  # #290: その相 (かフレーム全体) が「収束せず」なら出現の根拠にしない
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue
             seen.add(nm)

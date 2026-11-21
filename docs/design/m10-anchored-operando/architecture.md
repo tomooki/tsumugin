@@ -109,8 +109,8 @@ k* = argmin_k total_bic(k)            # k ∈ [L, R-1]
   `validity_passed` で検める。候補 k ごとに採用経路に入る非許容フレームを数え、**最小数の k だけ**を bic
   で比べる (0 で済む経路があれば非許容な経路は勝てない; 結合ゲートの僅差帯もこの集合に限る)。同一相集合
   区間は許容な方向を優先 (採用方向は `CrossoverChoice.directions` に記録し `assemble_path` はそれに従う)、
-  片方向区間は印だけ付ける。アンカーフレーム自身も検める (サイズと opt-in の validity だけ)。前方/後方パスは
-  非許容の fit を次フレームの warm-start に使わない。採用経路に残った非許容フレームは
+  片方向区間は印だけ付ける。アンカーフレーム自身も検める (サイズと opt-in の validity だけ)。admissibility は経路の
+  選択と印だけを変え、前方/後方パスの fit (warm-start の連鎖) は変えない。採用経路に残った非許容フレームは
   `FrameRietveldResult.inadmissible` (= 「収束せず」) と `CrossoverChoice.unconverged` に載り、
   候補の理由は `CrossoverChoice.rejected` → ledger `m10_segment_choice` → ② `crossovers[].rejected`。
   「収束せず」のフレームは `cell_series`/`fraction_series` (転移推定の入力) から落ち、新相の onset に

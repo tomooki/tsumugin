@@ -652,49 +652,6 @@ def test_moved_frames_exclude_bond_gate_moves():
     assert _moved_frames(inner, 2, 2, 4) == ()
 
 
-def test_pass_does_not_warm_start_from_an_inadmissible_fit():
-    """格子が暴走したフレームの次は、直近の許容な fit から出発する (破綻をパスの残りへ伝えない)。"""
-    from tsumugin.autorietveld.model import AutoRietveldResult
-    from tsumugin.autorietveld.validity import ValidityReport
-    from tsumugin.insitu.anchor.segment import refine_segment_forward
-    from tsumugin.insitu.model import FrameSpec
-
-    seen: dict[int, tuple] = {}
-    runaway = (11.5, 11.5, 11.5, 90.0, 90.0, 90.0)
-
-    def runner(frame, phases, initial_cells):
-        j = int(frame.axis_value)
-        seen[j] = tuple(initial_cells["alpha"])
-        cell = runaway if j == 2 else tuple(initial_cells["alpha"])
-        return AutoRietveldResult(
-            stage_results=(), final_rwp=10.0, final_gof=1.0, refined_cells={"alpha": cell},
-            validity=ValidityReport(passed=True), n_obs=2000, phase_fractions={"alpha": 1.0},
-        )
-
-    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
-    seg = Segment(left=_anchor(1, (ALPHA,), {"alpha": CELL_A}), right=_anchor(4, (ALPHA,), {"alpha": CELL_A}),
-                  frame_indices=(2, 3))
-    refine_segment_forward(seg, frames, runner, cfg=CFG)
-    assert seen[3] == CELL_A  # 暴走した frame 2 の格子 (11.5) から出発しない
-    refine_segment_forward(seg, frames, runner)  # cfg なし = 旧挙動 (引き継ぐ)
-    assert seen[3] == runaway
-
-
-# --- /code-review 第 4 巡 ----------------------------------------------------------------------
-
-def test_failed_fit_does_not_beat_a_converged_inadmissible_fit_in_crossover():
-    """後方 frame 1 が失敗 (bic=inf)、前方 frame 1 が非許容: 失敗を「許容」と数えて inf の経路を採らない。"""
-    inner = [1, 2, 3]
-    seg = _seg(inner)
-    fwd = SegmentPass("forward", {1: _fr(1, 2.0, ("alpha",), size={"alpha": 1.0}),
-                                  2: _one(2, 2.0), 3: _one(3, 2.0)})
-    bwd = SegmentPass("backward", {1: _fr(1, 1.0, ("alpha", "ghost"), failed=True),
-                                   2: _good_two(2, 1.0), 3: _good_two(3, 1.0)})
-    choice = select_crossover(seg, fwd, bwd, CFG)
-    assert choice.total_bic < float("inf")
-    assert choice.crossover_frame == 1 and set(choice.unconverged) == {1}
-    assert choice.forced_frames == ()  # 反対側は失敗 = 使える fit は無かった
-
 
 def test_rwp_per_frame_prefers_converged_over_failed():
     left = _anchor(1, (ALPHA,), {"alpha": CELL_A})
@@ -705,34 +662,6 @@ def test_rwp_per_frame_prefers_converged_over_failed():
     choice = select_crossover(seg, fwd, bwd, CFG)
     assert choice.directions == {2: "forward"} and choice.forced_frames == ()
 
-
-def test_backward_pass_follows_a_decaying_contested_phase():
-    """後方パスで新相が onset へ向けて 1 wt% 未満へ減るのは正当 — 有意性では種付けを据え置かない。"""
-    from tsumugin.autorietveld.model import AutoRietveldResult
-    from tsumugin.autorietveld.validity import ValidityReport
-    from tsumugin.insitu.anchor.segment import refine_segment_backward
-    from tsumugin.insitu.model import FrameSpec
-
-    seen: dict[int, dict] = {}
-    wts = {3: 0.005, 2: 0.002}
-
-    def runner(frame, phases, initial_cells, initial_fractions=None):
-        j = int(frame.axis_value)
-        seen[j] = dict(initial_fractions or {})
-        g = wts[j]
-        return AutoRietveldResult(
-            stage_results=(), final_rwp=10.0, final_gof=1.0,
-            refined_cells={"alpha": CELL_A, "ghost": CELL_G},
-            validity=ValidityReport(passed=True), n_obs=2000,
-            phase_fractions={"alpha": 1.0 - g, "ghost": g},
-            phase_weight_fractions={"alpha": 1.0 - g, "ghost": g},
-            phase_weight_fraction_esd={"alpha": 0.001, "ghost": 0.001},
-        )
-
-    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
-    seg = _seg([2, 3])
-    refine_segment_backward(seg, frames, runner, cfg=CFG)
-    assert seen[2].get("ghost") == pytest.approx(0.005)  # frame 3 (0.5 wt%, 有意でない) から引き継ぐ
 
 
 def test_pass_uses_its_own_anchor_phase_specs():
@@ -761,3 +690,91 @@ def test_oscillation_and_discontinuity_ignore_unconverged_fractions():
     report = flag_nonmonotonic_fraction(seq, "ghost", min_amplitude=0.05, max_turning_points=0)
     assert len(report.fractions) == 5 and report.turning_points == 0
     assert not any("fraction_deviation" in d.reasons for d in detect_discontinuities(seq))
+
+
+# --- /code-review 第 5 巡 ----------------------------------------------------------------------
+
+def test_admissibility_does_not_change_the_fits():
+    """admissibility は経路の選択と印だけを変え、パスの fit (warm-start の連鎖) は変えない。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def run(cfg):
+        calls = []
+
+        def runner(frame, phases, initial_cells):
+            j = int(frame.axis_value)
+            names = tuple(p.phase_name for p in phases)
+            calls.append((j, names, tuple(sorted((k, tuple(v)) for k, v in (initial_cells or {}).items()))))
+            cell = (11.5, 11.5, 11.5, 90.0, 90.0, 90.0) if j == 2 else CELL_A
+            return AutoRietveldResult(
+                stage_results=(), final_rwp=10.0, final_gof=1.0,
+                refined_cells={n: (cell if n == "alpha" else CELL_G) for n in names},
+                validity=ValidityReport(passed=True), n_obs=2000,
+                phase_fractions={n: 1.0 / len(names) for n in names},
+                crystallite_size_nm={n: {"h0": 1.0 if j == 3 else 80.0} for n in names},
+            )
+
+        frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+        run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=_identifier, cfg=cfg,
+                                save_gpx=False)
+        return calls
+
+    assert run(CFG) == run(AnchorConfig(admissibility=False))
+
+
+def test_phase_onset_is_recorded_where_the_appearance_is():
+    """crossover の onset が「収束せず」で送られたとき、送った先を ledger/② に残す (appearances と一致)。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        two = len(names) == 2
+        j = int(frame.axis_value)
+        size = {n: (1.0 if j == 1 and (n == "ghost" or not two) else 80.0) for n in names}
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0 if two else 20.0, final_gof=1.0 if two else 2.0,
+            refined_cells={n: (CELL_A if n == "alpha" else CELL_G) for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fractions={n: 1.0 / len(names) for n in names},
+            phase_weight_fraction_esd={n: 0.01 for n in names},
+            crystallite_size_nm={n: {"h0": v} for n, v in size.items()},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    ledger = Ledger()
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=_identifier,
+                                  ledger=ledger, save_gpx=False)
+    (row,) = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
+    assert row["onset_frame"] == 1 and row["phase_onset_frame"] == 2
+    assert [a.frame_index for a in res.appearances if a.phase_name == "ghost"] == [2]
+
+
+def test_appearance_ignores_violations_of_other_phases():
+    """別の相の違反 (少数相が有意でない) では、新相の出現を遅らせない。"""
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+
+    other = dataclasses.replace(_good_two(1), inadmissible=("size:alpha=2nm<5nm",))
+    own = dataclasses.replace(_good_two(1), inadmissible=("size:ghost=2nm<5nm",))
+    assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), other, _good_two(2)), (),
+                                                        frozenset({"alpha"}), {})] == [1]
+    assert [a.frame_index for a in _collect_appearances((_one(0, 1.0), own, _good_two(2)), (),
+                                                        frozenset({"alpha"}), {})] == [2]
+
+
+def test_discontinuity_uses_nearest_converged_neighbours():
+    """近傍が「収束せず」なら最寄りの収束フレームと比べる (隣の非収束で本物の跳びを見逃さない)。"""
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.repair import detect_discontinuities
+
+    def two(j, g, bad=False):
+        fr = dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
+        return dataclasses.replace(fr, inadmissible=("size:ghost=2nm<5nm",)) if bad else fr
+
+    seq = SequentialRietveldResult(frames=(two(0, 0.1), two(1, 0.1, True), two(2, 0.6), two(3, 0.1)))
+    flagged = {d.frame_index for d in detect_discontinuities(seq) if "fraction_deviation" in d.reasons}
+    assert flagged == {2}
