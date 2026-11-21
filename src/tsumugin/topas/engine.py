@@ -1050,7 +1050,7 @@ def _fraction_scale_name(doc: TopasDocument, phase_name: str) -> str:
 
 def _blank_diverged_offsets(
     doc: TopasDocument,
-    diverged: "frozenset[str] | set[str]",
+    diverged_names: "frozenset[str] | set[str]",
     cell_strain: "dict[str, dict[str, float]]",
     cell_strain_esd: "dict[str, dict[str, float]]",
     displacement: "tuple[float | None, ...]",
@@ -1062,21 +1062,21 @@ def _blank_diverged_offsets(
     """
     lost: list[str] = []
     values, esds = list(displacement), list(displacement_esd)
-    if not diverged:
+    if not diverged_names:
         return tuple(values), tuple(esds), lost
     for index, hist in enumerate(doc.histograms):
         for phase_name, terms in hist.phase_terms.items():
             for axis, eps in (terms.cell_strain or {}).items():
                 key = f"{axis}_h{index}"
                 # 最後の run で発散した ε は記録ごと落ちる (値が非有限) — 欠けでなく発散 (null) として載せる
-                if eps.name in diverged:
+                if eps.name in diverged_names:
                     cell_strain.setdefault(phase_name, {})[key] = math.nan
                     cell_strain_esd.get(phase_name, {}).pop(key, None)
                     lost.append(f"{phase_name}.cell_strain.{key}")
         if (
             index < len(values)
             and values[index] is not None
-            and cell_displacement_name(index) in diverged
+            and cell_displacement_name(index) in diverged_names
         ):
             values[index], esds[index] = math.nan, None
             lost.append(f"h{index}.cell_displacement_mm")
@@ -1139,7 +1139,7 @@ def _diverged_value_warnings(
 
 def _blank_diverged_structure(
     doc: TopasDocument,
-    diverged: "set[str] | frozenset[str]",
+    diverged_names: "set[str] | frozenset[str]",
     refined_cells: "dict[str, tuple[float, ...]]",
     atom_coords: "dict[str, dict[str, CoordTriple]]",
     atom_occupancy: "dict[str, dict[str, float]]",
@@ -1154,21 +1154,21 @@ def _blank_diverged_structure(
       位置の組・joint の共有 prm) — 式が発散した名前を含む値
     - サイト対称の結束 (``coord_ties``) の従属軸 (主軸が発散したら) と、参照の格子軸 (``b =Get(a);``)
     """
-    if not diverged:
+    if not diverged_names:
         return
     _, shared = _shared_prm_plan(doc.phases, share=len(doc.histograms) > 1)
     _, grouped = _group_prm_plan(doc.phases)
     expressions = {**shared, **grouped}
 
     def uses_lost(expr: "str | None") -> bool:
-        return expr is not None and bool(set(re.findall(r"[A-Za-z_]\w*", expr)) & diverged)
+        return expr is not None and bool(set(re.findall(r"[A-Za-z_]\w*", expr)) & diverged_names)
 
     def lost(phase_name: str, key: str, own_name: str, param: "Param | None" = None) -> bool:
         # 個別の名前 (明示の ``Param.name`` が勝つ — 描画と同じ)・組/持ち上げの式・値そのものが参照の式
         #   (``=<式>;``) のどれかが発散した名前を使う
         own = (param.name if param is not None and param.name else None) or own_name
         return (
-            own in diverged
+            own in diverged_names
             or uses_lost(expressions.get((phase_name, key)))
             or (param is not None and param.is_reference and uses_lost(param.expression))
         )

@@ -54,6 +54,8 @@ __all__ = [
 
 _RAW_PREFIX = "ycalc_"
 _FIT_NAME = "fit_h{index}.txt"
+#: 成果物の中に書く精密化後の CIF の名前の接頭辞 (``refined_<相>[-<数>].cif``)。
+_CIF_STEM = "refined_"
 
 
 # ---------------------------------------------------------------- 計算パターン
@@ -178,7 +180,11 @@ _FIT_COLUMNS = ("x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase")
 #: TOPAS 経路が書く精密化後の CIF の先頭の注釈 (書き手の印)。
 OWN_CIF_MARK = "# tsumugin: refined structure from TOPAS (#294)"
 #: この書き手が成果物の中に書くファイルの名前の形 (`_FIT_NAME` / ``refined_<相>[-<数>].cif``)。
-_OWN_NAME = re.compile(r"fit_h\d+\.txt|refined_.*\.cif", re.IGNORECASE)
+_OWN_NAME = re.compile(
+    re.escape(_FIT_NAME).replace(re.escape("{index}"), r"\d+")
+    + "|" + re.escape(_CIF_STEM) + r".*\.cif",
+    re.IGNORECASE,
+)
 
 
 def is_own_output(path: "str | Path") -> bool:
@@ -584,7 +590,7 @@ def export_refined_cifs(
                     comment=OWN_CIF_MARK,
                 )
 
-            stem = f"refined_{name}" if in_project else name
+            stem = f"{_CIF_STEM}{name}" if in_project else name
             if in_project:
                 # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
                 #   (古い run の同じ相の CIF が新しい INP/.out の横に残らない)。ただし**この run の

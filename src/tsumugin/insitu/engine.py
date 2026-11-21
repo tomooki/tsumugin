@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 from ..reference.model import ReferencePhase
 from ..sequential.changepoint import ChangepointConfig, detect_changepoint
 from ..store.ledger import Ledger
+from ..autorietveld.model import is_finite_cell
 from ._warmstart import call_runner, finite_cells, runner_accepts_initial_fractions
 from .charge import alkali_fields, plan_frame_constraint
 from .model import (
@@ -532,8 +533,8 @@ def _best_established_cell(
         if fr.refine_failed:
             continue
         frac = float(fr.phase_fractions.get(phase_name, 0.0))
-        cell = finite_cells(fr.refined_cells).get(phase_name)  # 発散した格子は確立セルにしない
-        if cell is not None and frac > best_frac:
+        cell = fr.refined_cells.get(phase_name)
+        if is_finite_cell(cell) and frac > best_frac:  # 発散した格子は確立セルにしない
             best_frac = frac
             best_cell = cell
     return best_cell

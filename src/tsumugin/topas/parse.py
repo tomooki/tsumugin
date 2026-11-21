@@ -94,8 +94,6 @@ _RECORD_SHAPES: "dict[str, tuple[int, bool]]" = {
     "cell_displacement": (1, True),
     "hist_rwp": (1, False),
 }
-#: esd の列を持たない (値だけの) ``Out`` の記録。
-_VALUE_ONLY_RECORDS = frozenset(name for name, (_, esd) in _RECORD_SHAPES.items() if not esd)
 
 
 def parse_records(text: str) -> TopasRecords:
@@ -127,31 +125,16 @@ def parse_records(text: str) -> TopasRecords:
             if value is not None:
                 scalars[name] = value
             continue
-        # 末尾の数値列を (値, esd) とみなし、その手前をキーとする。
+        # 【未知の記録】: 末尾の数値列を (値, esd) とみなし、その手前をキーとする (既知の記録は上の
+        #   欄の数で読む; 非有限の値・esd の扱いもそちら)。
         numeric_tail: list[float] = []
-        # esd の列を持つ記録 (書式は `inp` の ``Out(…, "…%.8f", "\t%.8f\n")``) だけ — 値だけの記録
-        #   (``occ_unrefined`` 等) の末尾の非有限は値であり、手前の数字はラベル (``A/1``) である
-        nonfinite_esd = (
-            name not in _VALUE_ONLY_RECORDS
-            and len(rest) >= 3
-            and is_nonfinite_token(rest[-1])
-            and _to_float(rest[-2]) is not None
-        )
-        if nonfinite_esd:
-            # 【値は有限・esd だけ非有限】 (特異な行列で TOPAS が esd を ``-nan(ind)`` と書く): 記録を
-            #   落とさない — 値は精密化された。esd は「無い」(None) として返す
-            rest = rest[:-1]
         while rest and (parsed := _to_float(rest[-1])) is not None:
             numeric_tail.insert(0, parsed)
             rest = rest[:-1]
         if not rest or not numeric_tail:
             continue
-        if name not in _VALUE_ONLY_RECORDS and is_nonfinite_token(rest[-1]):
-            # 【値が非有限・esd は有限】: 末尾の数値は esd であって値でない — 非有限の値をキーへ畳んで
-            #   別の名前の記録 (``PhA/-nan(ind)`` = esd) を作らない。値の無い記録として落とす
-            continue
         key = "/".join(rest)
-        esd = numeric_tail[1] if len(numeric_tail) > 1 and not nonfinite_esd else None
+        esd = numeric_tail[1] if len(numeric_tail) > 1 else None
         keyed.setdefault(name, {})[key] = (numeric_tail[0], esd)
     return TopasRecords(scalars=scalars, keyed=keyed)
 

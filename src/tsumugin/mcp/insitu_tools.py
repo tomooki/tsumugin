@@ -306,11 +306,9 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
     # 【null は NaN に戻す】 (`_json.nan_if_none`): 書き出し (`seq_result_to_dict`) は決まっていない値
     #   (発散した TOPAS の NaN, #294) を null にする。落とすと読み手の ``.get(name, 0.0)`` が 0 と読み、
     #   分率の振動・不連続の検査が「0 への落ち込み」を見る (NaN なら検査側が飛ばす)
-    undetermined = nan_if_none
-
     for fd in d.get("frames", []):  # type: ignore[union-attr]
         cells = {
-            name: tuple(undetermined(x) for x in cell)
+            name: tuple(nan_if_none(x) for x in cell)
             for name, cell in (fd.get("refined_cells") or {}).items()
         }
         frames.append(
@@ -322,12 +320,12 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 gof=float(fd["gof"]) if fd.get("gof") is not None else float("inf"),
                 refined_cells=cells,
                 phase_fractions={
-                    k: undetermined(v) for k, v in (fd.get("phase_fractions") or {}).items()
+                    k: nan_if_none(v) for k, v in (fd.get("phase_fractions") or {}).items()
                 },
                 phase_names=tuple(fd.get("phase_names", ())),
                 refine_failed=bool(fd.get("refine_failed", False)),
                 phase_weight_fractions={
-                    k: undetermined(v)
+                    k: nan_if_none(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()
                 },
                 gpx_path=str(fd.get("gpx_path", "") or ""),
