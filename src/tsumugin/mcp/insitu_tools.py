@@ -877,9 +877,10 @@ def sequential_rietveld(
           受ける: ``refine_displacement: false`` + ``entry_displacement_mm`` = 代表フレームの
           ``auto_rietveld(backend="topas")`` の ``hist_cell_displacement_mm[0]``、全層 ``mu_cm`` =
           ``hist_cell_layer_mu[0][k].mu_cm`` (他の µ の指定は外す)。そうでなければ error dict。
-          **相の出入りする系列**では電極層の ``phases`` に系列の全相を書く — 各フレームではその相集合に
-          いる相だけに補正が掛かる (#289)。層の相と ``initial_phases`` の全相名は一致させる (層に無い相・
-          相に無い層の相はどちらも error dict)。``phase_id`` (自動同定) とは併用できない (自動で入る相を
+          層の相と ``initial_phases`` の全相名は一致させる (層に無い相・相に無い層の相はどちらも error dict)。
+          本ツールは全フレームで ``initial_phases`` を精密化する (相集合は変わらない)。**相の出入りする系列**
+          (フレームごとに相集合が変わる, #289) は ``anchored_sequential`` で回す — 電極層に系列の全相を書けば
+          各フレームの相集合だけに補正が掛かる。``phase_id`` (自動同定) とは併用できない (自動で入る相を
           層に書けない)。``entry_displacement_mm`` の箱は透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す) / 反射 ±2 mm (#295)
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。

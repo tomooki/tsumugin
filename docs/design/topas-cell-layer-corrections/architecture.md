@@ -356,7 +356,7 @@ Cu (Fm-3m)・Mo Kα1 の合成 INP を計算のみ (`iters 0`) で回し、`Out_
   `initial_phases` の名前) に対して作る時点で検める (`insitu.engine.check_series_layer_phases`)。
   逆向き (系列の相がどの層にも属さない) も同じ時点で止める。`restricted_to` は相の減る層の µ が直接指定で
   なければ止める (残った相から µ を解き直すと相集合で強度補正が動く)。M9 の自動同定 (`phase_id`) は
-  入る相を事前に層へ書けないので ② で `cell_layers` との併用を拒否する。
+  入る相を事前に層へ書けないので `cell_layers` との併用を拒否する (① `run_sequential_rietveld` の入口で ValueError、② はそれを error dict に縮退)。
 - §7.1-2 の許容は 1e-8 でなく**相対 1e-4**: ピーク頂点には隣の反射の裾 (別の係数が掛かる) が相対 1e-5 ほど重なる
   (scale を 1e4 倍しても同じ値 = 丸めではない)。符号・µ・厚みの取り違えは桁で外れる (変異実証済み)。
 - §7.2 の証人の**合成版**を tc.exe で回した (`tests/topas/test_cell_layers_tc.py`): Cu 箔の格子を固定して s₀ を

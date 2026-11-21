@@ -53,7 +53,6 @@ __all__ = [
     "check_cell_layer_specs",
     "check_cell_layer_stages",
     "displacement_box_problem",
-    "layer_phase_mismatch",
     "layer_phase_problems",
 ]
 
@@ -98,9 +97,8 @@ def layer_phase_mismatch(
     :param allowed: 層に書いてよい相 (層の相がこの外なら「存在しない相」= 綴り違い)
     :param required: どれかの層に属していなければならない相 (既定 = ``allowed`` 全部)
 
-    単発の入口 (`check_cell_layer_specs`, フレームの相 = allowed = required) と系列の入口
-    (`insitu.engine.check_series_layer_phases`, 系列の全相) が共有する — 同じ規則を 2 か所に書いて
-    片方だけ直る事故を避ける。
+    `layer_phase_problems` の本体。単発の入口 (`check_cell_layer_specs`, フレームの相) と系列の入口
+    (`insitu.engine.check_series_layer_phases`, 系列の全相) は `layer_phase_problems` 経由でこれを共有する。
     """
     names = set(allowed)
     needed = names if required is None else set(required)
@@ -454,8 +452,9 @@ def cell_displacements_from_records(
     """``results.txt`` の ``cell_displacement`` レコード → (値, esd) をヒストグラム順に。
 
     層を持たないヒストグラムは None。固定 (解放していない) s₀ の esd は TOPAS が書かないので None
-    (``Out`` は固定値の esd を 0 で書くので、0 以下は None に読む — 0.0 を捏造しない)。層があるのに値が
-    無ければ None (欠けを 0 と読ませない)。
+    (``Out`` は固定値の esd を 0 で書くので、0 以下は None に読む — 0.0 を捏造しない)。層があるのに
+    レコードが無い (受理した段が無い = 固定のまま) なら、INP に書いた出発値 (`CellLayerStack.refine_bounds`
+    で箱の内へ寄せた値) を esd None で返す — 精密化値ではない。
     """
     rows = keyed.get("cell_displacement", {})
     values: list[float | None] = []

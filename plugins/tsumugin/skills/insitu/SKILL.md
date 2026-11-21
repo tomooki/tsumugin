@@ -301,7 +301,8 @@ LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm"
    (目付量・充填率・プリセット・`pore_fill`・`additives` は外す)
 3. そのスタックを `instrument.cell_layers` に入れて系列を回す。s₀ や µ をフレームごとに解き直す指定は
    error で止まる (変位は格子と、µ は相分率の変化と区別できなくなる)
-4. **相の出入りする系列** (#289): 電極層の `phases` には**系列に出てくる全相**を書く (例
+4. **相の出入りする系列** (#289, `anchored_sequential` で回す — `sequential_rietveld` は全フレームで
+   `initial_phases` を精密化するので相集合は変わらない): 電極層の `phases` には**系列に出てくる全相**を書く (例
    `["mono", "cubic", "tetra"]`)。各フレームではそのフレームの相集合にいる相だけに補正が掛かる
    (相集合ごとに `cell_layers` を書き分けない)。層に書いてよいのは `phases` ∪ `base_phases`
    (`anchored_sequential`) / `initial_phases` (`sequential_rietveld`) の相、層に**必須**なのは実際に精密化される
