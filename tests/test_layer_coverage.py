@@ -537,6 +537,14 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "相ごとの装置プロファイル U,V,W,X,Y (GSAS の語彙と単位, #294, TOPAS のみ)。TOPAS は TCHZ を"
         "相ごとに持つので、相で値が違うときは `hist_profile` に U..Y が載らずここにしか無い",
     ),
+    "phase_profile_refined": (
+        "phase_profile_refined",
+        "`phase_profile` の解放の印 (#294)。相ごとの値が精密化値か固定した種かを区別する",
+    ),
+    "phase_profile_esd": (
+        "phase_profile_esd",
+        "`phase_profile` の esd (#294; >0 / null)。esd を伴わない精密化値は出版できない",
+    ),
     "fit_pattern_paths": (
         "fit_pattern_paths",
         "計算パターン (Ycalc と相ごとの寄与) のファイル (ヒストグラム順, #294, TOPAS のみ)。fit の図"

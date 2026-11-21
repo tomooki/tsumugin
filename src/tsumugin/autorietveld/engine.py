@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import contextlib
 import math
-import os
 import shutil
 import tempfile
 import warnings
@@ -30,7 +29,7 @@ from .._json import finite_or_none
 from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
 from ..gpxstore import read_manifest
 from ..gpxstore import record_artifact as _record_artifact
-from ..gpxstore import publish_unique as _publish_unique  # TOPAS の CIF の書き出しと共有
+from ..gpxstore import publish_written as _publish_written  # TOPAS の CIF の書き出しと共有
 from ..gpxstore import unique_path as _unique_path
 from ..store import Ledger
 from .absorption import apply_absorption_correction
@@ -4093,23 +4092,14 @@ def _export_refined_cifs(g2phases, directory: str, ledger) -> dict[str, str]:
         ledger.append("m7_cif_export_error", {"phase": None, "error": repr(exc)[:200]})
         return exported
     for ph in g2phases:
-        tmp: Path | None = None
         try:
             # 一時ファイル (書き手ごとに一意) に書き終えてから、上書きしない名前を原子的に確保して
             #   移す (書きかけの CIF・確保しただけの空ファイルを正規の名前で残さない; 並行する fit が
-            #   共有する置き場所で上書きし合わない — TOPAS と共有の `gpxstore.publish_unique`)。
-            fd, tmp_name = tempfile.mkstemp(prefix=".refined-", suffix=".cif.partial", dir=out_dir)
-            os.close(fd)
-            tmp = Path(tmp_name)
-            ph.export_CIF(str(tmp))
-            exported[ph.name] = str(_publish_unique(tmp, out_dir, ph.name, ".cif"))
+            #   共有する置き場所で上書きし合わない — TOPAS と共有の `gpxstore.publish_written`)。
+            path = _publish_written(lambda tmp, ph=ph: ph.export_CIF(str(tmp)), out_dir, ph.name, ".cif")
+            exported[ph.name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             ledger.append("m7_cif_export_error", {"phase": ph.name, "error": repr(exc)[:200]})
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
     return exported
 
 

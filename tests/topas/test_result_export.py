@@ -262,6 +262,69 @@ def test_a_released_value_topas_did_not_report_finitely_is_nan_not_the_seed(
     assert profile["U"] == pytest.approx(_PROFILE_REFINED["pku0_PbSO4"] / GSAS_SIGMA_TO_TCHZ)
 
 
+def test_per_phase_profiles_carry_their_release_flags_and_esds(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """相で値が違うと相ごとの値は phase_profile にしか無い — 解放の印と esd も同じ配置で返す。"""
+    fake_tc([(30.0, {}), (20.0, {"pku0_A": 0.001, "pku0_B": 0.004})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="A"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="B")],
+        recipe=_PROFILE_STAGES[:2], keep_project=str(tmp_path / "proj"),
+    )
+    assert result.phase_profile_refined["A"]["h0"]["U"] is True
+    assert result.phase_profile_esd["A"]["h0"]["U"] == pytest.approx(0.001 / GSAS_SIGMA_TO_TCHZ)
+
+
+def test_a_later_stage_without_a_run_does_not_make_earlier_values_look_diverged(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """run の無い段が (rwp=inf 同士で) 受理されて解放の印だけ増えても、どの run も精密化して
+    いない項を「発散した」と読まない (プロファイルは最後に受理した run の文書から読む)。"""
+    from tsumugin.errors import TopasRunError
+
+    calls = []
+
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        calls.append(inp_text)
+        if len(calls) == 2:
+            raise TopasRunError("Abnormal program termination.")
+
+        class R:
+            pass
+
+        run = R()
+        # 1 段目は指標が読めない (rwp=inf) が run はある → 受理され best_out になる
+        run.out_text = _fake_out(inp_text, float("inf"), {}).replace("r_wp inf", "r_wp nan")
+        run.results_text = ""
+        run.stdout = ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES[:2])
+    assert len(calls) == 2
+    assert not math.isnan(result.hist_profile[0]["U"]), "run の無い段の解放を発散と読んだ"
+    assert result.hist_profile_refined[0]["U"] is False
+
+
+def test_exported_cifs_are_readable_by_others_not_owner_only(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """一時ファイルを mkstemp (0600) で作ると移した CIF も 0600 になる — 普通に作って umask に従う。"""
+    import os
+    import stat
+
+    fake_tc([(30.0, {})])
+    out_dir = tmp_path / "cifs"
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES[:1],
+                  export_cif_dir=str(out_dir))
+    probe = out_dir / "probe.txt"
+    probe.write_text("x", encoding="ascii")  # この環境で普通に作ったファイルの権限
+    mode = stat.S_IMODE(os.stat(result.exported_cifs["PbSO4"]).st_mode)
+    assert mode == stat.S_IMODE(os.stat(probe).st_mode)
+
+
 def test_a_diverged_crystallite_size_is_nan_not_the_seed(
     fake_tc, synthetic_cif, synthetic_data, tmp_path
 ):
@@ -301,9 +364,9 @@ def test_phases_that_diverged_alike_still_share_the_finite_terms():
         carried_values={"pku0_S": 0.02},  # 受理した段の .out から持ち越した値 (`topas.carry`)
     )
     # u だけ有限の精密化値、他の解放した項は .out に有限値が無い (nan)
-    profiles, _, _, _ = profile_maps(doc, "r_wp 5\n pku0_S 0.02`_0.001\n")
-    assert profiles[0]["U"] == pytest.approx(0.02 / GSAS_SIGMA_TO_TCHZ)
-    assert math.isnan(profiles[0]["W"])
+    profiles = profile_maps(doc, named_refined_esds_from_out("r_wp 5\n pku0_S 0.02`_0.001\n"))
+    assert profiles.hist_profile[0]["U"] == pytest.approx(0.02 / GSAS_SIGMA_TO_TCHZ)
+    assert math.isnan(profiles.hist_profile[0]["W"])
 
 
 def test_cif_cells_come_only_from_this_fit_not_the_fallbacks():
@@ -800,10 +863,10 @@ def test_a_phase_without_tchz_keeps_the_others_out_of_hist_profile():
             TopasPhase(phase_name="B", space_group="Pm-3m", cell=cell),
         ),
     )
-    profiles, _, _, per_phase = profile_maps(doc, "")
-    assert "U" not in profiles[0]
-    assert per_phase["A"]["h0"]["U"] == pytest.approx(0.01 / GSAS_SIGMA_TO_TCHZ)
-    assert "B" not in per_phase
+    profiles = profile_maps(doc, None)
+    assert "U" not in profiles.hist_profile[0]
+    assert profiles.phase_profile["A"]["h0"]["U"] == pytest.approx(0.01 / GSAS_SIGMA_TO_TCHZ)
+    assert "B" not in profiles.phase_profile
 
 
 def test_no_cif_is_built_when_nothing_is_saved(

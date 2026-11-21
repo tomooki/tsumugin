@@ -210,6 +210,18 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             }
             for phase, per_hist in (result.phase_profile or {}).items()
         },
+        # 同じ配置の解放の印と esd (esd は >0 / null。null は「決まっていない」— 0 を捏造しない)
+        "phase_profile_refined": {
+            phase: {hkey: {k: bool(v) for k, v in flags.items()} for hkey, flags in per_hist.items()}
+            for phase, per_hist in (result.phase_profile_refined or {}).items()
+        },
+        "phase_profile_esd": {
+            phase: {
+                hkey: {k: finite_or_none(v) if v is not None else None for k, v in esds.items()}
+                for hkey, esds in per_hist.items()
+            }
+            for phase, per_hist in (result.phase_profile_esd or {}).items()
+        },
         # 【精密化後の構造と計算パターン (#294)】: 相名 → CIF パス / ヒストグラム順の Ycalc ファイル
         #   (見出し付きタブ区切り: x, yobs, ycalc, ydiff, weight, ycalc_nonphase, ycalc[相]…)。
         #   ① にあっても ② に無ければ ③ は受け取れない。空 = 書き出していない (保存しない解析等)。

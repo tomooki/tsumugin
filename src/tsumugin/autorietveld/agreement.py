@@ -586,11 +586,12 @@ def _profile_items(
             # 【解放の非対称】: 片方だけが解放した項は「凍結していた」であって
             #   「試したが決まらなかった」ではない。区別できるのは解放フラグがあるからで、
             #   esd の有無だけでは同じに見える。
-            #   値が無い (発散して NaN) 項は比較不能のまま — 解放の非対称と読まない。
+            #   値が無い (発散して NaN) 項は比較不能のまま — 解放の非対称と読まない
+            #   (他の理由の比較不能 — 片方だけ esd 0.0 等 — は従来どおり非対称の判定に回す)。
             if (
                 bool(ra.get(key, False)) != bool(rb.get(key, False))
                 and not is_agreement(item.verdict)
-                and item.verdict != INCOMPARABLE
+                and math.isfinite(x) and math.isfinite(y)
             ):
                 out.append(
                     ParameterAgreement(

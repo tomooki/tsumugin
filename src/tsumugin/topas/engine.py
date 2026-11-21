@@ -84,7 +84,7 @@ from .instrument import check_histogram_specs_supported, histogram_to_topas
 from .parse import (
     TopasRecords,
     limit_hits_from_out,
-    named_refined_values_from_out,
+    named_refined_esds_from_out,
     parse_out_metrics,
     parse_records,
     refined_values_from_out,
@@ -92,6 +92,7 @@ from .parse import (
 from .result_export import (
     collect_pattern_outputs,
     discard_pattern_outputs,
+    diverged,
     export_refined_cifs,
     profile_maps,
     source_symops,
@@ -614,6 +615,7 @@ def run_topas_rietveld(
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
+        best_doc: "TopasDocument | None" = None  # その run を描いた文書 (の持ち越し後)
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
         for index, stage in enumerate(stages):
             before = doc
@@ -665,6 +667,7 @@ def run_topas_rietveld(
                     best_stage = index  # この段の Ycalc を最後にまとめる (段番号付きの名前)
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
+                    best_doc = doc
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
@@ -881,10 +884,13 @@ def run_topas_rietveld(
         #   常にこの run のファイルだけを指す。
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
-        preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, best_out)
-        hist_profile, hist_profile_refined, hist_profile_esd, phase_profile = profile_maps(
-            doc, best_out
-        )
+        # 【プロファイル・系列の固定値は最後に受理した run の文書から】: その後の段が run 無しで
+        #   受理される (rwp=inf 同士) と文書に解放の印だけが増える — それを best_out (前の run) と
+        #   突き合わせると、どの run も精密化していない項を「発散した」と読む。.out の走査は 1 回。
+        refined_esds = named_refined_esds_from_out(best_out) if best_out else None
+        fitted_doc = best_doc if best_doc is not None else doc
+        preferred_orientation, crystallite_size_nm = _series_fixed_values(fitted_doc, refined_esds)
+        profiles = profile_maps(fitted_doc, refined_esds)
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(
             records.keyed, len(histograms), histograms
@@ -917,7 +923,7 @@ def run_topas_rietveld(
             atom_uiso_esd=atom_uiso_esd,
             cell_strain=cell_strain,
             cell_strain_esd=cell_strain_esd,
-            hist_profile=hist_profile,
+            hist_profile=profiles.hist_profile,
             atom_multiplicity={
                 phase.phase_name: dict(phase.site_multiplicity) for phase in doc.phases
             },
@@ -933,9 +939,11 @@ def run_topas_rietveld(
             hist_cell_displacement_mm=cell_displacement if has_layers else (),
             hist_cell_displacement_esd=cell_displacement_esd if has_layers else (),
             hist_cell_layer_mu=cell_report.layer_mu if has_layers else (),
-            hist_profile_refined=hist_profile_refined,
-            hist_profile_esd=hist_profile_esd,
-            phase_profile=phase_profile,
+            hist_profile_refined=profiles.hist_profile_refined,
+            hist_profile_esd=profiles.hist_profile_esd,
+            phase_profile=profiles.phase_profile,
+            phase_profile_refined=profiles.phase_profile_refined,
+            phase_profile_esd=profiles.phase_profile_esd,
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
         )
@@ -981,7 +989,9 @@ _PO_EXPANDED_LINE = re.compile(
 )
 
 
-def _series_fixed_values(doc: TopasDocument, out_text: str = "") -> "tuple[dict, dict]":
+def _series_fixed_values(
+    doc: TopasDocument, refined: "Mapping[str, float | None] | None" = None
+) -> "tuple[dict, dict]":
     """系列で固定する量の値 (#249): ``(preferred_orientation, crystallite_size_nm)``。
 
     代表フレームの結果をそのまま系列の固定値へ渡せるよう、入力 (`PhaseSpec.fixed_preferred_orientation`
@@ -992,13 +1002,13 @@ def _series_fixed_values(doc: TopasDocument, out_text: str = "") -> "tuple[dict,
     - 選択配向: 係数展開形の行 (`topas.carry` が精密化値で書き換えたもの)。短い形 (係数が一度も
       持ち越されていない) は載せない — 値が無いものを 0 と報告しない
     - 結晶子サイズ [nm]: ``CS_L`` の値 (持ち越し値が優先)。解放したのに最後に受理した run の
-      ``.out`` に有限の精密化値が無い (TOPAS が nan を書いた) ときは NaN — 持ち越しは非有限を
-      拾わないので文書に残る前の値を「精密化値」と名乗らない (`result_export.profile_maps` と同じ)
+      ``.out`` に有限の精密化値が無い (TOPAS が nan を書いた) ときは NaN (`result_export.diverged` —
+      `profile_maps` と同じ規則)
 
-    :param out_text: 最後に受理した run の ``.out`` ("" = 受理した run が無い)
+    :param refined: 最後に受理した run の ``.out`` の `named_refined_esds_from_out` (None = 受理した
+        run が無い)
     """
     carried = doc.carried_values
-    refined_finite = named_refined_values_from_out(out_text) if out_text else {}
     orientation: dict[str, dict[str, dict[str, object]]] = {}
     size: dict[str, dict[str, float]] = {}
     for index, hist in enumerate(doc.histograms):
@@ -1006,7 +1016,7 @@ def _series_fixed_values(doc: TopasDocument, out_text: str = "") -> "tuple[dict,
             if terms.size_lorentzian is not None:
                 param = terms.size_lorentzian
                 value = carried.get(param.name, param.value) if param.name else param.value
-                if param.refine and param.name and out_text and param.name not in refined_finite:
+                if param.name and diverged(param.name, param.refine, refined):
                     value = math.nan
                 size.setdefault(phase_name, {})[f"h{index}"] = float(value)
             for line in terms.extras:

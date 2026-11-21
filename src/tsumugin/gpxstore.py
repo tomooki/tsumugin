@@ -28,7 +28,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -134,11 +134,49 @@ def publish_unique(tmp: "str | Path", directory: "str | Path", stem: str, suffix
     """
     candidate = claim_unique_path(directory, stem, suffix)
     try:
-        Path(tmp).replace(candidate)
+        _replace_with_retry(Path(tmp), candidate)
     except BaseException:
         candidate.unlink(missing_ok=True)
         raise
     return candidate
+
+
+def _replace_with_retry(source: Path, target: Path, attempts: int = 5) -> None:
+    """``source`` を ``target`` へ移す。Windows でウイルス対策・索引付けが作ったばかりの ``target``
+    を一瞬開いている間の ``PermissionError`` は、少し待って試し直す (書き終えたファイルを失わない)。"""
+    for attempt in range(attempts):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def publish_written(
+    write: "Callable[[Path], object]", directory: "str | Path", stem: str, suffix: str
+) -> Path:
+    """``write(一時パス)`` で書き、`publish_unique` で上書きしない名前へ移して返す (両エンジンの
+    ``export_cif_dir`` の書き出しが共有する唯一の手順)。
+
+    一時名は書き手ごとに一意 (並行する fit と取り合わない)。``tempfile.mkstemp`` は使わない —
+    作るファイルが 0600 になり、移した後の CIF を同じ計算機の他の利用者・別のユーザーで動く
+    下流が読めなくなる (普通に作れば umask に従う)。失敗したら一時ファイルを消して例外を上げる
+    (呼び出し側が ledger に残す)。
+    """
+    import uuid
+
+    tmp = Path(directory) / f".{sanitize_label(stem)}.{uuid.uuid4().hex}{suffix}.partial"
+    try:
+        write(tmp)
+        return publish_unique(tmp, directory, stem, suffix)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 @dataclass(frozen=True)
@@ -656,6 +694,7 @@ __all__ = [
     "candidate_paths",
     "claim_unique_path",
     "publish_unique",
+    "publish_written",
     "unique_path",
     "would_save",
 ]

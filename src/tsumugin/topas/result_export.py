@@ -24,19 +24,21 @@ tc.exe の出力) ので、ここで結果の語彙へ写す。
 from __future__ import annotations
 
 import math
-import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
 from .inp import PhaseHistogramTerms, TopasDocument
 from .instrument import tchz_to_gsas_cw_profile
-from .parse import _NUM, named_refined_esds_from_out
+from .parse import _NUM
 
 __all__ = [
     "collect_pattern_outputs",
+    "ProfileMaps",
     "discard_pattern_outputs",
+    "diverged",
     "export_refined_cifs",
     "profile_maps",
     "source_symops",
@@ -235,34 +237,58 @@ def _tchz_entries(
     return entries
 
 
+def diverged(name: str, free: bool, refined: "Mapping[str, float | None] | None") -> bool:
+    """解放したのに、最後に受理した run の ``.out`` に有限の精密化値が無い (TOPAS が発散値を書いた) か。
+
+    ``refined`` は `parse.named_refined_esds_from_out` の結果 (キー = 有限の精密化値がある名前)。
+    None = 受理した run が無い (判定しない)。持ち越し (#218) は非有限を拾わないので、文書には前の値
+    (種) が残っている — 読み手 (`profile_maps` / `engine._series_fixed_values`) はこれで NaN にし、
+    種を「精密化値」と名乗らない。規則はここ 1 か所。
+    """
+    return free and refined is not None and name not in refined
+
+
+@dataclass(frozen=True)
+class ProfileMaps:
+    """結果のプロファイル欄 (`AutoRietveldResult` の同名の欄へそのまま入る)。"""
+
+    hist_profile: "tuple[dict[str, float], ...]"
+    hist_profile_refined: "tuple[dict[str, bool], ...]"
+    hist_profile_esd: "tuple[dict[str, float | None], ...]"
+    phase_profile: "dict[str, dict[str, dict[str, float]]]"
+    phase_profile_refined: "dict[str, dict[str, dict[str, bool]]]"
+    phase_profile_esd: "dict[str, dict[str, dict[str, float | None]]]"
+
+
 def profile_maps(
-    doc: TopasDocument, out_text: str
-) -> "tuple[tuple[dict[str, float], ...], tuple[dict[str, bool], ...], tuple[dict[str, float | None], ...], dict[str, dict[str, dict[str, float]]]]":
-    """``(hist_profile, hist_profile_refined, hist_profile_esd, phase_profile)`` を返す。
+    doc: TopasDocument, refined: "Mapping[str, float | None] | None"
+) -> ProfileMaps:
+    """装置プロファイルの欄を組む。
 
     ゼロ点 [°2θ] (``prm ze<i>`` か固定の ``th2_offset = 値;``)・軸発散・TCHZ。TOF のゼロ点は
-    載せない (``t0`` は別の量)。値は最終文書 (持ち越し済み) から読む — 解放したものは精密化値、
-    固定したものは固定値。解放の印は最終文書の ``!`` の有無、esd は最後に受理した run の
-    ``.out`` (GSAS と同じ 2 状態: 正の su / ``None``)。ゼロ点の値は系列の固定値
-    (`HistogramSpec.fixed_zero_deg`) へそのまま渡せる単位。
+    載せない (``t0`` は別の量)。値は文書 (持ち越し済み) から読む — 解放したものは精密化値、
+    固定したものは固定値。解放の印は文書の ``!`` の有無、esd は ``refined`` (GSAS と同じ 2 状態:
+    正の su / ``None``)。ゼロ点の値は系列の固定値 (`HistogramSpec.fixed_zero_deg`) へそのまま渡せる単位。
+    **解放したのに有限の精密化値が無い量は NaN** (`diverged`; ② では null)。
 
-    **解放したのに有限の精密化値が無い量は NaN** (② では null): 最後に受理した run の ``.out`` に
-    解放した名前の有限値が無い = TOPAS が発散値 (``nan``) を書いた。持ち越し (#218) は非有限を
-    拾わないので、文書には前の値 (種) が残っている — それを「精密化値」と名乗らない。
-
-    :param out_text: 最後に受理した run の ``.out`` ("" = 受理した run が無い → esd は全て None)
+    :param doc: **最後に受理した run を描いた文書** (の持ち越し後)。後の段が run 無しで受理されて
+        解放の印だけ増えた文書を渡すと、どの run も精密化していない項を「発散した」と読む
+    :param refined: その run の ``.out`` の `named_refined_esds_from_out` (None = 受理した run が無い)
     """
     carried = doc.carried_values
-    esds = named_refined_esds_from_out(out_text) if out_text else {}
+    esds = refined or {}
 
     def value_of(name: str, literal: float, free: bool) -> float:
-        if free and out_text and name not in esds:
+        if diverged(name, free, refined):
             return math.nan
         return float(carried.get(name, literal))
+
     profiles: list[dict[str, float]] = []
     refined_rows: list[dict[str, bool]] = []
     esd_rows: list[dict[str, "float | None"]] = []
     per_phase: dict[str, dict[str, dict[str, float]]] = {}
+    per_phase_refined: dict[str, dict[str, dict[str, bool]]] = {}
+    per_phase_esd: dict[str, dict[str, dict[str, "float | None"]]] = {}
     for index, hist in enumerate(doc.histograms):
         entries: dict[str, "tuple[float, bool, float | None]"] = {}
         for line in hist.preamble:
@@ -294,11 +320,16 @@ def profile_maps(
             )
             for phase in doc.phases
         }
+        hkey = f"h{index}"
         for name, found in phase_entries.items():
             if found:
-                per_phase.setdefault(name, {})[f"h{index}"] = {
-                    k: v for k, (v, _, _) in found.items()
+                # 相ごとの値にも解放の印と esd を付ける (相で値が違うときはここにしか無い —
+                #   値だけでは「精密化値」と「固定した種」を区別できず出版できない)
+                per_phase.setdefault(name, {})[hkey] = {k: v for k, (v, _, _) in found.items()}
+                per_phase_refined.setdefault(name, {})[hkey] = {
+                    k: free for k, (_, free, _) in found.items()
                 }
+                per_phase_esd.setdefault(name, {})[hkey] = {k: e for k, (_, _, e) in found.items()}
         # NaN どうしは等しくないので、比べるときだけ NaN を同じ印にする (同じく発散した相を
         #   「値が違う」と読んで、一致している有限の項まで落とさない)。
         distinct = {
@@ -315,7 +346,14 @@ def profile_maps(
         profiles.append({k: v for k, (v, _, _) in entries.items()})
         refined_rows.append({k: free for k, (_, free, _) in entries.items()})
         esd_rows.append({k: err for k, (_, _, err) in entries.items()})
-    return tuple(profiles), tuple(refined_rows), tuple(esd_rows), per_phase
+    return ProfileMaps(
+        hist_profile=tuple(profiles),
+        hist_profile_refined=tuple(refined_rows),
+        hist_profile_esd=tuple(esd_rows),
+        phase_profile=per_phase,
+        phase_profile_refined=per_phase_refined,
+        phase_profile_esd=per_phase_esd,
+    )
 
 
 # ---------------------------------------------------------------- 精密化後の構造 (CIF)
@@ -359,11 +397,11 @@ def export_refined_cifs(
     「精密化後」と名乗らない)。書き出しの失敗はフィットを落とさない (GSAS 経路と同じ規律; 台帳の
     行は TOPAS の他の行と同じ ``m12_`` 接頭辞 — GSAS は ``m7_cif_export_error``)。
     """
-    import tempfile
+    import uuid
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import candidate_paths, publish_unique
+    from ..gpxstore import candidate_paths, publish_written
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -416,27 +454,27 @@ def export_refined_cifs(
                 # 精密化と同じ供給元 (`engine._build_document` も `source_symops` を使う)。
                 symops=source_symops(source)[1],
             )
-            # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)。一時名は
-            #   書き手ごとに一意 (並行して同じ置き場所へ書く fit と取り合わない)。
-            fd, tmp_name = tempfile.mkstemp(prefix=".refined-", suffix=".cif.partial", dir=out_dir)
-            os.close(fd)
-            tmp = Path(tmp_name)
-            write_gsas_cif(structure, tmp, phase_name=name)
+            def write(target: Path, structure=structure, name=name) -> None:
+                write_gsas_cif(structure, target, phase_name=name)
+
             if overwrite:
                 # 成果物の中: 名前は相で決まる。同じプロジェクトを回し直したら上書きする
                 #   (古い run の同じ相の CIF が新しい INP/.out の横に残らない)。ただし**この run の
                 #   別の相**と同じ名前に畳まれたら (`sanitize_label` の切り詰め・大文字小文字だけの
                 #   違い — Windows は区別しない) ``-1`` … を付ける (別の相の CIF を上書きしない)。
+                #   一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)。
                 path = next(
                     candidate
                     for candidate in candidate_paths(out_dir, f"{stem_prefix}{name}", ".cif")
                     if candidate.name.lower() not in used
                 )
+                tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.partial")
+                write(tmp)
                 tmp.replace(path)
                 used.add(path.name.lower())
             else:
-                # 名前は書き終えてから原子的に確保する (並行する fit と上書きし合わない; GSAS と共有)
-                path = publish_unique(tmp, out_dir, f"{stem_prefix}{name}", ".cif")
+                # 書き終えてから名前を原子的に確保して移す (並行する fit と上書きし合わない; GSAS と共有)
+                path = publish_written(write, out_dir, f"{stem_prefix}{name}", ".cif")
             exported[name] = str(path)
         except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
             fail(name, f"{type(exc).__name__}: {exc}")
