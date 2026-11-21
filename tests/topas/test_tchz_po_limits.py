@@ -379,3 +379,33 @@ def test_failed_stage_is_reported_in_validity_warnings(monkeypatch, synthetic_ci
     assert result.stage_results[1].revert_reason == "error"
     joined = "\n".join(result.validity.warnings)
     assert "S1" in joined and "Abnormal program termination" in joined, result.validity.warnings
+
+
+def test_non_finite_stage_is_reported_in_validity_warnings(
+    monkeypatch, synthetic_cif, synthetic_data
+):
+    """tc.exe は完走したが Rwp が有限でない (例外にならない) 段も、警告に載せる (#292)。"""
+    xye, prm = synthetic_data
+
+    class _Run:
+        def __init__(self, rwp):
+            self.out_text = f"r_wp {rwp}\n"
+            self.results_text = f"r_wp\t{rwp}\ngof\t1.5\n"
+            self.stdout = ""
+
+    runs = iter([_Run("30.0"), _Run("nan")])
+    monkeypatch.setattr(eng, "run_tc", lambda inp_text, **kw: next(runs))
+    result = eng.run_topas_rietveld(
+        [HistogramSpec(data_path=str(xye), instrument_path=str(prm), radiation=Radiation.XRAY_LAB,
+                       geometry=Geometry.BRAGG_BRENTANO, data_format="XYE")],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=(
+            RefinementStage(label="S0", flags={"scale": True}),
+            RefinementStage(label="S1", flags={"background": {"coeffs": 6}}),
+        ),
+        save_gpx=False,
+    )
+    assert result.stage_results[1].revert_reason == "non_finite", result.stage_results
+    assert any("S1" in w and "non_finite" in w for w in result.validity.warnings), (
+        result.validity.warnings
+    )

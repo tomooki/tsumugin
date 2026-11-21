@@ -589,18 +589,7 @@ def histogram_to_topas(
             "zero": instrument.tof_zero,
         }
 
-    seed = None
-    seed_notes: tuple[str, ...] = ()
-    if seed_profile and not instrument.is_tof and instrument.profile:
-        seed = gsas_cw_profile_to_tchz(instrument.profile) or None
-        span = x
-        if spec.two_theta_limits is not None:
-            low, high = spec.two_theta_limits
-            span = x[(x >= low) & (x <= high)]
-        if seed and span.size:
-            seed, note = repair_tchz_seed(seed, (float(span.min()), float(span.max())))
-            if note:
-                seed_notes = (f"ヒストグラム {index}: {note}",)
+    # 【測定範囲は 1 回だけ測る】: 種の修復と結果の検査 (#291) が同じ範囲を使う。
     two_theta_span = None
     if not instrument.is_tof:
         measured = x
@@ -609,6 +598,15 @@ def histogram_to_topas(
             measured = x[(x >= low) & (x <= high)]
         if measured.size:
             two_theta_span = (float(measured.min()), float(measured.max()))
+
+    seed = None
+    seed_notes: tuple[str, ...] = ()
+    if seed_profile and not instrument.is_tof and instrument.profile:
+        seed = gsas_cw_profile_to_tchz(instrument.profile) or None
+        if seed and two_theta_span is not None:
+            seed, note = repair_tchz_seed(seed, two_theta_span)
+            if note:
+                seed_notes = (f"ヒストグラム {index}: {note}",)
 
     # 【計算格子は必ず明示する】: TOPAS の既定は
     #   ``x_calculation_step too small or not defined`` で異常終了することがある — 実測で
@@ -715,7 +713,8 @@ def _tchz_gaussian_floor(tag: str) -> str:
     v = f"pkv{tag}"
     # 【単項マイナスは比較より弱い】 (実測): ``-v > x`` は ``-(v > x)`` と読まれて常に偽になり、
     #   頂点の分岐が一度も効かなかった (端点でしか幅² ≥ 0 にならない)。``(0 - v)`` と書く。
-    ta, tb = "Tan(X1 Deg .5)", "Tan(X2 Deg .5)"
+    #   範囲の向きに依らないよう両端は Min/Max で取る (Python 側の検査は並べ替えて読む)。
+    ta, tb = "Tan(Min(X1, X2) Deg .5)", "Tan(Max(X1, X2) Deg .5)"
     fa = f"-({big_u} {ta}^2 + {v} {ta})"
     fb = f"-({big_u} {tb}^2 + {v} {tb})"
     vertex = (
@@ -782,19 +781,14 @@ def tchz_gaussian_width_sq_min(
 ) -> float:
     """2θ の範囲 [度] でのガウス幅² ``u t² + v t + w + z(1+t²)`` (t = tanθ) の最小値 (#291)。
 
-    INP 側の下限式 (`_tchz_gaussian_floor`) と同じ「端点か頂点」の厳密な最小。
+    INP 側の下限式 (`_tchz_gaussian_floor`) と同じ「端点か頂点」の厳密な最小。GSAS 経路の
+    物理性検査と**同じ実装** (`autorietveld.validity._gauss_min_over_range`) に z を畳んで渡す
+    (``z/cos²θ = z + z tan²θ`` なので u → u+z, w → w+z)。
     """
-    low, high = sorted(two_theta_range)
-    ta, tb = math.tan(math.radians(low / 2)), math.tan(math.radians(high / 2))
-    big_u = u + z
+    from ..autorietveld.validity import _gauss_min_over_range
 
-    def q(t: float) -> float:
-        return big_u * t * t + v * t + w + z
-
-    candidates = [q(ta), q(tb)]
-    if big_u > 0 and ta < -v / (2 * big_u) < tb:
-        candidates.append(q(-v / (2 * big_u)))
-    return min(candidates)
+    low, high = two_theta_range
+    return _gauss_min_over_range(u + z, v, w + z, low, high)
 
 
 #: 幅² の許容: 係数の桁に対する相対値と絶対の床 [度²]。tc.exe の下限式に張り付いた解は真の最小が

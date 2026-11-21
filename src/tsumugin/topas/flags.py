@@ -56,7 +56,6 @@ from .inp import (
 
 __all__ = [
     "FREEZE_KEEP_NAMES",
-    "PO_MAX_ORDER",
     "NOT_APPLICABLE_FLAGS",
     "SUPPORTED_FLAGS",
     "UnsupportedStageFlagError",
@@ -139,9 +138,6 @@ _TOF_WIDTH_NAMES = ("tofw1", "tofw2")
 #: 球面調和の既定次数 (GSAS 側 `engine._apply_stage` の `Pref.Ori.` 既定と揃える)。
 _PO_DEFAULT_ORDER = 4
 
-#: tc.exe が受け付ける球面調和の最大次数 (#292; 実測と根拠は `model.PREFERRED_ORIENTATION_MAX_ORDER`)。
-#: 固定の選択配向と同じ定数 — 片方だけ上げると「段で精密化できるが系列で固定できない」次数が出る。
-PO_MAX_ORDER = PREFERRED_ORIENTATION_MAX_ORDER
 
 _PROFILE_NAMES = {"profile": ("u", "v", "w"), "profile_lorentzian": ("x", "y")}
 
@@ -511,12 +507,12 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
             else:
                 bad(name, "true か 'isotropic' だけを読めます (GSAS は語彙外を黙って等方にします)")
         elif name == "preferred_orientation":
-            if _is_int(value) and value > PO_MAX_ORDER and value % 2 == 0:
+            if _is_int(value) and value > PREFERRED_ORIENTATION_MAX_ORDER and value % 2 == 0:
                 bad(
                     name,
-                    f"球面調和の次数 {value} は tc.exe が受け付けません (次数は {PO_MAX_ORDER} まで)。"
+                    f"球面調和の次数 {value} は tc.exe が受け付けません (次数は {PREFERRED_ORIENTATION_MAX_ORDER} まで)。"
                     " TOPAS 7 は 10 以上で異常終了します (実測: m-3m・m-3・4/mmm・6/mmm・-1 の"
-                    f" いずれも)。{PO_MAX_ORDER} 以下の偶数を指定してください",
+                    f" いずれも)。{PREFERRED_ORIENTATION_MAX_ORDER} 以下の偶数を指定してください",
                 )
                 continue
             if value is True or (_is_int(value) and value >= 2 and value % 2 == 0):

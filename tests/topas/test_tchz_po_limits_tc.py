@@ -4,7 +4,7 @@
   負のまま受理した (TCHZ は ``Sqrt(Abs(…))`` なので符号を反転した解でも同じだけ当てはまる)。
   ``w`` の下限式 (tc.exe の中) と種付けの修復 (Python 側) を、TOPAS 自身が作った観測で確かめる。
 - #292: tc.exe が受け付ける球面調和の次数の上限 (8) のカナリア。TOPAS の版が上がって 10 以上を
-  受け付けるようになったら、`flags.PO_MAX_ORDER` の拒否は過剰になるのでここが落ちて知らせる。
+  受け付けるようになったら、`model.PREFERRED_ORIENTATION_MAX_ORDER` の拒否は過剰になるのでここが落ちて知らせる。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from tsumugin.autorietveld.model import (
 from tsumugin.errors import TopasRunError
 from tsumugin.topas import engine as eng
 from tsumugin.topas.driver import run_tc
-from tsumugin.topas.flags import PO_MAX_ORDER
+from tsumugin.autorietveld.model import PREFERRED_ORIENTATION_MAX_ORDER as PO_MAX_ORDER
 from tsumugin.topas.instrument import (
     GSAS_SIGMA_TO_TCHZ,
     tchz_gaussian_width_sq_min,

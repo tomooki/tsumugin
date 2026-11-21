@@ -1436,15 +1436,16 @@ def _gaussian_width_checks(doc: TopasDocument) -> "tuple[tuple[str, bool, str], 
 
 
 def _failed_stage_warnings(stage_results: Sequence[StageResult]) -> "tuple[str, ...]":
-    """失敗 (例外 → rwp=inf) で revert した段の警告 (#292)。
+    """失敗 (例外 → rwp=inf、または Rwp が有限でない) で revert した段の警告 (#292)。
 
     失敗は不変条件どおり rwp=inf → revert に縮退するが、以前は ``revert_reason="error"`` と
     note にしか残らず、validity の警告 (系列・③ が見る欄) には何も出なかった — 呼び手からは
     「その段を入れたが効かなかった」としか見えない。
     """
     return tuple(
-        f"段 '{s.label}' は失敗 (例外) したため revert しました (この段の解放は結果に入って"
-        f"いません。tc.exe の異常終了か段の組み立ての誤りかは例外の型で分かります): {s.note}"
+        f"段 '{s.label}' は失敗 ({s.revert_reason}) したため revert しました (この段の解放は結果に"
+        f"入っていません。error = 例外 (tc.exe の異常終了か段の組み立ての誤りかは例外の型で分かる)・"
+        f"non_finite = Rwp が有限でない): {s.note}"
         for s in stage_results
-        if s.revert_reason == "error"
+        if s.revert_reason in ("error", "non_finite")
     )

@@ -228,8 +228,8 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   残差にまだ系統的なピーク強度ズレが残るときだけ `stages` に足す。
   **TOPAS の球面調和は 8 次まで** (#292: tc.exe は 10 次以上で異常終了する — 立方晶に限らない)。
   10 以上を渡すと精密化の前に呼び出し全体が `UnsupportedStageFlagError` の error dict で返る。
-- **失敗 (tc.exe の異常終了など) で revert した段は `validity.warnings` に出る** (`段 '…' は失敗
-  (例外) したため revert しました`)。出たらその段の解放は結果に入っていない — 「効かなかった」と
+- **失敗 (tc.exe の異常終了・有限でない Rwp) で revert した段は `validity.warnings` に出る**
+  (`段 '…' は失敗 (error) したため revert しました` / `(non_finite)`)。出たらその段の解放は結果に入っていない — 「効かなかった」と
   読まない。例外の型 (`TopasRunError` 等) は文の末尾にある。
 - **`validity.checks` の `TCHZ ガウス幅² ≥ 0`** (#291): TOPAS の TCHZ は幅を `Sqrt(Abs(…))` で
   計算するので、幅² が負の U,V,W でも当てはまってしまう。`profile` 段は w に「測定範囲で幅² ≥ 0」
