@@ -89,13 +89,21 @@ def _marker(index: int, term: str, layer: str) -> str:
 # ---------------------------------------------------------------- 入口の検査
 
 
-def layer_phase_problems(stack: "CellLayerStack", phase_names: "Iterable[str]") -> list[str]:
-    """層の相と精密化する相の食い違い (層に存在しない相 / どの層にも属さない相)。
+def layer_phase_problems(
+    stack: "CellLayerStack", allowed: "Iterable[str]", required: "Iterable[str] | None" = None,
+) -> list[str]:
+    """層の相と精密化する相の食い違い。
 
-    単発の入口 (`check_cell_layer_specs`, フレームの相) と系列の入口 (`insitu.engine.check_series_layer_phases`,
-    系列の全相) が共有する — 同じ規則を 2 か所に書いて片方だけ直る事故を避ける。
+    :param allowed: 層に書いてよい相 (層の相がこの外なら「存在しない相」= 綴り違い)
+    :param required: どれかの層に属していなければならない相 (既定 = ``allowed`` 全部)
+
+    単発の入口 (`check_cell_layer_specs`, フレームの相 = allowed = required) と系列の入口
+    (`insitu.engine.check_series_layer_phases`, 系列の全相) が共有する — 同じ規則を 2 か所に書いて
+    片方だけ直る事故を避ける。
     """
-    names, owned = set(phase_names), set(stack.phase_layers)
+    names = set(allowed)
+    needed = names if required is None else set(required)
+    owned = set(stack.phase_layers)
     problems = []
     unknown = sorted(owned - names)
     if unknown:
@@ -103,7 +111,7 @@ def layer_phase_problems(stack: "CellLayerStack", phase_names: "Iterable[str]") 
             f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
             f"相は {sorted(names)})"
         )
-    orphans = sorted(names - owned)
+    orphans = sorted(needed - owned)
     if orphans:
         problems.append(
             f"相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
@@ -397,10 +405,12 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
-        # 箱は光学系ごと (#295): 透過は全層の |s_k| ≤ max(10·sinω, 2) mm (1 次式との差が 5e-4° 未満)、反射は ±2 mm。
-        lo, hi = stack.entry_displacement_bounds(transmission)
+        # 箱は光学系ごと (#295): 透過は全層の |s| ≤ max((10/280)·R·sinω, 2) mm (1 次式との差が 5e-4° 未満)、
+        # 反射は ±2 mm。精密化はさらに出発値 ±2 mm に絞る (s₀ は格子と縮退するので漂わせない)。
+        lo, hi = stack.refine_bounds(transmission)
         shared.append(Param(
-            stack.entry_displacement_mm, refine=False, name=cell_displacement_name(index),
+            # 出発値は min/max の内へ (箱の端の値を .out の %.8f で読み戻すと許容の分だけ外に出うる)
+            min(max(stack.entry_displacement_mm, lo), hi), refine=False, name=cell_displacement_name(index),
             minimum=lo, maximum=hi,
         ))
         if not stack.refine_displacement:

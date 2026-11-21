@@ -1090,13 +1090,7 @@ def check_series_layer_phases(
 
     if isinstance(layered_phase_names, str):
         raise ValueError(f"layered_phase_names は相名のリストである必要があります: {layered_phase_names!r}")
-    allowed = set(series_phase_names)
-    required = allowed if layered_phase_names is None else set(layered_phase_names)
-    # 照合する相 = required ∪ (層の相 ∩ allowed): 層の相が allowed の外なら「存在しない相」、required が
-    # どの層にも無ければ「属していません」。層にいてよい未使用の相 (allowed − required) は必須にしない。
-    problems = layer_phase_problems(
-        cell_layers, required | (set(cell_layers.phase_layers) & allowed)
-    )
+    problems = layer_phase_problems(cell_layers, series_phase_names, layered_phase_names)
     if problems:
         raise TopasInputError(
             "cell_layers の指定を受け付けられません (系列の全相に対する検査) — " + "; ".join(problems)

@@ -80,8 +80,8 @@ def test_declarations_name_every_layer_and_derive_positions_from_thickness(tmp_p
     text = doc.render()
     assert "prm !cl_h0_t_Cu 0.01" in text and "prm !cl_h0_t_NMC 0.139" in text
     assert "prm !cl_h0_mu_NMC 80.0" in text  # 直接指定はそのまま
-    # s₀ は固定で宣言する (解放は cell_displacement 段)。箱は透過で全層の |s_k| ≤ 10 mm (設計 §10-3, #295) — 負側は下流の層厚 0.195 mm ぶん狭い。
-    assert "prm !cl_h0_sd 0.0 min -9.805 max 10.0" in text
+    # s₀ は固定で宣言する (解放は cell_displacement 段)。精密化は出発値 ±2 mm と箱の共通部分 (#295)。
+    assert "prm !cl_h0_sd 0.0 min -2.0 max 2.0" in text
     # 透過: 下流ほど s が小さい (s_k = s_{k-1} − t_{k-1})
     assert "prm cl_h0_sd_Cu =cl_h0_sd;" in text
     assert "prm cl_h0_sd_anode =cl_h0_sd_Cu - cl_h0_t_Cu;" in text
@@ -171,7 +171,7 @@ def test_unresolvable_multiphase_mu_is_an_input_error(tmp_path):
 def test_cell_displacement_stage_releases_the_entry_displacement(tmp_path):
     doc, _ = _apply(tmp_path)
     released = apply_stage(doc, RefinementStage("S", {"cell_displacement": True}))
-    assert "prm cl_h0_sd 0.0 min -9.805 max 10.0" in released.render()
+    assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()
     frozen = apply_stage(released, RefinementStage("F", {"freeze_others": True, "scale": True}))
     assert "prm !cl_h0_sd" in frozen.render()
     kept = apply_stage(released, RefinementStage("K", {"freeze_others": ["cell_displacement"], "scale": True}))
@@ -300,3 +300,24 @@ def test_apply_refuses_a_start_value_outside_the_box(tmp_path):
     spec = _spec(_stack(entry_displacement_mm=3.6), geometry=Geometry.BRAGG_BRENTANO)
     with pytest.raises(TopasInputError, match="反射"):
         _apply(tmp_path, spec)
+
+
+def test_a_window_upstream_refines_around_its_measured_offset(tmp_path):
+    """窓が 3.6 mm 上流のセル (#295): 出発値を箱の内に置け、精密化は出発値 ±2 mm に留まる。"""
+    spec = _spec(_stack(entry_displacement_mm=3.6))
+    check_cell_layer_specs([spec], ["Cu", "N", "Al"])
+    released = apply_stage(_apply(tmp_path, spec)[0], RefinementStage("S", {"cell_displacement": True}))
+    assert "prm cl_h0_sd 3.6 min 1.6 max 5.6" in released.render()
+
+
+def test_edge_value_read_back_is_written_inside_min_max(tmp_path):
+    """箱の端の s₀ を ``%.8f`` で読み戻した値 (許容の分だけ外) でも、INP の出発値は min/max の内に書く。"""
+    import re
+
+    stack = _stack(incidence_deg=60.0)
+    hi = stack.entry_displacement_bounds(True)[1]
+    edge = float(f"{hi:.8f}")
+    assert edge > hi
+    text = _apply(tmp_path, _spec(stack.with_fixed(edge)))[0].render()
+    start, top = map(float, re.search(r"prm !cl_h0_sd (\S+) min \S+ max (\S+)", text).groups())
+    assert start <= top

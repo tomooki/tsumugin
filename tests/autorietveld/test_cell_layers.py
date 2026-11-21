@@ -402,10 +402,12 @@ def test_entry_displacement_box_admits_a_window_several_mm_upstream():
                        entry_displacement_mm=10.5)
 
 
+@pytest.mark.parametrize("radius", [140.0, 280.0, 500.0])
 @pytest.mark.parametrize("omega", [90.0, 60.0, 30.0, 15.0])
-def test_transmission_first_order_displacement_is_accurate_within_the_box(omega):
-    """透過の厳密なずれは sinΔ = (s/R)·sin2θ/sinω (正弦定理)。箱の内側の**全層**で 1 次式との差は ω によらず
-    5e-4° 未満 — 箱を ±2 mm から広げてよい根拠そのものを固定する (近似が崩れるなら箱を戻すか厳密式へ)。
+def test_transmission_first_order_displacement_is_accurate_within_the_box(omega, radius):
+    """透過の厳密なずれは sinΔ = (s/R)·sin2θ/sinω (正弦定理)。箱の内側の**全層** (各層の入射面と最下流の
+    出射面) で 1 次式との差は ω・R によらず 5e-4° 未満 — 箱を ±2 mm から広げてよい根拠そのものを固定する
+    (近似が崩れるなら箱を戻すか厳密式へ)。
 
     `layer_offset_deg` と TOPAS の INP の式が一致することは tc.exe の一致試験
     (`tests/topas/test_cell_layers_tc.py`) が縛る。
@@ -414,44 +416,60 @@ def test_transmission_first_order_displacement_is_accurate_within_the_box(omega)
 
     stack = CellLayerStack(
         layers=(CellLayer("win", 0.3, mu_cm=10.0), CellLayer("el", 0.3, mu_cm=10.0)),
-        radius_mm=280.0, incidence_deg=omega,
+        radius_mm=radius, incidence_deg=omega,
     )
+    from tsumugin.autorietveld.cell_layers import REFLECTION_DISPLACEMENT_LIMIT_MM, TRANSMISSION_DISPLACEMENT_RATIO
+
+    if TRANSMISSION_DISPLACEMENT_RATIO * radius * math.sin(math.radians(omega)) < REFLECTION_DISPLACEMENT_LIMIT_MM:
+        pytest.skip("旧 ±2 mm の床が効く斜入射・小半径 — そこでの 1 次式の精度は従来どおり (保証しない)")
     lo, hi = stack.entry_displacement_bounds(transmission=True)
     tt = np.linspace(2.0, 150.0, 400)
     for s0 in (lo, hi):
-        for s_k in replace(stack, entry_displacement_mm=s0).layer_displacements_mm(True):
-            first = layer_offset_deg(tt, s_k, 280.0, transmission=True, incidence_deg=omega)
-            x = s_k / 280.0 * np.sin(np.radians(tt)) / np.sin(np.radians(omega))
+        entries = replace(stack, entry_displacement_mm=s0).layer_displacements_mm(True)
+        for s_k in (*entries, entries[-1] - stack.layers[-1].thickness_mm):
+            first = layer_offset_deg(tt, s_k, radius, transmission=True, incidence_deg=omega)
+            x = s_k / radius * np.sin(np.radians(tt)) / np.sin(np.radians(omega))
             assert np.max(np.abs(first - np.degrees(np.arcsin(x)))) < 5e-4, (s0, s_k)
 
 
 def test_entry_displacement_bounds_follow_the_optics():
     layers = (CellLayer("win", 0.015, mu_cm=10.0), CellLayer("el", 0.5, mu_cm=10.0))
     stack = CellLayerStack(layers=layers, radius_mm=280.0)
-    assert stack.entry_displacement_bounds(True) == pytest.approx((-9.985, 10.0))  # 下流の層ぶん負側が狭い
+    # 透過: 最下流の出射面 (s₀ − 0.515) まで箱に入れるので負側が狭い
+    assert stack.entry_displacement_bounds(True) == pytest.approx((-9.485, 10.0))
     assert stack.entry_displacement_bounds(False) == (-2.0, 2.0)
     oblique = replace(stack, incidence_deg=30.0)
-    assert oblique.entry_displacement_bounds(True) == pytest.approx((-4.985, 5.0))
+    assert oblique.entry_displacement_bounds(True) == pytest.approx((-4.485, 5.0))
     assert replace(oblique, entry_displacement_mm=5.0).entry_displacement_problem(True) == ""  # 端は通す
     assert "箱" in replace(oblique, entry_displacement_mm=6.0).entry_displacement_problem(True)
     assert "反射" in replace(stack, entry_displacement_mm=3.6).entry_displacement_problem(False)
-    # 斜入射でも旧 ±2 mm より狭めない (保存済みの指定を読めなくしない)
-    grazing = replace(stack, incidence_deg=10.0)
-    assert grazing.entry_displacement_bounds(True)[1] == 2.0
-    assert replace(grazing, entry_displacement_mm=-1.9).entry_displacement_problem(True) == ""
+    # 箱の値は R に比例する (誤差は s/R で決まる)
+    assert replace(stack, radius_mm=140.0).entry_displacement_bounds(True)[1] == pytest.approx(5.0)
+    # 斜入射の箱の値は旧 ±2 mm を床にする
+    assert replace(stack, incidence_deg=10.0).entry_displacement_bounds(True)[1] == 2.0
+
+
+def test_refinement_moves_at_most_the_window_from_the_start():
+    """s₀ は格子と縮退するので、箱を広げても精密化は出発値 ±2 mm しか動かさない (箱との共通部分)。"""
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                           entry_displacement_mm=3.6)
+    assert stack.refine_bounds(True) == pytest.approx((1.6, 5.6))
+    assert replace(stack, entry_displacement_mm=9.0).refine_bounds(True) == pytest.approx((7.0, 10.0))
+    assert replace(stack, entry_displacement_mm=0.0).refine_bounds(True) == pytest.approx((-2.0, 2.0))
+    assert replace(stack, entry_displacement_mm=1.5).refine_bounds(False) == pytest.approx((-0.5, 2.0))
 
 
 def test_a_stack_too_thick_for_the_box_is_reported():
-    """全層の変位が箱に収まる s₀ が無い積み重ねは理由付きで止める (負側を旧 ±2 mm に留める抜け道は無い)。"""
+    """全層の変位が箱に収まる s₀ が無い積み重ねは理由付きで止める。"""
     thick = CellLayerStack(
         layers=(CellLayer("win", 3.0, mu_cm=1.0), CellLayer("gap", 3.0, mu_cm=1.0), CellLayer("el", 0.05, mu_cm=1.0)),
-        radius_mm=280.0, incidence_deg=15.0,  # box = max(10·sin15°, 2) = 2.59 mm < 層厚 6 mm / 2
+        radius_mm=280.0, incidence_deg=15.0,  # box = max(10·sin15°, 2) = 2.59 mm < 層厚 6.05 mm / 2
     )
     with pytest.raises(ValueError, match="厚すぎ"):
         thick.entry_displacement_bounds(True)
-    window = replace(thick, layers=thick.layers[1:])  # 3 mm: s₀ = 0 では最下流が -3 mm で箱の外
+    window = replace(thick, layers=thick.layers[1:])  # 3.05 mm: s₀ = 0 では最下流が -3.05 mm で箱の外
     lo, hi = window.entry_displacement_bounds(True)
-    assert lo == pytest.approx(3.0 - 2.5882, abs=1e-3) and window.entry_displacement_problem(True) != ""
+    assert lo == pytest.approx(3.05 - 2.5882, abs=1e-3) and window.entry_displacement_problem(True) != ""
 
 
 def test_refined_value_at_the_box_edge_reads_back():

@@ -880,7 +880,7 @@ def sequential_rietveld(
           **相の出入りする系列**では電極層の ``phases`` に系列の全相を書く — 各フレームではその相集合に
           いる相だけに補正が掛かる (#289)。層の相と ``initial_phases`` の全相名は一致させる (層に無い相・
           相に無い層の相はどちらも error dict)。``phase_id`` (自動同定) とは併用できない (自動で入る相を
-          層に書けない)。``entry_displacement_mm`` の箱は透過は全層の変位 |s_k| ≤ max(10·sinω, 2) mm / 反射 ±2 mm (#295)
+          層に書けない)。``entry_displacement_mm`` の箱は透過は全層の変位 |s_k| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は出発値 ±2 mm) / 反射 ±2 mm (#295)
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``
