@@ -1796,7 +1796,7 @@ def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
     from tsumugin.insitu.engine import make_runner
 
     captured = _capture_topas(monkeypatch)
-    kw = dict(backend="topas", instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+    kw = dict(backend="topas", instrument_path="x.instprm", radiation="xray_lab",
               series_phase_names=["mono", "cubic", "tetra", "Al"])
     with pytest.raises(TopasInputError, match="反射"):
         make_runner(geometry="bragg_brentano", cell_layers=replace(_series_stack(), entry_displacement_mm=3.0), **kw)
@@ -1805,3 +1805,4 @@ def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
            [PhaseSpec(structure_path="mono.cif", phase_name="mono"),
             PhaseSpec(structure_path="Al.cif", phase_name="Al")], None)
     assert captured["histograms"][0].geometry is Geometry.DEBYE_SCHERRER
+    assert captured["histograms"][0].radiation is Radiation.XRAY_LAB

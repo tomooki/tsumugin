@@ -74,7 +74,7 @@ DEFAULT_TERMS: frozenset[str] = frozenset(CELL_LAYER_TERMS)
 DEFAULT_REFLECTION_TERMS: frozenset[str] = DEFAULT_TERMS - {"profile"}
 
 #: 透過の変位の箱 (設計 §10-3) を決める**比** x_max = s/(R·sinω)。当初は Rowles マクロの ±2 mm (旧名
-#: DISPLACEMENT_LIMIT_MM) だったが、透過の operando セルでは窓の箔が回折計中心から 3.4–3.7 mm 上流にあるのが
+#: DISPLACEMENT_LIMIT_MM) だったが、透過の operando セルでは窓の箔が回折計中心から数 mm 上流にあるのが
 #: 普通で (#295, 窓と電極の間に電解液のスペースがある)、最上流の層から積み重ねを書けなかった。透過のずれの
 #: 厳密式は正弦定理で sinΔ = (s/R)·sin2θ/sinω なので、1 次式 Δ = (s/R)·sin2θ/sinω との差は x³/6
 #: (x = s/(R sinω))。誤差は**この比だけ**で決まるので、s₀ の箱を

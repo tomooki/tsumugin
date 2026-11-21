@@ -1497,3 +1497,13 @@ def test_sequential_rietveld_malformed_cell_layers_is_reported_before_phase_id(m
         instrument={"path": "x.instprm", "backend": "topas", "cell_layers": {**_FIXED_LAYERS, "layers": "oops"}},
     )
     assert out["error_type"] == "ValueError" and "phase_id" not in out["error"], out
+
+
+def test_sequential_rietveld_non_dict_cell_layers_is_reported_before_phase_id(monkeypatch):
+    _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca"]},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": [_FIXED_LAYERS]},
+    )
+    assert out["error_type"] == "ValueError" and "dict" in out["error"] and "phase_id" not in out["error"], out

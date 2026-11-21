@@ -394,7 +394,7 @@ def test_restricted_to_refuses_a_layer_left_without_a_composition():
 
 
 def test_entry_displacement_box_admits_a_window_several_mm_upstream():
-    """窓が回折計中心から 3.6 mm 上流の透過セル (#295 の実例) を最上流の層から書ける。"""
+    """窓が回折計中心から数 mm 上流の透過セル (#295; 値は合成) を最上流の層から書ける。"""
     stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
                            entry_displacement_mm=3.6)
     assert stack.entry_displacement_mm == 3.6

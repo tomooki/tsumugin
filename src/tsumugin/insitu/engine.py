@@ -1204,11 +1204,12 @@ def make_runner(
         )
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
-    # 光学系を 1 度だけ正規化する: 入口の箱の検査とフレームの HistogramSpec (下流は enum の同一性で
-    # 透過/反射を判定する) が同じ値を見るように (文字列のまま渡ると前者は反射・後者は透過と読む)。
-    from ..autorietveld.model import Geometry
+    # 光学系と放射源を 1 度だけ正規化する: 入口の箱の検査とフレームの HistogramSpec (下流は enum の同一性・
+    # 属性で透過/反射や TOF を判定する) が同じ値を見るように (文字列のまま渡ると前者は反射・後者は透過と読み、
+    # 放射源は `.is_tof` で落ちる)。
+    from ..autorietveld.model import Geometry, Radiation
 
-    geometry = Geometry(geometry)
+    geometry, radiation = Geometry(geometry), Radiation(radiation)
     check_series_cell_layers(cell_layers)
     check_series_layer_phases(cell_layers, series_phase_names, layered_phase_names)
     if cell_layers is not None:

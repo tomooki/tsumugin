@@ -932,10 +932,14 @@ def sequential_rietveld(
 
             backend_name = instrument.get("backend") if isinstance(instrument, Mapping) else None
             raw_layers = instrument.get("cell_layers") if isinstance(instrument, Mapping) else None
-            if isinstance(raw_layers, Mapping):
+            if raw_layers is not None:
                 # 層の spec 自体の誤りを先に (併用不可を答えて phase_id を外させた後で初めて出さない)
                 from ..autorietveld.cell_layers import CellLayerStack
 
+                if not isinstance(raw_layers, Mapping):
+                    raise ValueError(
+                        f"instrument.cell_layers は層の積み重ね (dict) か null です: {raw_layers!r}"
+                    )
                 CellLayerStack.from_dict(raw_layers)
             refuse_phase_id_with_cell_layers(
                 pid,

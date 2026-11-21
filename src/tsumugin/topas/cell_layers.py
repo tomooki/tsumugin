@@ -113,21 +113,23 @@ def layer_phase_problems(
 ) -> list[str]:
     """`layer_phase_mismatch` を利用者向けの文に (空 = 食い違いなし)。"""
     names = sorted(set(allowed))
-    return _format_layer_phase_mismatch(*layer_phase_mismatch(stack, names, required), names)
+    unknown, orphans = layer_phase_mismatch(stack, names, required)
+    return [m for m in (_unknown_phase_message(unknown, names), _orphan_phase_message(orphans)) if m]
 
 
-def _format_layer_phase_mismatch(unknown: "list[str]", orphans: "list[str]", names: "list[str]") -> list[str]:
-    problems = []
-    if unknown:
-        problems.append(
-            f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; 相は {names})"
-        )
-    if orphans:
-        problems.append(
-            f"相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
-            "系統的にずれるので、層の phases に入れてください (純吸収体の層には相を置かなくてよい)"
-        )
-    return problems
+def _unknown_phase_message(unknown: "list[str]", names: "list[str]") -> str:
+    if not unknown:
+        return ""
+    return f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; 相は {names})"
+
+
+def _orphan_phase_message(orphans: "list[str]") -> str:
+    if not orphans:
+        return ""
+    return (
+        f"相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
+        "系統的にずれるので、層の phases に入れてください (純吸収体の層には相を置かなくてよい)"
+    )
 
 
 def displacement_box_problem(stack: "CellLayerStack", geometry: Geometry) -> str:
@@ -152,8 +154,10 @@ def check_cell_layer_specs(
             continue
         where = f"ヒストグラム {index}"
         unknown, orphans = layer_phase_mismatch(stack, names)
-        problems.extend(f"{where}: {p}" for p in _format_layer_phase_mismatch(unknown, [], sorted(names)))
-        orphaned.extend(f"{where}: {p}" for p in _format_layer_phase_mismatch([], orphans, sorted(names)))
+        if unknown:
+            problems.append(f"{where}: {_unknown_phase_message(unknown, sorted(names))}")
+        if orphans:
+            orphaned.append(f"{where}: {_orphan_phase_message(orphans)}")
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
