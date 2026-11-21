@@ -426,7 +426,7 @@ def plan_artifact(
     :param now: 日時文字列の注入 (テスト用)
     """
     ctx = context if context is not None else active_context()
-    if ctx is not None and not ctx.enabled:
+    if not _saves_by_default(ctx, explicit_dir):
         return ArtifactPlan(path=None, run_dir="")
 
     first = str(data_paths[0]) if data_paths else ""
@@ -516,8 +516,8 @@ def would_save(
     """`plan_output` が保存先を返すか (**ディレクトリを作らない**純粋な問い合わせ)。
 
     精密化の**前**に「成果物を残しうるか」を知りたい呼び出し側 (TOPAS の計算パターン, #294 —
-    保存しない解析で段ごとの出力を書かせない) のための判定で、`plan_output` と同じ優先順位を
-    なぞる (一致は `tests/test_gpxstore_would_save.py` が固定)。``plan_output`` を前倒しで呼ぶと
+    保存しない解析で段ごとの出力を書かせない) のための判定。既定保存の判定は `plan_artifact` と
+    同じ `_saves_by_default` を通る (写しを持たない; 一致は `tests/test_gpxstore_would_save.py`)。``plan_output`` を前倒しで呼ぶと
     run ディレクトリを精密化の間ずっと確保したままになるので、決定そのものは後で呼ぶ。
     ``plan_output`` も「保存しない」をこの関数で決めるので、ここが偽なら必ず保存しない
     (逆向き — ここが真で後段の ``plan_artifact`` が保存を諦める — は I/O が無駄になるだけ)。
@@ -526,12 +526,20 @@ def would_save(
         return True
     if not save:
         return False
-    ctx = context if context is not None else active_context()
+    return _saves_by_default(context if context is not None else active_context(), gpx_dir)
+
+
+def _saves_by_default(ctx: "GpxContext | None", explicit_dir: "str | None") -> bool:
+    """既定保存をするか (`plan_artifact` と `would_save` が共有する唯一の判定)。
+
+    無効の文脈 → しない。文脈が run ディレクトリを持つ → する。それ以外は根が決まるか
+    (``TSUMUGIN_GPX_DIR=none`` なら決まらない — 明示の ``explicit_dir`` が env に勝つ)。
+    """
     if ctx is not None and not ctx.enabled:
         return False
     if ctx is not None and ctx.run_dir:
         return True
-    return _root_dir("data", gpx_dir) is not None
+    return _root_dir("data", explicit_dir) is not None
 
 
 #: 成果物 **1 つ**のパスを名指しする engine 引数 (`run_auto_rietveld` / `run_topas_rietveld`)。

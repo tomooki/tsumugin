@@ -361,3 +361,17 @@ def test_phase_appearance_fields():
     )
     assert ap.rwp_after < ap.rwp_before
     assert ap.evidence["dara_score"] == 0.42
+
+
+def test_series_skip_undetermined_values():
+    """発散した TOPAS の NaN (#294) は系列に入れない — 基線の多項式・交差の補間・出現/消失の向きを壊す。"""
+    nan = float("nan")
+    frames = (
+        _frame(0, 300.0, {"a": (5.0, 5.0, 5.0, 90, 90, 90)}, {"a": 0.2}, ("a",)),
+        _frame(1, 310.0, {"a": (nan, 5.05, 5.05, 90, 90, 90)}, {"a": nan}, ("a",)),
+        _frame(2, 320.0, {"a": (5.1, 5.1, 5.1, 90, 90, 90)}, {"a": 0.8}, ("a",)),
+    )
+    r = SequentialRietveldResult(frames=frames)
+    assert r.cell_series("a", "a") == ((300.0, 320.0), (5.0, 5.1))
+    assert r.cell_series("a", "b")[0] == (300.0, 310.0, 320.0)  # 決まっている軸は残す
+    assert r.fraction_series("a") == ((300.0, 320.0), (0.2, 0.8))

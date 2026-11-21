@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Mapping
 
@@ -576,6 +577,8 @@ class SequentialRietveldResult:
         """相 phase の格子成分 (a/b/c/alpha/beta/gamma) の (軸値, 値) 系列を返す。
 
         当該相が存在し軸値が数値のフレームのみ (欠測フレームは除外)。decreasing でも順序保持。
+        値が決まっていない (発散した TOPAS の NaN, #294) フレームも除く — 基線の多項式・外れ値の
+        判定が NaN で全部壊れる。
         """
         idx = {"a": 0, "b": 1, "c": 2, "alpha": 3, "beta": 4, "gamma": 5}[component]
         axes: list[float] = []
@@ -583,6 +586,8 @@ class SequentialRietveldResult:
         for f in self.frames:
             cell = f.refined_cells.get(phase)
             if cell is None or f.axis_value is None or f.refine_failed:
+                continue
+            if not math.isfinite(float(cell[idx])):
                 continue
             axes.append(float(f.axis_value))
             vals.append(float(cell[idx]))
@@ -638,6 +643,12 @@ class SequentialRietveldResult:
             if f.axis_value is None or f.refine_failed:
                 continue
             source = f.phase_fractions if basis == "scale" else f.phase_weight_fractions
+            value = float(source.get(phase, 0.0))
+            if not math.isfinite(value):
+                # 【決まっていない分率は除く】 (尺度が発散した TOPAS は全相 NaN, #294): 未算出 (上の
+                #   欠測) と違い、このフレームには使える値が無い。NaN を入れると交差の補間が両隣の
+                #   対を黙って飛ばし、末尾が NaN だと出現/消失の向きまで逆に読む
+                continue
             axes.append(float(f.axis_value))
-            vals.append(float(source.get(phase, 0.0)))
+            vals.append(value)
         return tuple(axes), tuple(vals)

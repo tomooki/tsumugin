@@ -93,14 +93,14 @@ def _axis_diff_series(lattice_history: Sequence[Mapping[str, float]], key: str) 
     #   フレームの格子ジャンプ判定が黙って止まる
     diffs: list[float] = []
     last: float | None = None
-    for i, frame in enumerate(lattice_history):
+    for frame in lattice_history:
         if key not in frame:
             last = None  # 軸が無いフレームは連続対を切る (従来どおり)
             continue
         value = float(frame[key])
         if not math.isfinite(value):
             continue
-        if last is not None and i > 0:
+        if last is not None:
             diffs.append(value - last)
         last = value
     return diffs
