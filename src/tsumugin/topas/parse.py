@@ -118,6 +118,10 @@ def parse_records(text: str) -> TopasRecords:
             rest = rest[:-1]
         if not rest or not numeric_tail:
             continue
+        if name not in _VALUE_ONLY_RECORDS and is_nonfinite_token(rest[-1]):
+            # 【値が非有限・esd は有限】: 末尾の数値は esd であって値でない — 非有限の値をキーへ畳んで
+            #   別の名前の記録 (``PhA/-nan(ind)`` = esd) を作らない。値の無い記録として落とす
+            continue
         key = "/".join(rest)
         esd = numeric_tail[1] if len(numeric_tail) > 1 and not nonfinite_esd else None
         keyed.setdefault(name, {})[key] = (numeric_tail[0], esd)

@@ -503,7 +503,13 @@ def _coord_items(
         cell_b = b.refined_cells.get(phase)
         metric = None
         if cell_a is not None and cell_b is not None:
-            mean_cell = tuple((float(x) + float(y)) / 2.0 for x, y in zip(cell_a, cell_b))
+            # 片方の軸が発散 (TOPAS は NaN, #294) していたらもう片方の軸を使う — 1 本の NaN で相の
+            #   全原子の距離 (Å の床) を失わない。両方 NaN の軸は距離を出さない (下の try で None)
+            mean_cell = tuple(
+                (float(x) + float(y)) / 2.0 if math.isfinite(float(x)) and math.isfinite(float(y))
+                else (float(x) if math.isfinite(float(x)) else float(y))
+                for x, y in zip(cell_a, cell_b)
+            )
             try:
                 metric = direct_metric_from_cell(mean_cell)  # type: ignore[arg-type]
             except Exception:  # noqa: BLE001 — 退化セルは距離を出さない (床は効かない)

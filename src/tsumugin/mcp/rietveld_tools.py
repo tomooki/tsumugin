@@ -28,7 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Mapping, Sequence
 
-from .._json import finite_or_none
+from .._json import finite_or_none, nan_if_none
 from ..autorietveld import (
     AutoRietveldResult,
     HistogramSpec,
@@ -476,7 +476,7 @@ def _result_from_dict(result: Mapping[str, object]) -> AutoRietveldResult:
     )
     cells = {
         # 発散した軸は null (TOPAS, #294) — NaN に戻す (float(None) で ② を落とさない)
-        name: tuple(float(x) if x is not None else float("nan") for x in cell)
+        name: tuple(nan_if_none(x) for x in cell)
         for name, cell in (result.get("refined_cells") or {}).items()
     }
     rwp = result.get("final_rwp")

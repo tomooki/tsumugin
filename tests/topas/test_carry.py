@@ -150,7 +150,9 @@ def test_a_diverged_orientation_block_is_not_carried_and_reports_nan_not_the_pre
     orientation, _ = eng._series_fixed_values(doc, named_refined_esds_from_out(out))
     coefficients = orientation["P"]["h0"]["coefficients"]
     assert math.isnan(coefficients["k41"]), "発散した係数が前段の値 (0.16809) で報告された"
-    assert coefficients["k61"] == pytest.approx(0.2)
+    # 1 つでも発散した組は固定値に使えない — 組ごと NaN (持ち越せなかった組の有限の係数は前段の値の
+    #   ままなので、精密化値と名乗らせない; 持ち越した組でも報告の規則は同じ)
+    assert math.isnan(coefficients["k61"])
     warnings = eng._diverged_value_warnings(ProfileMaps((), (), (), {}, {}, {}), {}, orientation)
     assert warnings and "P.h0.preferred_orientation.k41" in warnings[0]
 

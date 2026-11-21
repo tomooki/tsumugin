@@ -326,3 +326,10 @@ def test_a_value_only_record_with_a_numeric_label_is_not_misread():
     tab = chr(9)
     rec = parse_records(tab.join(["occ_unrefined", "A", "1", "-nan(ind)"]) + chr(10))
     assert "A" not in rec.keyed.get("occ_unrefined", {})
+
+
+def test_a_nonfinite_value_with_a_finite_esd_is_dropped_not_folded_into_the_key():
+    """値が非有限で esd が有限なら、esd を値と読んで ``PhA/-nan(ind)`` という別の記録を作らない。"""
+    tab = chr(9)
+    rec = parse_records(tab.join(["wt_frac", "PhA", "-nan(ind)", "0.00000000"]) + chr(10))
+    assert rec.keyed.get("wt_frac", {}) == {}

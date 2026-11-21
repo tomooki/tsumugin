@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 
-__all__ = ["finite_or_none"]
+__all__ = ["finite_or_none", "nan_if_none"]
 
 
 def finite_or_none(value: float | None) -> float | None:
@@ -41,3 +41,12 @@ def finite_or_none(value: float | None) -> float | None:
     #   有限値は float へ正規化して返す (0.0 等の falsy 有限値も潰さない) 🔵
     v = float(value)
     return v if math.isfinite(v) else None
+
+
+def nan_if_none(value: "float | None") -> float:
+    """`finite_or_none` の逆: JSON の null (決まっていない値; 発散した TOPAS の NaN, #294) を NaN に戻す。
+
+    ② の往復 (書き出しは `finite_or_none`) で null を落とす・0 と読むと、読み手の NaN の扱い
+    (系列の取り出し・振動/不連続の検査) を素通りする。
+    """
+    return float("nan") if value is None else float(value)

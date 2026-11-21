@@ -665,3 +665,15 @@ def test_a_diverged_cell_axis_does_not_make_coordinates_agree_by_floor():
     items = _coord_items(a, b, AgreementTolerances())
     x = next(it for it in items if it.key == "p.O1.x")
     assert x.verdict == DISAGREE, x
+
+
+def test_one_diverged_cell_axis_does_not_cost_every_atom_its_distance_floor():
+    """片方の格子の軸が発散 (NaN) していてももう片方の軸で距離を出す — 1 本の NaN で相の全原子の
+    Å の床を失わない。"""
+    from tsumugin.autorietveld.agreement import AgreementTolerances, _coord_items
+
+    a = _result(cell=(5.0, 5.0, 5.0, 90.0, float("nan"), 90.0), coords={"O1": (0.25, 0.5, 0.125)},
+                coord_esd={"O1": (None, None, None)})
+    b = _result(coords={"O1": (0.2502, 0.5, 0.125)}, coord_esd={"O1": (None, None, None)})
+    items = _coord_items(a, b, AgreementTolerances())
+    assert all(it.verdict == AGREE_BY_FLOOR for it in items), items

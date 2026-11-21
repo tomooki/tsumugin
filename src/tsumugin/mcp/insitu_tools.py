@@ -25,7 +25,7 @@ import csv
 import math
 from typing import Callable, Mapping, NoReturn, Sequence
 
-from .._json import finite_or_none
+from .._json import finite_or_none, nan_if_none
 from ..autorietveld import PhaseSpec
 from ._degrade import degrade_domain_errors, degrade_oserror
 from ._gpx_spec import gpx_args
@@ -303,11 +303,10 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
     esd は復元しない (転移推定は値のみを使い、esd が要る ③ は元の dict を直接読む)。
     """
     frames = []
-    # 【null は NaN に戻す】: 書き出し (`seq_result_to_dict`) は決まっていない値 (発散した TOPAS の
-    #   NaN, #294) を null にする。落とすと読み手の ``.get(name, 0.0)`` が 0 と読み、分率の振動・不連続の
-    #   検査が「0 への落ち込み」を見る (NaN なら検査側が飛ばす)
-    def undetermined(value: object) -> float:
-        return float("nan") if value is None else float(value)  # type: ignore[arg-type]
+    # 【null は NaN に戻す】 (`_json.nan_if_none`): 書き出し (`seq_result_to_dict`) は決まっていない値
+    #   (発散した TOPAS の NaN, #294) を null にする。落とすと読み手の ``.get(name, 0.0)`` が 0 と読み、
+    #   分率の振動・不連続の検査が「0 への落ち込み」を見る (NaN なら検査側が飛ばす)
+    undetermined = nan_if_none
 
     for fd in d.get("frames", []):  # type: ignore[union-attr]
         cells = {

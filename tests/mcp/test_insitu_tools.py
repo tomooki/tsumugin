@@ -1457,3 +1457,12 @@ def test_an_undetermined_fraction_comes_back_as_nan_not_missing():
     assert math.isnan(seq.frames[2].phase_fractions["tetra"])
     assert math.isnan(seq.frames[2].phase_weight_fractions["tetra"])
     assert math.isnan(seq.frames[2].refined_cells["tetra"][0])
+
+
+def test_the_null_restore_is_the_inverse_of_the_json_writer():
+    import math
+
+    from tsumugin._json import finite_or_none, nan_if_none
+
+    assert math.isnan(nan_if_none(finite_or_none(float("nan"))))
+    assert nan_if_none(finite_or_none(1.5)) == 1.5

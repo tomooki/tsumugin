@@ -1334,6 +1334,10 @@ def _series_fixed_values(
                     for term, name, value in triples
                     if term not in SPHERICAL_HARMONIC_ORIGINS
                 }
+                if any(math.isnan(v) for v in coefficients.values()):
+                    # 持ち越せなかったブロック (`topas.carry` が落とした) の有限の係数は前段の値のまま —
+                    #   精密化値と名乗らせない。1 つでも発散した組は固定値に使えないので組ごと NaN
+                    coefficients = {term: math.nan for term in coefficients}
                 orientation.setdefault(phase_name, {})[f"h{index}"] = {
                     "order": key[1], "coefficients": coefficients,
                 }
