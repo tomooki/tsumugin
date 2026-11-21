@@ -348,3 +348,15 @@ def test_bond_gate_deterministic():
     a = select_crossover(seg, fwd, bwd, cfg, bond_checker=_stub_checker([]))
     b = select_crossover(seg, fwd, bwd, cfg, bond_checker=_stub_checker([]))
     assert a == b
+
+
+def test_bond_gate_rejects_a_diverged_cell_without_asking_the_checker():
+    """発散した格子 (TOPAS は NaN, #294) は結合検査に回さず不当とする — 検査は NaN を素通す。"""
+    nan_cell = (float("nan"),) + tuple(NORMAL[1:])
+    seg, fwd, bwd = _false_phase_case({2: nan_cell, 3: nan_cell, 4: NORMAL, 5: NORMAL})
+    cfg = AnchorConfig(bic_tie=200.0, require_bond_validity=True)
+    calls: list = []
+    choice = select_crossover(seg, fwd, bwd, cfg, bond_checker=_stub_checker(calls, always_pass=True))
+    assert choice.bond_gate == "moved"
+    assert choice.onset_frame == 4
+    assert all(cell is None or cell[0] == cell[0] for _, cell in calls), "NaN の格子で checker を呼んだ"

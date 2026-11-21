@@ -89,8 +89,12 @@ def _bond_ok_frame(
         spec = specs.get(name)
         if spec is None:
             continue
+        cell = fr.refined_cells.get(name)
+        if cell is not None and not all(math.isfinite(float(v)) for v in cell):
+            ok = False  # 発散した格子 (TOPAS は NaN, #294) のフレームをアンカーにしない (結合検査は NaN を素通す)
+            break
         report = checker(
-            spec.structure_path, fr.refined_cells.get(name),
+            spec.structure_path, cell,
             bond_tol_lo=cfg.bond_tol_lo, bond_tol_hi=cfg.bond_tol_hi,
         )
         if not report.passed:
