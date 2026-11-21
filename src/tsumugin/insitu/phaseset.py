@@ -342,9 +342,9 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     """
     union: list[str] = []
     seen: set[str] = set()
-    # 失敗と「収束せず」(#290) のフレームは外す (共有の述語 `usable`) — 後者はゴースト相を含みうるので
-    #   和集合に入れると全フレームにゴーストを足す再フィットを勧め、前者は相集合を持たない。
-    usable = [f for f in result.frames if f.usable]
+    # 「収束せず」(#290) のフレームは外す — ゴースト相を含みうるので和集合に入れると全フレームに
+    #   ゴーストを足す再フィットを勧めてしまう。精密化の失敗の扱いは M9 と同じ (変えない)。
+    usable = [f for f in result.frames if not f.inadmissible]
     for f in usable:
         for name in f.phase_names:
             if name not in seen:
@@ -359,17 +359,20 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
         if missing:
             frames_with_missing.append((f.frame_index, missing))
 
-    is_complete = not frames_with_missing
-    excluded = [f.frame_index for f in result.frames if not f.usable]
+    # 検査できたフレームが無いのに「完全」とは言わない
+    is_complete = not frames_with_missing and (bool(usable) or not result.frames)
+    excluded = [f.frame_index for f in result.frames if f.inadmissible]
     excluded_note = (
-        f" (フレーム {excluded} は精密化の失敗か「収束せず」(#290) のため検査していません —"
-        " frames[].refine_failed / inadmissible を見てください)"
+        f" (フレーム {excluded} は「収束せず」(#290) のため検査していません —"
+        " frames[].inadmissible を見て相集合/アンカーを見直してください)"
         if excluded else ""
     )
 
-    if is_complete:
+    if not usable and result.frames:
+        recommendation = "検査できるフレームがありません。" + excluded_note
+    elif is_complete:
         recommendation = (
-            ("使える全フレームが" if excluded else "全フレームが")
+            ("検査した全フレームが" if excluded else "全フレームが")
             + "同じ相集合を使用しています。追加の再フィットは不要です。" + excluded_note
         )
     else:
@@ -488,10 +491,18 @@ def flag_nonmonotonic_fraction(
     :returns: `NonMonotonicReport` (`fractions` に判定した Scale 系列を含む)
     """
     fractions = tuple(float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames)
-    # 使えないフレーム (失敗 = 分率 0・「収束せず」(#290) = ゴースト相を含みうる) は turning point に
-    #   数えない (共有の述語 `usable`)。`fractions` はフレームと 1:1 のまま返す (③ が値をフレームへ
-    #   対応付ける契約)。
-    judged = tuple(v for v, f in zip(fractions, result.frames) if f.usable)
+    # 「収束せず」(#290) のフレームの分率 (ゴースト相を含みうる) は turning point に数えない。それで
+    #   切れた**連続区間ごと**に数えて足す (除いた区間をまたいで遠いフレームを隣同士にしない)。
+    #   `fractions` はフレームと 1:1 のまま返す (③ が値をフレームへ対応付ける契約)。精密化の失敗の
+    #   扱いは M9 と同じ (変えない)。
+    runs: list[list[float]] = [[]]
+    for v, f in zip(fractions, result.frames):
+        if f.inadmissible:
+            if runs[-1]:
+                runs.append([])
+        else:
+            runs[-1].append(v)
+    judged = [v for run in runs for v in run]
 
     if len(judged) < 3:
         excluded = len(fractions) - len(judged)
@@ -501,12 +512,12 @@ def flag_nonmonotonic_fraction(
             flagged=False,
             fractions=fractions,
             reason=(
-                f"使えるフレーム (失敗/「収束せず」の {excluded} 枚を除く) が 3 未満のため振動判定を"
+                f"判定できるフレーム (「収束せず」の {excluded} 枚を除く) が 3 未満のため振動判定を"
                 "行いません。" if excluded else "フレーム数が 3 未満のため振動判定を行いません。"
             ),
         )
 
-    turning_points = _count_turning_points(judged, min_amplitude)
+    turning_points = sum(_count_turning_points(tuple(run), min_amplitude) for run in runs if run)
     flagged = turning_points > max_turning_points
 
     if flagged:

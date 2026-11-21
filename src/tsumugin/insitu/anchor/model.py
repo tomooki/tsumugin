@@ -261,6 +261,9 @@ class CrossoverChoice:
     :param forced_frames: ``unconverged`` のうち**反対側のパスは許容だった**フレーム — crossover が
         1 回しか許されないため採れなかった。それ以外の ``unconverged`` は許容な fit が無い
         (両方向とも非許容、または片方向区間)。
+    :param phase_onset_frame: 新相の出現として記録する onset (#290)。``onset_frame`` から始まる後方採用の
+        フレームのうち、使える (失敗でも「収束せず」でもない) かつ新相の分率 > 0 の最初のもの。
+        None = そういうフレームが区間に無い。admissibility=False では ``onset_frame`` と同じ (旧挙動)。
     :param moved_frames: admissibility が無ければ別の方向を採っていたフレーム (経路が動いた所)。
     :param directions: フレーム→採用した方向 (``"forward"`` / ``"backward"``)。`assemble_path` は
         これに従って組む (選定の判断を組立側で再導出しない)。空 (手で組んだ/旧版の選定) なら
@@ -280,3 +283,4 @@ class CrossoverChoice:
     moved_frames: tuple[int, ...] = ()
     directions: Mapping[int, str] = field(default_factory=dict, hash=False)
     forced_frames: tuple[int, ...] = ()
+    phase_onset_frame: int | None = None

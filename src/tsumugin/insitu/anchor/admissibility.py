@@ -61,7 +61,9 @@ def crystallite_sizes_nm(res: object, names: "object | None" = None) -> dict[str
             if phase in out:
                 continue
             values = []
-            for v in dict(per_hist).values():
+            # ヒストグラム別 (``{"h0": v}``) が正。平たい ``{相: v}`` も受ける (読めないものは載せない)
+            per = per_hist.values() if isinstance(per_hist, Mapping) else (per_hist,)
+            for v in per:
                 try:
                     x = float(v) * factor
                 except (TypeError, ValueError):

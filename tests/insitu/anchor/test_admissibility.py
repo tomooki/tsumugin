@@ -862,8 +862,8 @@ def test_reason_phase_is_the_single_parser_for_the_reason_format():
     assert reason_phase("validity_failed", fr.phase_names) is None
 
 
-def test_oscillation_ignores_failed_frames_too():
-    """失敗フレーム (分率 0) も turning point に数えない (共有の述語 usable)。fractions は 1:1 のまま。"""
+def test_oscillation_keeps_the_m9_handling_of_failed_frames():
+    """精密化の失敗の扱いは M9 と同じ (この PR は #290 の印だけで振る舞いを変える)。"""
     from tsumugin.insitu.model import SequentialRietveldResult
     from tsumugin.insitu.phaseset import flag_nonmonotonic_fraction
 
@@ -873,7 +873,7 @@ def test_oscillation_ignores_failed_frames_too():
     failed = dataclasses.replace(_fr(2, 1.0, ("alpha", "ghost"), failed=True), phase_fractions={})
     seq = SequentialRietveldResult(frames=(two(0, 0.2), two(1, 0.3), failed, two(3, 0.4), two(4, 0.5)))
     report = flag_nonmonotonic_fraction(seq, "ghost", min_amplitude=0.05, max_turning_points=0)
-    assert len(report.fractions) == 5 and report.turning_points == 0
+    assert len(report.fractions) == 5 and report.turning_points == 2  # 旧来どおり 0.0 として数える
 
 
 
@@ -1001,7 +1001,7 @@ def test_later_segment_onset_does_not_override_an_earlier_appearance():
     assert [a.frame_index for a in apps] == [1]
 
 
-def test_discontinuity_ignores_triples_with_a_failed_neighbour():
+def test_discontinuity_keeps_the_m9_handling_of_failed_frames():
     from tsumugin.insitu.model import SequentialRietveldResult
     from tsumugin.insitu.repair import detect_discontinuities
 
@@ -1011,7 +1011,7 @@ def test_discontinuity_ignores_triples_with_a_failed_neighbour():
     failed = dataclasses.replace(_fr(1, 1.0, ("alpha", "ghost"), failed=True), phase_fractions={})
     seq = SequentialRietveldResult(frames=(two(0, 0.4), failed, two(2, 0.4), two(3, 0.4)))
     flagged = {d.frame_index for d in detect_discontinuities(seq) if "fraction_deviation" in d.reasons}
-    assert flagged == {1}  # 失敗した自身は従来どおり修復の対象。隣 (frame 2) を空の分率で疑わない
+    assert flagged == {1, 2}  # 精密化の失敗の扱いは M9 と同じ (この PR は変えない)
 
 
 def test_oscillation_reason_says_frames_were_excluded():
@@ -1033,3 +1033,82 @@ def test_csv_row_joins_the_reasons():
     fd = seq_result_to_dict(SequentialRietveldResult(frames=(bad,)))["frames"][0]
     header, row = _seq_csv_header(["alpha"]), _seq_csv_row(fd, ["alpha"])
     assert row[header.index("inadmissible")] == "size:ghost=2nm<5nm|validity_failed"
+
+
+# --- /code-review 第 10 巡 ---------------------------------------------------------------------
+
+def test_oscillation_does_not_join_frames_across_an_unconverged_block():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import flag_nonmonotonic_fraction
+
+    def two(j, g, bad=False):
+        fr = dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
+        return dataclasses.replace(fr, inadmissible=("size:ghost=2nm<5nm",)) if bad else fr
+
+    # 0.1→0.6 (上昇) | 収束せず | 0.1→0.2 (上昇): つなぐと 0.6→0.1 の偽の下降が turning point を作る
+    frames = (two(0, 0.1), two(1, 0.6), two(2, 0.5, True), two(3, 0.5, True), two(4, 0.1), two(5, 0.2))
+    report = flag_nonmonotonic_fraction(SequentialRietveldResult(frames=frames), "ghost",
+                                        min_amplitude=0.05, max_turning_points=0)
+    assert report.turning_points == 0 and len(report.fractions) == 6
+
+
+def test_phase_set_completion_is_not_complete_when_nothing_was_checked():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import suggest_phase_set_completion
+
+    bad = dataclasses.replace(_good_two(0), inadmissible=("size:ghost=2nm<5nm",))
+    report = suggest_phase_set_completion(SequentialRietveldResult(frames=(bad,)))
+    assert not report.is_complete and "検査できるフレームがありません" in report.recommendation
+
+
+def test_nano_warning_skips_phases_the_user_fixed():
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.model import FrameSpec
+
+    fixed = dataclasses.replace(ALPHA, fixed_crystallite_size_nm=3.0)
+
+    def runner(frame, phases, initial_cells):
+        names = tuple(p.phase_name for p in phases)
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0, final_gof=1.0, refined_cells={n: CELL_A for n in names},
+            validity=ValidityReport(passed=True), n_obs=2000, phase_fractions={n: 1.0 for n in names},
+            crystallite_size_nm={n: {"h0": 3.0} for n in names},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    res = run_anchored_sequential(frames, [fixed], runner=runner,
+                                  identifier=lambda f: (0.9 if int(f.axis_value) in (0, 4) else 0.1, (fixed,)),
+                                  save_gpx=False)
+    assert all(fr.inadmissible == () for fr in res.frames)
+    assert not any("全アンカーで結晶子サイズ" in w for w in res.warnings)
+
+
+def test_flat_size_mapping_is_read_not_crashed():
+    from tsumugin.insitu.anchor.admissibility import crystallite_sizes_nm
+
+    class R:
+        crystallite_size_nm = {"X": 2.0, "Y": "bad"}
+
+    assert crystallite_sizes_nm(R()) == {"X": 2.0}
+
+
+def test_phase_onset_skips_unconverged_and_absent_frames():
+    """記録する onset は、使える (「収束せず」でない) かつ新相の分率 > 0 の最初の後方フレーム。"""
+    from tsumugin.insitu.anchor.select import _phase_onset
+
+    inner = [1, 2, 3, 4]
+    absent = dataclasses.replace(_good_two(2), phase_fractions={"alpha": 1.0, "ghost": 0.0})
+    br = {1: _good_two(1), 2: absent, 3: _good_two(3), 4: _good_two(4)}
+    assert _phase_onset(inner, 0, br, {1: ("size:ghost=1nm<5nm",)}, frozenset({"ghost"})) == 3
+    assert _phase_onset(inner, 0, br, {}, frozenset({"ghost"})) == 1
+    failed = {**br, 3: dataclasses.replace(_good_two(3), refine_failed=True)}
+    assert _phase_onset(inner, 1, failed, {}, frozenset({"ghost"})) == 4
+
+
+def test_appearance_clamp_is_off_with_admissibility_off():
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+
+    frames = (_one(0, 1.0), _good_two(1), _good_two(2))
+    apps = _collect_appearances(frames, (), frozenset({"alpha"}), {"ghost": 2}, skip_unusable=False)
+    assert [a.frame_index for a in apps] == [2]  # 旧挙動

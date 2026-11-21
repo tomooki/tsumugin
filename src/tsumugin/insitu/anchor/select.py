@@ -226,10 +226,12 @@ def select_crossover(
     # 非許容フレームの数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
     min_bad = min(n_bad)
     allowed = [c for c in cands if n_bad[c[0]] == min_bad]
-    # admissibility の効きを測る基準 = 失敗だけを避けた bic 最良 (失敗の回避は「動き」に数えない)
-    min_fail = min(n_fail)
-    raw_s, _, _ = _best_candidate([c for c in cands if n_fail[c[0]] == min_fail], cfg)
-    if not cfg.admissibility:  # 旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
+    # admissibility の効きを測る基準 = 失敗だけを避けた bic 最良 (失敗の回避は「動き」に数えない)。
+    #   admissibility=False は旧挙動: 基準も選択も全候補の bic 最良 (moved は空)
+    if cfg.admissibility:
+        min_fail = min(n_fail)
+        raw_s = _best_candidate([c for c in cands if n_fail[c[0]] == min_fail], cfg)[0]
+    else:
         raw_s = _best_candidate(cands, cfg)[0]
     best_s, best_tb, best_mono = _best_candidate(allowed, cfg)
     adm_s = best_s  # 結合ゲートの前 (admissibility だけで動いた所を測る)
@@ -278,6 +280,11 @@ def select_crossover(
 
     crossover_frame = inner[best_s - 1] if best_s > 0 else None
     onset_frame = inner[best_s] if best_s < m else None
+    # 新相の出現として記録する onset (#290): 後方採用のうち使える (失敗でも「収束せず」でもない) かつ
+    #   新相の分率 > 0 の最初のフレーム。onset の規則はここ 1 か所 (engine はこれを記録するだけ)。
+    phase_onset = onset_frame
+    if cfg.admissibility and onset_frame is not None:
+        phase_onset = _phase_onset(inner, best_s, br_, bad_b, new_phases)
     # total_bic は**採用経路**の bic を報告する。`best_tb` は僅差帯の基準点 (raw bic 最小) として
     # 走査中ずっと据え置く必要があるので、報告値とは別物 — 単調性 tie-break や結合ゲートで採用 s が
     # 動いたとき、best_tb をそのまま返すと**棄却した別経路の bic** を渡すことになる。③ は
@@ -290,7 +297,21 @@ def select_crossover(
     return _finish(
         "bic_crossover", adopted_tb, dirs, moved,
         crossover_frame=crossover_frame, onset_frame=onset_frame, monotonic=best_mono,
-        bond_gate=bond_gate,
+        bond_gate=bond_gate, phase_onset_frame=phase_onset,
+    )
+
+
+def _phase_onset(
+    inner: "list[int]", s: int, br_: "dict[int, FrameRietveldResult]",
+    bad_b: "Mapping[int, tuple[str, ...]]", new_phases: "frozenset[str]",
+) -> "int | None":
+    """後方採用 (inner[s:]) のうち、使える (失敗でも「収束せず」でもない) かつ新相の分率 > 0 の最初の
+    フレーム (#290 で記録する新相の onset)。無ければ None。"""
+    return next(
+        (j for j in inner[s:]
+         if j in br_ and not br_[j].refine_failed and not bad_b.get(j)
+         and any(float(br_[j].phase_fractions.get(p, 0.0)) > 0.0 for p in new_phases)),
+        None,
     )
 
 

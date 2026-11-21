@@ -238,6 +238,13 @@ def _run_anchored_sequential(
     # どのアンカーでも下限未満の相: 真のナノ相か系統的なゴーストかはデータから区別できないので判定は
     #   免除しない (Issue #290 の規則どおり全相 ≥ 下限)。代わりに対処を 1 行で知らせる。
     nano = nano_at_every_anchor(anchors, cfg) if cfg.admissibility else frozenset()
+    nano = frozenset(  # 利用者がサイズを固定した相は判定されないので知らせない
+        n for n in nano
+        if not any(
+            sp.phase_name == n and sp.fixed_crystallite_size_nm is not None
+            for a in anchors for sp in a.phase_specs
+        )
+    )
     if nano:
         warnings.append(
             f"admissibility (#290): 相 {sorted(nano)} は全アンカーで結晶子サイズが"
@@ -275,14 +282,9 @@ def _run_anchored_sequential(
         choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
-        # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
-        #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
-        onset = choice.onset_frame
-        if cfg.admissibility and onset is not None and not path[onset].usable:
-            # 「収束せず」か失敗の onset は同じ区間の次の使えるフレームへ (無ければ None —
-            #   appearances は後続の使えるフレームから取る)。admissibility=False は旧挙動
-            later = [j for j in seg.frame_indices if j > onset and path[j].usable]
-            onset = later[0] if later else None
+        # 新相の出現として記録する onset は選定が決める (`CrossoverChoice.phase_onset_frame`; 規則は
+        #   select の 1 か所)。admissibility=False では crossover の onset と同じ (旧挙動)。
+        onset = choice.phase_onset_frame if choice.reason == "bic_crossover" else choice.onset_frame
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
             "right": seg.right.frame_index if seg.right else None,
@@ -394,9 +396,11 @@ def _collect_appearances(
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue
             seen.add(nm)
-            # crossover の onset は**この最初の出現より後ろにはしない** (後の区間の onset が先の区間の
-            #   出現を上書きしない; 先の区間で onset が送れずに None になった場合など)
-            onset = min(onsets.get(nm, fr.frame_index), fr.frame_index)
+            onset = onsets.get(nm, fr.frame_index)
+            if skip_unusable:
+                # crossover の onset は**この最初の出現より後ろにはしない** (後の区間の onset が先の
+                #   区間の出現を上書きしない)。admissibility=False は旧挙動 (後ろでも採る)
+                onset = min(onset, fr.frame_index)
             onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr
             appearances.append(PhaseAppearance(
                 phase_name=nm, frame_index=onset, axis_value=onset_fr.axis_value,
