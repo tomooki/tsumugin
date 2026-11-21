@@ -511,6 +511,11 @@ class FrameRietveldResult:
     gpx_path: str = ""
     project_path: str = ""
     backend: str = ""
+    #: このフレームの精密化後の構造 (相名 → CIF パス) と計算パターン (ヒストグラム順の Ycalc
+    #: ファイル) — `AutoRietveldResult.exported_cifs` / ``fit_pattern_paths`` そのもの (#294;
+    #: TOPAS の成果物の中に書かれる)。空 = 書き出していない (GSAS 経路・保存しない解析)。
+    exported_cifs: Mapping[str, str] = field(default_factory=dict)
+    fit_pattern_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

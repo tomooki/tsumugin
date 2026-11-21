@@ -200,6 +200,21 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             phase: {hkey: finite_or_none(v) for hkey, v in per_hist.items()}
             for phase, per_hist in (result.crystallite_size_nm or {}).items()
         },
+        # 【相ごとの装置プロファイル (#294, TOPAS)】: TOPAS は TCHZ を相ごとに持つ。全相で同じ値の
+        #   ときだけ ``hist_profile`` にも U,V,W,X,Y (GSAS の語彙と単位) が並ぶ。軸発散は
+        #   ``hist_profile[i].Simple_Axial_Model`` [mm] (GSAS の SH/L とは別の量)。
+        "phase_profile": {
+            phase: {
+                hkey: {k: finite_or_none(float(v)) for k, v in values.items()}
+                for hkey, values in per_hist.items()
+            }
+            for phase, per_hist in (result.phase_profile or {}).items()
+        },
+        # 【精密化後の構造と計算パターン (#294)】: 相名 → CIF パス / ヒストグラム順の Ycalc ファイル
+        #   (見出し付きタブ区切り: x, yobs, ycalc, ydiff, weight, ycalc_nonphase, ycalc[相]…)。
+        #   ① にあっても ② に無ければ ③ は受け取れない。空 = 書き出していない (保存しない解析等)。
+        "exported_cifs": dict(result.exported_cifs or {}),
+        "fit_pattern_paths": list(result.fit_pattern_paths),
         # 【電池セルの層補正 (cell_layers, TOPAS 専用)】: 入射面の変位 s₀ [mm] (ヒストグラム順; 層の
         #   無いヒストグラムは null) は系列の固定値 (``cell_layers.entry_displacement_mm`` +
         #   ``refine_displacement: false``) へ、層ごとの µ [1/cm] は ``layers[].mu_cm`` へそのまま渡せる。

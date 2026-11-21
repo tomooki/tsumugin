@@ -71,6 +71,7 @@ __all__ = [
     "gsas_cw_profile_to_tchz",
     "histogram_to_topas",
     "read_instrument",
+    "tchz_to_gsas_cw_profile",
     "tof_peak_type",
     "write_xye",
 ]
@@ -270,6 +271,24 @@ def gsas_cw_profile_to_tchz(profile: "Mapping[str, float]") -> "dict[str, float]
         if profile.get(gsas_key):
             seed[topas_key] = float(profile[gsas_key]) / 100.0
     return seed
+
+
+def tchz_to_gsas_cw_profile(tchz: "Mapping[str, float]") -> "dict[str, float]":
+    """TOPAS ``TCHZ_Peak_Type`` の係数を GSAS の CW プロファイル係数 (GSAS の単位) へ戻す (#294)。
+
+    :func:`gsas_cw_profile_to_tchz` の逆 (換算は線形なので **esd も同じ関数で戻せる**)。
+    ``x``/``y`` は ``Y``/``X`` へ**入れ替わる**。``z`` は GSAS に対応物が無いので写さない。
+    結果を GSAS の語彙 (`AutoRietveldResult.hist_profile`) で返すので、標準試料で決めた値を
+    GSAS 経路の装置ファイルや `resolution.InstrumentProfile` へそのまま渡せる。
+    """
+    gsas: dict[str, float] = {}
+    for topas_key, gsas_key in _TCHZ_FROM_GSAS_GAUSSIAN:
+        if topas_key in tchz:
+            gsas[gsas_key] = float(tchz[topas_key]) / GSAS_SIGMA_TO_TCHZ
+    for topas_key, gsas_key in _TCHZ_FROM_GSAS_LORENTZIAN:
+        if topas_key in tchz:
+            gsas[gsas_key] = float(tchz[topas_key]) * 100.0
+    return gsas
 
 
 def _is_number(token: str) -> bool:

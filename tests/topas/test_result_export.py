@@ -1,0 +1,508 @@
+"""#294: TOPAS 経路の結果に GSAS 経路なら入る値を載せる。
+
+- ``exported_cifs``: 精密化値 (結果に載せた格子・座標・占有率・Uiso) から相ごとの CIF を書く
+- ``hist_profile``: TCHZ の u,v,w,x,y を **GSAS の U,V,W,X,Y (GSAS の単位)** へ戻し、軸発散
+  (``Simple_Axial_Model``) も載せる。TOPAS の x/y と GSAS の X/Y は**名前が入れ替わる**
+- ``fit_pattern_paths``: Ycalc と相ごとの寄与を書いたファイル (ヒストグラム順)
+
+スタブ経路は tc.exe を呼ばず、INP から ``.out``・``results.txt``・出力ファイルを模す。
+実 tc.exe の検算は ``-m topas`` (実データが無ければ skip)。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+
+import pytest
+
+from tsumugin.autorietveld.cif_normalize import read_structure_cif
+from tsumugin.autorietveld.model import (
+    Geometry,
+    HistogramSpec,
+    PhaseSpec,
+    Radiation,
+    RefinementStage,
+)
+from tsumugin.topas import engine as eng
+from tsumugin.topas.instrument import (
+    GSAS_SIGMA_TO_TCHZ,
+    gsas_cw_profile_to_tchz,
+    tchz_to_gsas_cw_profile,
+)
+from tsumugin.topas.parse import named_refined_esds_from_out
+
+# ---------------------------------------------------------------- 換算と読み取り (純関数)
+
+
+def test_tchz_to_gsas_inverts_the_seed_conversion_and_swaps_x_and_y():
+    """GSAS → TCHZ の換算の逆。**X/Y は入れ替わる** (GSAS の X = TOPAS の y)。"""
+    gsas = {"U": 2.0, "V": -1.5, "W": 3.0, "X": 1.2, "Y": 4.5}
+    back = tchz_to_gsas_cw_profile(gsas_cw_profile_to_tchz(gsas))
+    assert back == pytest.approx(gsas)
+    # 入れ替わりの向きを固定する (往復だけでは両方向の取り違えを見逃す)
+    assert tchz_to_gsas_cw_profile({"x": 0.03}) == pytest.approx({"Y": 3.0})
+    assert tchz_to_gsas_cw_profile({"y": 0.02}) == pytest.approx({"X": 2.0})
+    assert tchz_to_gsas_cw_profile({"w": GSAS_SIGMA_TO_TCHZ}) == pytest.approx({"W": 1.0})
+
+
+def test_tchz_to_gsas_drops_z_which_has_no_gsas_counterpart():
+    """TOPAS の z (ガウスの 1/cos²θ 項) は GSAS の Z (ローレンツの定数項) と別物 — 写さない。"""
+    assert tchz_to_gsas_cw_profile({"z": 0.5, "u": 0.0}) == {"U": 0.0}
+
+
+def test_named_refined_esds_reads_the_esd_of_refined_values_only():
+    out = (
+        "r_wp 8.1\n"
+        "   prm ze0 -0.0124`_0.00041 min -0.5 max 0.5\n"
+        "   Simple_Axial_Model(axial_h0, 9.62`_0.054)\n"
+        "   TCHZ_Peak_Type(pku0_P, 0.0012`_0.0008, pkv0_P,-0.0022`_0.0015, !pkz0_P, 0.0, "
+        "pkx0_P, 0.08`, pky0_P, 0.006`_0.01)\n"
+        "   MVW( 1213.0, 318.8`_0.005, mvw_wt_P  100.000`_0.000)\n"
+        "C_matrix_normalized\n{\n pku0_P 1.0`_9\n}\n"
+    )
+    esds = named_refined_esds_from_out(out)
+    assert esds["ze0"] == pytest.approx(0.00041)
+    assert esds["axial_h0"] == pytest.approx(0.054)
+    assert esds["pku0_P"] == pytest.approx(0.0008)
+    assert esds["pkv0_P"] == pytest.approx(0.0015)
+    assert esds["pkx0_P"] is None, "do_errors 無しの値 (esd 無し) に esd を捏造した"
+    assert "pkz0_P" not in esds, "固定値 (!) を精密化値と読んだ"
+    assert "mvw_wt_P" not in esds, "MVW の報告値をパラメータと読んだ"
+
+
+# ---------------------------------------------------------------- 偽の tc.exe
+
+
+def _hist(data: "tuple[Path, Path]") -> HistogramSpec:
+    return HistogramSpec(
+        data_path=str(data[0]), instrument_path=str(data[1]),
+        radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
+    )
+
+
+def _fake_out(inp_text: str, rwp: float, refined: "dict[str, float]") -> str:
+    """``.out`` = 精密化値を ``value`_esd`` で埋めた INP (`test_engine._topas_like_out` と同じ)。"""
+    text = inp_text
+    for name, value in refined.items():
+        text = re.sub(
+            rf"(?<![\w!])({re.escape(name)})([ \t]*,[ \t]*|[ \t]+)"
+            r"([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)",
+            lambda m, v=value: f"{m.group(1)}{m.group(2)}{v!r}`_0.001",
+            text,
+        )
+    return f"r_p 1.0 r_wp {rwp} r_exp 5.0 gof 1.5\n" + text
+
+
+_OUT_CALL = re.compile(r'Out\(\s*([A-Za-z_]\w*)\s*,\s*"([^"]*)"\s*(?:,\s*"([^"]*)"\s*)?\)')
+_NUM = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
+
+
+def _fake_results(out_text: str, rwp: float) -> str:
+    """``Out()`` を ``.out`` の宣言値で評価する (`test_engine._topas_like_results` と同じ)。"""
+    lines = [f"r_wp\t{rwp}", "gof\t1.5"]
+    for name, fmt, esd_fmt in _OUT_CALL.findall(out_text):
+        if name.startswith("mvw_"):
+            continue
+        found = re.search(
+            rf"(?<![\w!.])!?{re.escape(name)}(?:[ \t]*,[ \t]*|[ \t]+)({_NUM})(?:`_({_NUM}))?",
+            out_text,
+        )
+        if found is None:
+            continue
+        record = fmt.replace("%.8f", f"{float(found.group(1)):.8f}", 1)
+        if esd_fmt:
+            esd = float(found.group(2)) if found.group(2) else 0.0
+            record += esd_fmt.replace("%.8f", f"{esd:.8f}", 1)
+        lines.append(record.replace("\\t", "\t").replace("\\n", "\n").rstrip("\n"))
+    lines.append("wt_frac\tPbSO4\t100.0\t0.0")
+    return "\n".join(lines) + "\n"
+
+
+_XDD_OUT = re.compile(r'xdd_out\s+"([^"]+)"')
+_PHASE_OUT = re.compile(r'phase_out_X\s+"([^"]+)"')
+
+
+def _write_pattern_outputs(inp_text: str, workdir: Path, scale: float) -> None:
+    """INP が要求した ``xdd_out`` / ``phase_out_X`` のファイルを、実 tc.exe の書式で書く。
+
+    相の寄与は全点を覆わない (実 tc.exe も相の x 範囲だけを書く) — 先頭 2 点を欠く。
+    ``scale`` は段ごとに値を変え、どの段のファイルが残ったかを見分ける印にする。
+    """
+    points = [(i, 20.0 + 0.5 * i) for i in range(6)]
+    for name in _XDD_OUT.findall(inp_text):
+        rows = [
+            f"{i}\t{x:.6f}\t{100.0 + i:.6f}\t{scale * (90.0 + i):.6f}\t{0.01:.10g} "
+            for i, x in points
+        ]
+        (workdir / name).write_text("\n".join(rows) + "\n", encoding="ascii")
+    for name in _PHASE_OUT.findall(inp_text):
+        rows = [f"{i}\t{scale * (40.0 + i):.6f} " for i, _ in points[2:]]
+        (workdir / name).write_text("\n".join(rows) + "\n", encoding="ascii")
+
+
+@pytest.fixture()
+def fake_tc(monkeypatch):
+    """段ごとに (rwp, 精密化値) を仕込み、受け取った INP と作業ディレクトリを記録する偽 tc.exe。"""
+    seen: list[str] = []
+
+    def make(script):
+        it = iter(script)
+
+        def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+            rwp, refined = next(it)
+            seen.append(inp_text)
+            if rwp is None:
+                from tsumugin.errors import TopasRunError
+
+                raise TopasRunError("Abnormal program termination.")
+            _write_pattern_outputs(inp_text, Path(workdir), scale=float(len(seen)))
+            out_text = _fake_out(inp_text, rwp, refined)
+
+            class R:
+                pass
+
+            run = R()
+            run.out_text = out_text
+            run.results_text = _fake_results(out_text, rwp)
+            run.stdout = ""
+            return run
+
+        monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+        return seen
+
+    return make
+
+
+_PROFILE_STAGES = (
+    RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),
+    RefinementStage(label="S1", flags={"profile": True, "profile_lorentzian": True}),
+    RefinementStage(label="S2", flags={"profile_asymmetry": True, "displacement": True}),
+)
+
+_PROFILE_REFINED = {
+    "pku0_PbSO4": 0.0012, "pkv0_PbSO4": -0.0022, "pkw0_PbSO4": 0.0031,
+    "pkx0_PbSO4": 0.0838, "pky0_PbSO4": 0.0064,
+}
+
+
+def _run(data, cif, tmp_path, **kwargs):
+    return eng.run_topas_rietveld(
+        [_hist(data)],
+        [PhaseSpec(structure_path=str(cif), phase_name="PbSO4")],
+        keep_project=str(tmp_path / "proj"),
+        **kwargs,
+    )
+
+
+# ---------------------------------------------------------------- hist_profile
+
+
+def test_hist_profile_reports_tchz_in_gsas_vocabulary_and_units(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    fake_tc([
+        (30.0, {}),
+        (20.0, dict(_PROFILE_REFINED)),
+        (15.0, {"axial_h0": 9.62, "ze0": -0.0124}),
+    ])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES)
+
+    profile = result.hist_profile[0]
+    expected = tchz_to_gsas_cw_profile({k: _PROFILE_REFINED[f"pk{k}0_PbSO4"] for k in "uvwxy"})
+    for key in ("U", "V", "W", "X", "Y"):
+        assert profile[key] == pytest.approx(expected[key]), key
+    # 入れ替わりの向き: GSAS の X は TOPAS の y (1/cosθ 項)
+    assert profile["X"] == pytest.approx(_PROFILE_REFINED["pky0_PbSO4"] * 100.0)
+    assert profile["Y"] == pytest.approx(_PROFILE_REFINED["pkx0_PbSO4"] * 100.0)
+    assert profile["Simple_Axial_Model"] == pytest.approx(9.62)
+    assert profile["Zero"] == pytest.approx(-0.0124)
+    assert "SH/L" not in profile, "TOPAS の軸発散 (mm) を GSAS の SH/L (無次元) と名乗った"
+
+
+def test_hist_profile_refined_and_esd_follow_the_final_document(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """解放フラグは最終文書、esd は最後に受理した run の ``.out`` から (GSAS と同じ 2 状態)。"""
+    fake_tc([
+        (30.0, {}),
+        (20.0, dict(_PROFILE_REFINED)),
+        # 解放したままの TCHZ は S2 でも精密化される (実 tc.exe は esd を書き直す)
+        (15.0, {**_PROFILE_REFINED, "axial_h0": 9.62, "ze0": -0.0124}),
+    ])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES)
+
+    refined, esd = result.hist_profile_refined[0], result.hist_profile_esd[0]
+    assert refined["U"] and refined["Y"] and refined["Zero"] and refined["Simple_Axial_Model"]
+    assert esd["Zero"] == pytest.approx(0.001)
+    assert esd["Simple_Axial_Model"] == pytest.approx(0.001)
+    # 換算は線形なので esd も同じ係数で戻る (偽 .out は esd 0.001 を書く)
+    assert esd["U"] == pytest.approx(0.001 / GSAS_SIGMA_TO_TCHZ)
+    assert esd["X"] == pytest.approx(0.1)
+
+
+def test_unrefined_profile_has_no_esd(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    """プロファイルを解放しなかった解析: 値は種 (装置ファイル換算) のまま、esd は None。"""
+    fake_tc([(30.0, {})])
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),),
+    )
+    profile = result.hist_profile[0]
+    assert {"U", "V", "W", "Y"} <= set(profile)
+    assert result.hist_profile_refined[0]["U"] is False
+    assert result.hist_profile_esd[0]["U"] is None
+
+
+def test_multi_phase_profiles_that_differ_are_reported_per_phase_not_merged(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """TOPAS は相ごとに TCHZ を持つ (GSAS はヒストグラムに 1 つ)。相で値が違えば
+    ``hist_profile`` に U..Y を載せない (どちらかを黙って選ばない) — 相ごとは ``phase_profile``。
+    """
+    fake_tc([
+        (30.0, {}),
+        (20.0, {"pku0_A": 0.001, "pku0_B": 0.004}),
+    ])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [
+            PhaseSpec(structure_path=str(synthetic_cif), phase_name="A"),
+            PhaseSpec(structure_path=str(synthetic_cif), phase_name="B"),
+        ],
+        recipe=_PROFILE_STAGES[:2],
+        keep_project=str(tmp_path / "proj"),
+    )
+    assert "U" not in result.hist_profile[0]
+    assert "Zero" in result.hist_profile[0]
+    per_phase = result.phase_profile
+    assert per_phase["A"]["h0"]["U"] == pytest.approx(0.001 / GSAS_SIGMA_TO_TCHZ)
+    assert per_phase["B"]["h0"]["U"] == pytest.approx(0.004 / GSAS_SIGMA_TO_TCHZ)
+
+
+# ---------------------------------------------------------------- exported_cifs
+
+
+_STRUCTURE_STAGES = (
+    RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),
+    RefinementStage(label="S1", flags={"cell": True, "coords": True, "uiso": True}),
+)
+
+
+def test_refined_structure_is_exported_as_cif_in_the_project(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    fake_tc([
+        (30.0, {}),
+        (20.0, {"PbSO4_a": 8.4821, "PbSO4_Pb_x": 0.18790, "PbSO4_O1_z": 0.80123,
+                "PbSO4_Pb_beq": 1.4958}),
+    ])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES)
+
+    path = Path(result.exported_cifs["PbSO4"])
+    assert path.is_file()
+    assert path.parent == Path(result.project_path), "成果物 (プロジェクト) の外に書いた"
+    structure = read_structure_cif(path)
+    # 結果に載せた値と同じものが CIF に入る (結果と CIF が食い違わない)
+    assert structure.a == pytest.approx(result.refined_cells["PbSO4"][0], abs=1e-6)
+    atoms = {atom.label: atom for atom in structure.atoms}
+    assert atoms["Pb"].x == pytest.approx(0.18790, abs=1e-5)
+    assert atoms["O1"].z == pytest.approx(0.80123, abs=1e-5)
+    assert atoms["Pb"].uiso == pytest.approx(result.atom_uiso["PbSO4"]["Pb"], abs=1e-5)
+    assert atoms["Pb"].type_symbol == "Pb"
+    # 対称は入力 CIF のまま (P1 に展開しない)
+    assert structure.spacegroup_hm.replace(" ", "") == "Pnma"
+    assert len(structure.symops) == 4
+
+
+def test_export_cif_dir_writes_there_like_the_gsas_path(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """GSAS 経路と同じ引数名 ``export_cif_dir`` (消費側がバックエンドで呼び分けずに済む)。"""
+    fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821})])
+    out_dir = tmp_path / "cifs"
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES,
+                  export_cif_dir=str(out_dir))
+    assert Path(result.exported_cifs["PbSO4"]).parent == out_dir
+    assert Path(result.exported_cifs["PbSO4"]).is_file()
+
+
+def test_nothing_is_exported_when_nothing_is_saved(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """保存しない解析 (opt-out) は消える一時ディレクトリを指すパスを返さない。"""
+    fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES, save_gpx=False,
+    )
+    assert result.project_path == ""
+    assert dict(result.exported_cifs) == {}
+    assert result.fit_pattern_paths == ()
+
+
+# ---------------------------------------------------------------- Ycalc (fit_pattern_paths)
+
+
+def _read_fit(path: str) -> "tuple[list[str], list[list[float]]]":
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    header = lines[0].lstrip("#").split("\t")
+    return header, [[float(v) for v in line.split("\t")] for line in lines[1:]]
+
+
+def test_fit_pattern_has_obs_calc_and_each_phase(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821})])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES)
+
+    (path,) = result.fit_pattern_paths
+    assert Path(path).parent == Path(result.project_path)
+    header, rows = _read_fit(path)
+    assert header == ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase", "ycalc[PbSO4]"]
+    assert len(rows) == 6
+    x, yobs, ycalc, ydiff, weight, other, phase = rows[3]
+    # 偽 tc は段の通し番号を倍率にする — 受理した最後の段 (2 回目の run) の値が残る
+    assert ycalc == pytest.approx(2.0 * 93.0)
+    assert ydiff == pytest.approx(yobs - ycalc)
+    assert phase == pytest.approx(2.0 * 43.0)
+    assert other == pytest.approx(ycalc - phase)
+    # 相の x 範囲の外は寄与 0 (TOPAS は範囲外を書かない)
+    assert rows[0][6] == 0.0
+
+
+def test_fit_pattern_comes_from_the_last_accepted_stage_not_a_reverted_one(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821}), (25.0, {"PbSO4_a": 8.49})])
+    stages = (*_STRUCTURE_STAGES, RefinementStage(label="S2", flags={"cell": True}))
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=stages)
+    assert result.stage_results[-1].reverted
+    _, rows = _read_fit(result.fit_pattern_paths[0])
+    assert rows[3][2] == pytest.approx(2.0 * 93.0), "revert した段の Ycalc が残った"
+    # 段ごとの生ファイルは成果物に残さない (系列 × 段 × 相でディスクを埋めない)
+    leftovers = [p.name for p in Path(result.project_path).iterdir() if p.name.startswith("ycalc_")]
+    assert leftovers == []
+
+
+def test_pattern_outputs_do_not_capture_the_result_records(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """``phase_out_X`` / ``xdd_out`` の後ろの ``Out()`` はその出力のレコードとして**点ごとに**
+    実行される (実 tc.exe で実測) — 出力の後で ``out "results.txt" append`` に戻す。"""
+    seen = fake_tc([(30.0, {})])
+    _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),),
+    )
+    inp = seen[0]
+    for match in _PHASE_OUT.finditer(inp):
+        tail = inp[match.end():]
+        next_out = re.search(r"\bOut\(|\bout\s+\"", tail)
+        assert next_out is None or tail[next_out.start():].startswith('out "results.txt" append'), (
+            "phase_out_X の後に results への切り替えなしで Out が続く"
+        )
+
+
+def test_no_accepted_stage_leaves_no_fit_pattern(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    fake_tc([(None, {})])
+    result = _run(
+        synthetic_data, synthetic_cif, tmp_path,
+        recipe=(RefinementStage(label="S0", flags={"background": {"coeffs": 6}, "scale": True}),),
+    )
+    assert not math.isfinite(result.final_rwp)
+    assert result.fit_pattern_paths == ()
+
+
+# ---------------------------------------------------------------- ② への到達
+
+
+def test_mcp_result_dict_carries_the_new_fields(fake_tc, synthetic_cif, synthetic_data, tmp_path):
+    from tsumugin.mcp.rietveld_tools import _result_to_dict
+
+    fake_tc([(30.0, {}), (20.0, dict(_PROFILE_REFINED))])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES[:2])
+
+    from tsumugin.refine_loop.action import AnalysisInput
+
+    payload = _result_to_dict(result, AnalysisInput(histograms=(), phases=()))
+    assert payload["exported_cifs"] == dict(result.exported_cifs)
+    assert payload["fit_pattern_paths"] == list(result.fit_pattern_paths)
+    assert payload["hist_profile"][0]["U"] == pytest.approx(result.hist_profile[0]["U"])
+    assert payload["phase_profile"]["PbSO4"]["h0"]["U"] == pytest.approx(
+        result.phase_profile["PbSO4"]["h0"]["U"]
+    )
+    import json
+
+    json.dumps(payload, allow_nan=False)
+
+
+# ---------------------------------------------------------------- 実 tc.exe
+
+
+_DATA = Path("docs/benchmark/testdata")
+_real = pytest.mark.skipif(
+    not (_DATA / "PBSO4.XRA").is_file(), reason="実データ (gitignore 対象) が無い"
+)
+
+
+@pytest.fixture(scope="module")
+def real_pbso4(tmp_path_factory):
+    project = tmp_path_factory.mktemp("pbso4-export") / "proj"
+    result = eng.run_topas_rietveld(
+        [HistogramSpec(
+            data_path=str(_DATA / "PBSO4.XRA"), instrument_path=str(_DATA / "INST_XRY.PRM"),
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="GSAS",
+        )],
+        [PhaseSpec(structure_path=str(_DATA / "PbSO4-Wyckoff.cif"), phase_name="PbSO4")],
+        keep_project=str(project),
+    )
+    accepted = [i for i, s in enumerate(result.stage_results) if not s.reverted]
+    out_text = (project / f"stage{accepted[-1]}.out").read_text(encoding="utf-8")
+    return result, out_text
+
+
+def _out_value(out_text: str, name: str) -> float:
+    match = re.search(rf"(?<![\w!]){re.escape(name)}[ \t]*,?[ \t]*({_NUM})`", out_text)
+    assert match, name
+    return float(match.group(1))
+
+
+@pytest.mark.topas
+@_real
+def test_real_profile_matches_the_out_file(real_pbso4):
+    result, out_text = real_pbso4
+    profile = result.hist_profile[0]
+    tchz = {k: _out_value(out_text, f"pk{k}0_PbSO4") for k in "uvwxy"}
+    assert {k: profile[k] for k in "UVWXY"} == pytest.approx(tchz_to_gsas_cw_profile(tchz))
+    assert profile["Simple_Axial_Model"] == pytest.approx(_out_value(out_text, "axial_h0"))
+    assert profile["Zero"] == pytest.approx(_out_value(out_text, "ze0"))
+
+
+@pytest.mark.topas
+@_real
+def test_real_cif_matches_the_out_file(real_pbso4):
+    result, out_text = real_pbso4
+    structure = read_structure_cif(result.exported_cifs["PbSO4"])
+    assert structure.a == pytest.approx(_out_value(out_text, "PbSO4_a"), abs=1e-6)
+    assert structure.c == pytest.approx(_out_value(out_text, "PbSO4_c"), abs=1e-6)
+    atoms = {atom.label: atom for atom in structure.atoms}
+    assert atoms["O3"].y == pytest.approx(_out_value(out_text, "PbSO4_O3_y"), abs=1e-5)
+    assert atoms["Pb"].uiso == pytest.approx(
+        _out_value(out_text, "PbSO4_Pb_beq") / (8 * math.pi**2), abs=1e-5
+    )
+
+
+@pytest.mark.topas
+@_real
+def test_real_fit_pattern_reproduces_the_final_rwp(real_pbso4):
+    """書いた Ycalc から Rwp を計算し直すと結果の final_rwp に一致する (別の段の Ycalc でない)。"""
+    result, _ = real_pbso4
+    header, rows = _read_fit(result.fit_pattern_paths[0])
+    col = {name: i for i, name in enumerate(header)}
+    num = sum(r[col["weight"]] * (r[col["yobs"]] - r[col["ycalc"]]) ** 2 for r in rows)
+    den = sum(r[col["weight"]] * r[col["yobs"]] ** 2 for r in rows)
+    assert 100.0 * math.sqrt(num / den) == pytest.approx(result.final_rwp, rel=2e-3)
+    phase = [r[col["ycalc[PbSO4]"]] for r in rows]
+    assert max(phase) > 0.0
+    assert all(r[col["ycalc_nonphase"]] == pytest.approx(r[col["ycalc"]] - r[col["ycalc[PbSO4]"]],
+                                                         abs=2e-6) for r in rows)

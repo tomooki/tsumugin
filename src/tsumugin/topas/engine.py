@@ -81,6 +81,13 @@ from .parse import (
     parse_records,
     refined_values_from_out,
 )
+from .result_export import (
+    discard_pattern_outputs,
+    export_refined_cifs,
+    keep_pattern_outputs,
+    profile_maps,
+    with_pattern_outputs,
+)
 from .structure import (
     BEQ_PER_UISO,
     check_phase_spec_supported,
@@ -386,6 +393,7 @@ def run_topas_rietveld(
     content_constraint: "Mapping[str, float] | None" = None,
     chem_comp_restraints: "Mapping[str, object] | None" = None,
     check_occupancy_uiso: bool = False,
+    export_cif_dir: "str | None" = None,
 ) -> AutoRietveldResult:
     """実構造の自動 Rietveld を **TOPAS** で実行する。
 
@@ -448,6 +456,12 @@ def run_topas_rietveld(
         非 None を渡されたら黙って捨てず ``ValidityReport.warnings`` と ledger に残す。
         黙って無視すると「ゲートを頼んだのに何も見ていない」が Rwp にも note にも現れない
         (本モジュールが `flags.UnsupportedStageFlagError` で避けているのと同じ病理)。
+    :param export_cif_dir: 精密化**後**の構造を相ごとに CIF で書き出すディレクトリ (GSAS 経路と
+        同じ引数名・同じ規律: 既存ファイルは上書きせず連番、失敗はフィットを落とさず ledger
+        ``m12_cif_export_error``)。None なら**成果物 (`project_path`) の中へ**書く (#294) —
+        成果物を保存しない解析では書かない (消える一時ディレクトリを指すパスを返さない)。
+        書いたパスは結果の ``exported_cifs``。計算パターン (Ycalc と相ごとの寄与) も成果物の中へ
+        書き、パスを ``fit_pattern_paths`` に載せる (`topas.result_export`)。
     :returns: `AutoRietveldResult` (``backend="topas"``, ``gpx_path=""``)
     """
     # 【相の指定は構造を読む前に検める】: TOPAS が実装していない指定 (`PHASE_SPEC_FIELDS` の
@@ -584,6 +598,8 @@ def run_topas_rietveld(
         prev_rwp, prev_gof, prev_nvar = float("inf"), float("inf"), 0
 
         best_results = ""
+        best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
+        fit_patterns: tuple[str, ...] = ()
         for index, stage in enumerate(stages):
             before = doc
             note = ""
@@ -596,7 +612,9 @@ def run_topas_rietveld(
                 doc = apply_stage(doc, stage, skip_cell_phases=frozenset(auto_frozen))
                 # 【持ち越し値の行き先】: 名前の付け方が段の間でずれると値が黙って捨てられ、
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
-                inp_text, unplaced = doc.render_with_report()
+                # 【計算パターンの出力行は描画用の文書にだけ足す】 (#294): 持ち越しの対象の
+                #   文書 (`doc`) には入れない — 段を重ねるたびに行が増えないように。
+                inp_text, unplaced = with_pattern_outputs(doc).render_with_report()
                 run = run_tc(inp_text, workdir=work, basename=f"stage{index}", timeout=timeout)
                 rwp, gof, n_params = _metrics(run.out_text, run.results_text)
                 hits = limit_hits_from_out(run.out_text)
@@ -623,11 +641,15 @@ def run_topas_rietveld(
                 prev_rwp, prev_gof, prev_nvar = rwp, gof, n_params
                 if run is not None:
                     best_results = run.results_text
+                    best_out = run.out_text
+                    # 受理した段の Ycalc を残す (revert した段・失敗した段の出力は下で捨てる)。
+                    fit_patterns = keep_pattern_outputs(work, doc)
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
+            discard_pattern_outputs(work)
             if decision.is_noop:
                 # 【無言 no-op】: 段を適用したのに rwp/gof/母数がビット同一 = 何も精密化して
                 #   いない。**revert はしない** (検出のみ) — 効かない理由 (解放先が無い /
@@ -753,6 +775,22 @@ def run_topas_rietveld(
             (s.gof for s in reversed(stage_results) if not s.reverted), float("inf")
         )
 
+        refined_cells = refined_cells_from_records(records, doc, reference_cells)
+        # 【精密化後の構造を CIF で】 (#294): 結果に載せた値を書く。明示の置き場所が無ければ
+        #   作業ディレクトリへ書き、成果物の複製に乗せる (保存した先のパスを結果に載せる)。
+        cif_values = dict(
+            refined_cells=refined_cells,
+            atom_coords=atom_coords,
+            atom_occupancy=atom_occupancy,
+            atom_uiso=atom_uiso,
+            ledger=ledger,
+        )
+        exported_cifs = (
+            export_refined_cifs(export_cif_dir, phases, doc, **cif_values)  # type: ignore[arg-type]
+            if export_cif_dir
+            else export_refined_cifs(work, phases, doc, stem_prefix="refined_", **cif_values)  # type: ignore[arg-type]
+        )
+
         # 【規定: 全解析で成果物を保存する】: GSAS の .gpx に対応するのがこの作業ディレクトリ
         #   (INP/.out/results.txt)。keep_project / save_gpx / 既定保存の順位は `plan_output` が
         #   正本 — ここに写さない (写しが実装と食い違っていた: 2026-10-09)。
@@ -774,10 +812,20 @@ def run_topas_rietveld(
             ledger=ledger,
             context=active_context(),
         )
+        # 作業ディレクトリ (消える) を指すパスは返さない: 保存した先の同名ファイルへ付け替える。
+        if not export_cif_dir:
+            exported_cifs = _in_project(exported_cifs, out_project)
+        fit_pattern_paths = tuple(
+            _in_project({str(i): path for i, path in enumerate(fit_patterns)}, out_project).values()
+        )
+        if len(fit_pattern_paths) != len(fit_patterns):
+            fit_pattern_paths = ()
 
-        refined_cells = refined_cells_from_records(records, doc, reference_cells)
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
         hist_profile, preferred_orientation, crystallite_size_nm = _series_fixed_values(doc)
+        hist_profile, hist_profile_refined, hist_profile_esd, phase_profile = _merge_profiles(
+            hist_profile, profile_maps(doc, best_out)
+        )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(
             records.keyed, len(histograms), histograms
@@ -826,7 +874,46 @@ def run_topas_rietveld(
             hist_cell_displacement_mm=cell_displacement if has_layers else (),
             hist_cell_displacement_esd=cell_displacement_esd if has_layers else (),
             hist_cell_layer_mu=cell_report.layer_mu if has_layers else (),
+            hist_profile_refined=hist_profile_refined,
+            hist_profile_esd=hist_profile_esd,
+            phase_profile=phase_profile,
+            exported_cifs=exported_cifs,
+            fit_pattern_paths=fit_pattern_paths,
         )
+
+
+def _in_project(paths: "Mapping[str, str]", project: str) -> dict[str, str]:
+    """作業ディレクトリのファイルを、成果物として保存した先の同名ファイルへ付け替える。
+
+    保存していない (``project`` が "") / 複製に失敗したファイルは載せない — 消える一時
+    ディレクトリを指すパスを結果に残さない。
+    """
+    if not project:
+        return {}
+    out: dict[str, str] = {}
+    for key, path in paths.items():
+        saved = Path(project) / Path(path).name
+        if saved.is_file():
+            out[key] = str(saved)
+    return out
+
+
+def _merge_profiles(
+    values: "tuple[dict[str, float], ...]",
+    maps: "tuple[tuple[dict[str, float], ...], tuple[dict[str, bool], ...], tuple[dict[str, float | None], ...], dict]",
+) -> "tuple[tuple[dict[str, float], ...], tuple[dict[str, bool], ...], tuple[dict[str, float | None], ...], dict]":
+    """ゼロ点の値 (`_series_fixed_values`) と TCHZ・軸発散 (`result_export.profile_maps`) を合わせる。
+
+    解放の印・esd の無いキー (固定の ``th2_offset = 値;``) は「解放していない」(False / None)。
+    """
+    profiles, refined_rows, esd_rows, per_phase = maps
+    merged, refined, esds = [], [], []
+    for index, base in enumerate(values):
+        profile = {**base, **profiles[index]}
+        merged.append(profile)
+        refined.append({key: refined_rows[index].get(key, False) for key in profile})
+        esds.append({key: esd_rows[index].get(key) for key in profile})
+    return tuple(merged), tuple(refined), tuple(esds), per_phase
 
 
 _ZERO_DECL = re.compile(r"^prm !?ze(\d+) (\S+) ")

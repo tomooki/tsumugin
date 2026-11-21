@@ -1,0 +1,326 @@
+"""TOPAS 経路の結果に GSAS 経路なら入る値を載せる (#294)。
+
+``run_topas_rietveld`` の結果には、精密化後の構造 (CIF)・装置プロファイル (TCHZ と軸発散)・
+計算パターン (Ycalc と相ごとの寄与) が無かった。値はどれも TOPAS が出していた (``.out`` /
+tc.exe の出力) ので、ここで結果の語彙へ写す。
+
+===================  ==============================================  =========================
+結果の欄              出どころ                                          GSAS 経路との対応
+===================  ==============================================  =========================
+``hist_profile``     最終文書の ``TCHZ_Peak_Type`` (持ち越し値が優先)   ``Instrument Parameters``
+                     → GSAS の U,V,W,X,Y と単位へ戻す; 軸発散は          (同じキー・同じ単位)
+                     ``Simple_Axial_Model`` [mm] (GSAS の SH/L とは別物)
+``exported_cifs``    結果に載せた格子・座標・占有率・Uiso              ``export_cif_dir``
+``fit_pattern_paths`` 最後に受理した段の ``xdd_out`` / ``phase_out_X``   .gpx の Ycalc
+===================  ==============================================  =========================
+
+**計算パターンは精密化の run そのものに書かせる**: 最終値で ``iters 0`` の評価 run を足すと
+フレームごとに tc.exe が 1 回増え、値も ``.out`` の丸め (座標は 5 桁) を経たものになる。段ごとに
+出力行を足して描き (`with_pattern_outputs`)、受理した段の出力だけを残す (`keep_pattern_outputs`)。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from ..autorietveld.model import PhaseSpec
+from .inp import PhaseHistogramTerms, TopasDocument, _slug
+from .instrument import tchz_to_gsas_cw_profile
+from .parse import named_refined_esds_from_out
+
+__all__ = [
+    "AXIAL_KEY",
+    "discard_pattern_outputs",
+    "export_refined_cifs",
+    "keep_pattern_outputs",
+    "profile_maps",
+    "with_pattern_outputs",
+]
+
+#: 軸発散のキー。TOPAS の ``Simple_Axial_Model`` は**フィラメント長 [mm]** で、GSAS の ``SH/L``
+#: (無次元の (S+H)/L) とは量が違う — ``SH/L`` と名乗ると GSAS の装置ファイルへ誤って渡る。
+AXIAL_KEY = "Simple_Axial_Model"
+
+_RAW_PREFIX = "ycalc_"
+_FIT_NAME = "fit_h{index}.txt"
+
+
+# ---------------------------------------------------------------- 計算パターン
+
+
+def _raw_xdd(index: int) -> str:
+    return f"{_RAW_PREFIX}h{index}.txt"
+
+
+def _raw_phase(index: int, phase_index: int) -> str:
+    return f"{_RAW_PREFIX}h{index}_p{phase_index}.txt"
+
+
+def with_pattern_outputs(doc: TopasDocument) -> TopasDocument:
+    """計算パターンの出力行を足した**描画用**の文書を返す (持ち越しの対象の文書は変えない)。
+
+    ⚠ **出力行の後ろの ``Out()`` はその出力のレコードになる** (実 tc.exe で実測: ``phase_out_X``
+    の後ろに置いた構造の ``Out`` が相のファイルへ**点ごとに** 6000 回書かれ、results.txt から
+    消えた)。出力行の後で ``out "<results>" append`` に戻す。先頭ヒストグラムの ``xdd_out`` は
+    ``out "<results>"`` の宣言より前に描かれるので戻さない (宣言そのものが戻す)。
+    """
+    restore = (f'out "{doc.results_path}" append',) if doc.results_path else ()
+    histograms = []
+    for index, hist in enumerate(doc.histograms):
+        xdd = (
+            f'xdd_out "{_raw_xdd(index)}" load out_record out_fmt out_eqn '
+            '{ "%.0f" = Xi; "\\t%.8g" = X; "\\t%.8g" = Yobs; "\\t%.8g" = Ycalc; '
+            '"\\t%.10g\\n" = Get(weighting); }'
+        )
+        extras = (*hist.extras, xdd, *(restore if index > 0 else ()))
+        terms = dict(hist.phase_terms)
+        for phase_index, phase in enumerate(doc.phases):
+            term = terms.get(phase.phase_name, PhaseHistogramTerms())
+            line = (
+                f'phase_out_X "{_raw_phase(index, phase_index)}" load out_record out_fmt out_eqn '
+                '{ "%.0f" = Xi; "\\t%.8g\\n" = Get(phase_ycalc); }'
+            )
+            terms[phase.phase_name] = term.with_updates(extras=(*term.extras, line, *restore))
+        histograms.append(hist.with_updates(extras=extras, phase_terms=terms))
+    return doc.with_updates(histograms=tuple(histograms))
+
+
+def discard_pattern_outputs(workdir: Path) -> None:
+    """段の生の出力を消す (revert・失敗した段、または取り込んだ後)。"""
+    for path in Path(workdir).glob(f"{_RAW_PREFIX}*.txt"):
+        path.unlink(missing_ok=True)
+
+
+def _read_rows(path: Path, width: int) -> "dict[int, tuple[float, ...]]":
+    """``Xi`` → 値の列。読めない行は飛ばす (非有限は捨てる — 発散を値と読まない)。"""
+    rows: dict[int, tuple[float, ...]] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        tokens = line.split()
+        if len(tokens) != width + 1:
+            continue
+        try:
+            xi = int(float(tokens[0]))
+            values = tuple(float(token) for token in tokens[1:])
+        except ValueError:
+            continue
+        if all(math.isfinite(value) for value in values):
+            rows[xi] = values
+    return rows
+
+
+def keep_pattern_outputs(workdir: Path, doc: TopasDocument) -> "tuple[str, ...]":
+    """受理した段の生の出力を ``fit_h<i>.txt`` へまとめ、生の出力を消す。
+
+    ヒストグラムの出力が欠けたら (tc.exe が書かなかった) そのヒストグラムの前段のファイルも
+    消す — 別の段の Ycalc を最終結果と名乗らせない。相の寄与は相の x 範囲だけ書かれるので、
+    範囲外は 0 (その点の寄与は実際に 0)。
+
+    :returns: 書いたファイルのパス (ヒストグラム順)。1 本でも欠けたら空 (歯抜けを返さない)。
+    """
+    work = Path(workdir)
+    written: list[str] = []
+    complete = True
+    for index in range(len(doc.histograms)):
+        target = work / _FIT_NAME.format(index=index)
+        xdd_path = work / _raw_xdd(index)
+        phase_paths = [work / _raw_phase(index, k) for k in range(len(doc.phases))]
+        if not xdd_path.is_file() or not all(p.is_file() for p in phase_paths):
+            target.unlink(missing_ok=True)
+            complete = False
+            continue
+        pattern = _read_rows(xdd_path, 4)
+        phases = [_read_rows(path, 1) for path in phase_paths]
+        header = ["x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase"] + [
+            f"ycalc[{phase.phase_name}]" for phase in doc.phases
+        ]
+        lines = ["#" + "\t".join(header)]
+        for xi in sorted(pattern):
+            x, yobs, ycalc, weight = pattern[xi]
+            contributions = [rows[xi][0] if xi in rows else 0.0 for rows in phases]
+            values = (x, yobs, ycalc, yobs - ycalc, weight, ycalc - sum(contributions),
+                      *contributions)
+            lines.append("\t".join(f"{value:.10g}" for value in values))
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        written.append(str(target))
+    discard_pattern_outputs(work)
+    return tuple(written) if complete else ()
+
+
+# ---------------------------------------------------------------- 装置プロファイル
+
+
+_NUM = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
+_TCHZ_ARG = re.compile(rf"(!?)(pk([uvwzxy])\d+\w*)\s*,\s*({_NUM})")
+_AXIAL = re.compile(rf"Simple_Axial_Model\(\s*(!?)(\w+)\s*,\s*({_NUM})\s*\)")
+_ZERO_DECL = re.compile(r"^prm (!?)(ze(\d+)) ")
+
+def _tchz_entries(
+    peak_type: str, carried: "Mapping[str, float]", esds: "Mapping[str, float | None]"
+) -> "dict[str, tuple[float, bool, float | None]]":
+    """``TCHZ_Peak_Type`` 行 → GSAS のキー → (値, 解放したか, esd)。TCHZ でなければ空。
+
+    ``z`` は GSAS に対応物が無いので載せない。換算は線形 (係数倍) なので esd も同じ関数で戻す。
+    """
+    entries: dict[str, "tuple[float, bool, float | None]"] = {}
+    for frozen, name, key, literal in _TCHZ_ARG.findall(peak_type):
+        converted = tchz_to_gsas_cw_profile({key: float(carried.get(name, float(literal)))})
+        if not converted:
+            continue  # z
+        ((gsas_key, value),) = converted.items()
+        free = not frozen
+        esd = esds.get(name) if free else None
+        entries[gsas_key] = (
+            value,
+            free,
+            tchz_to_gsas_cw_profile({key: abs(esd)})[gsas_key] if esd is not None else None,
+        )
+    return entries
+
+
+def profile_maps(
+    doc: TopasDocument, out_text: str
+) -> "tuple[tuple[dict[str, float], ...], tuple[dict[str, bool], ...], tuple[dict[str, float | None], ...], dict[str, dict[str, dict[str, float]]]]":
+    """``(hist_profile, hist_profile_refined, hist_profile_esd, phase_profile)`` のうち TCHZ・
+    軸発散・ゼロ点の解放と esd を返す (ゼロ点の**値**は呼び出し側 `engine._series_fixed_values`)。
+
+    値は最終文書 (持ち越し済み) から読む — 解放したものは精密化値、固定したものは固定値。
+    解放の印は最終文書の ``!`` の有無、esd は最後に受理した run の ``.out`` (GSAS と同じ 2 状態:
+    正の su / ``None``)。
+
+    :param out_text: 最後に受理した run の ``.out`` ("" = 受理した run が無い → esd は全て None)
+    """
+    carried = doc.carried_values
+    esds = named_refined_esds_from_out(out_text) if out_text else {}
+    profiles: list[dict[str, float]] = []
+    refined_rows: list[dict[str, bool]] = []
+    esd_rows: list[dict[str, "float | None"]] = []
+    per_phase: dict[str, dict[str, dict[str, float]]] = {}
+    for index, hist in enumerate(doc.histograms):
+        entries: dict[str, "tuple[float, bool, float | None]"] = {}
+        for line in hist.preamble:
+            stripped = line.strip()
+            if (decl := _ZERO_DECL.match(stripped)) and int(decl.group(3)) == index:
+                free = not decl.group(1)
+                # 値は `_series_fixed_values` が持つ (ここは解放と esd だけ)。
+                entries["Zero"] = (math.nan, free, esds.get(decl.group(2)) if free else None)
+            elif axial := _AXIAL.search(stripped):
+                free = not axial.group(1)
+                name = axial.group(2)
+                entries[AXIAL_KEY] = (
+                    float(carried.get(name, float(axial.group(3)))),
+                    free,
+                    esds.get(name) if free else None,
+                )
+        phase_entries = {
+            name: _tchz_entries(terms.peak_type or "", carried, esds)
+            for name, terms in hist.phase_terms.items()
+        }
+        phase_entries = {name: found for name, found in phase_entries.items() if found}
+        for name, found in phase_entries.items():
+            per_phase.setdefault(name, {})[f"h{index}"] = {k: v for k, (v, _, _) in found.items()}
+        distinct = {tuple(sorted(found.items())) for found in phase_entries.values()}
+        if len(distinct) == 1:
+            # 【全相で同じときだけヒストグラムの値と名乗る】: 単相、または解放していない (種のまま)。
+            entries.update(next(iter(phase_entries.values())))
+        profiles.append({k: v for k, (v, _, _) in entries.items() if not math.isnan(v)})
+        refined_rows.append({k: free for k, (_, free, _) in entries.items()})
+        esd_rows.append({k: err for k, (_, _, err) in entries.items()})
+    return tuple(profiles), tuple(refined_rows), tuple(esd_rows), per_phase
+
+
+# ---------------------------------------------------------------- 精密化後の構造 (CIF)
+
+
+def _unique_path(directory: Path, stem: str) -> Path:
+    """既存ファイルを上書きしない名前 (GSAS 経路の ``export_cif_dir`` と同じ規律)。"""
+    candidate = directory / f"{stem}.cif"
+    n = 1
+    while candidate.exists():
+        candidate = directory / f"{stem}_{n}.cif"
+        n += 1
+    return candidate
+
+
+def export_refined_cifs(
+    directory: "str | Path",
+    specs: Sequence[PhaseSpec],
+    doc: TopasDocument,
+    *,
+    refined_cells: "Mapping[str, Sequence[float]]",
+    atom_coords: "Mapping[str, Mapping[str, Sequence[float]]]",
+    atom_occupancy: "Mapping[str, Mapping[str, float]]",
+    atom_uiso: "Mapping[str, Mapping[str, float]]",
+    ledger: object | None = None,
+    stem_prefix: str = "",
+) -> dict[str, str]:
+    """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
+
+    空間群・対称操作・元素は入力 CIF のまま (P1 に展開しない)。値が 1 つでも欠けた相は書かず
+    ledger ``m12_cif_export_error`` に残す (入力 CIF の値で埋めて「精密化後」と名乗らない)。
+    書き出しの失敗はフィットを落とさない (GSAS 経路と同じ)。
+    """
+    from dataclasses import replace
+
+    from ..autorietveld.cif_normalize import Atom, Structure, read_structure_cif, write_gsas_cif
+
+    out_dir = Path(directory)
+    exported: dict[str, str] = {}
+
+    def fail(phase: "str | None", error: str) -> None:
+        if ledger is not None:
+            ledger.append("m12_cif_export_error", {"phase": phase, "error": error[:200]})  # type: ignore[attr-defined]
+
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:  # noqa: BLE001 — ディレクトリが作れなくてもフィットは落とさない
+        fail(None, repr(exc))
+        return exported
+    phases = {phase.phase_name: phase for phase in doc.phases}
+    for spec in specs:
+        name = spec.phase_name
+        tmp: "Path | None" = None
+        try:
+            phase = phases[name]
+            source = read_structure_cif(spec.structure_path)
+            by_label = {atom.label: atom for atom in source.atoms}
+            cell = refined_cells.get(name)
+            if cell is None or len(cell) < 6:
+                raise ValueError("精密化後の格子が無い")
+            atoms = []
+            for site in phase.sites:
+                label = site.label
+                xyz = atom_coords.get(name, {}).get(label)
+                occ = atom_occupancy.get(name, {}).get(label)
+                uiso = atom_uiso.get(name, {}).get(label)
+                if xyz is None or occ is None or uiso is None:
+                    raise ValueError(f"原子 {label} の精密化後の値が揃わない")
+                origin = by_label.get(label)
+                atoms.append(Atom(
+                    label=label,
+                    type_symbol=origin.type_symbol if origin is not None else site.element,
+                    x=float(xyz[0]), y=float(xyz[1]), z=float(xyz[2]),
+                    occ=float(occ), uiso=float(uiso),
+                    # 動いていない座標は入力 CIF の桁数で書く (1/3 を 0.33333 に化けさせない)
+                    coord_error=origin.coord_error if origin is not None else None,
+                ))
+            structure = replace(
+                source,
+                a=float(cell[0]), b=float(cell[1]), c=float(cell[2]),
+                alpha=float(cell[3]), beta=float(cell[4]), gamma=float(cell[5]),
+                atoms=tuple(atoms),
+            )
+            assert isinstance(structure, Structure)
+            path = _unique_path(out_dir, f"{stem_prefix}{_slug(name)}")
+            # 一時ファイルに書いてから改名する (書きかけの CIF を正規の名前で残さない)
+            tmp = path.with_name(path.name + ".partial")
+            write_gsas_cif(structure, tmp, phase_name=name)
+            tmp.replace(path)
+            exported[name] = str(path)
+        except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
+            fail(name, f"{type(exc).__name__}: {exc}")
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+    return exported

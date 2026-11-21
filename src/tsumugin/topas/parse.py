@@ -22,6 +22,7 @@ __all__ = [
     "TopasRecords",
     "background_values_from_out",
     "limit_hits_from_out",
+    "named_refined_esds_from_out",
     "named_refined_values_from_out",
     "parse_out_metrics",
     "parse_records",
@@ -172,6 +173,28 @@ def named_refined_values_from_out(out_text: str) -> dict[str, float]:
         if value is not None:
             values[name] = value
     return values
+
+
+#: ``_NAMED_REFINED`` に esd (``_esd``) の捕捉を足したもの。esd の後ろの ``_LIMIT_…`` は読まない。
+_NAMED_REFINED_ESD = re.compile(
+    rf"(?<![\w!@.])([A-Za-z_]\w*)[ \t]*,?[ \t]*({_NUM})`(?:_({_NUM}))?"
+)
+
+
+def named_refined_esds_from_out(out_text: str) -> "dict[str, float | None]":
+    """名前付きパラメータの esd (名前 → esd) を返す (#294: 結果の ``hist_profile_esd``)。
+
+    拾う範囲は `named_refined_values_from_out` と同じ (精密化された値 = バッククォート付き、
+    MVW の報告値と相関行列を除く)。``do_errors`` が無く esd が書かれていない値は ``None``
+    (esd を捏造しない)。esd が有限でない値も ``None``。
+    """
+    text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
+    esds: dict[str, "float | None"] = {}
+    for name, token, esd_token in _NAMED_REFINED_ESD.findall(text):
+        if _to_float(token) is None:
+            continue
+        esds[name] = _to_float(esd_token) if esd_token else None
+    return esds
 
 
 def background_values_from_out(out_text: str) -> "list[tuple[float, ...] | None]":

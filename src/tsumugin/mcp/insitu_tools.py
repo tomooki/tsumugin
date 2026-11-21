@@ -254,6 +254,10 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   系列の途中でエンジンが混ざっていないかの検算に使う。
                 "project_path": str(f.project_path),
                 "backend": str(f.backend),
+                # 【精密化後の構造と計算パターン (#294)】: 相名 → CIF / ヒストグラム順の Ycalc
+                #   ファイル。空 = 書き出していない (GSAS・保存しない解析)。
+                "exported_cifs": dict(f.exported_cifs),
+                "fit_pattern_paths": list(f.fit_pattern_paths),
             }
             for f in result.frames
         ],
@@ -326,6 +330,10 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 gpx_path=str(fd.get("gpx_path", "") or ""),
                 project_path=str(fd.get("project_path", "") or ""),
                 backend=str(fd.get("backend", "") or ""),
+                exported_cifs={
+                    str(k): str(v) for k, v in (fd.get("exported_cifs") or {}).items()
+                },
+                fit_pattern_paths=tuple(str(p) for p in (fd.get("fit_pattern_paths") or ())),
             )
         )
     return SequentialRietveldResult(
