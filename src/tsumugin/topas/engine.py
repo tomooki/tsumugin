@@ -110,6 +110,7 @@ from .result_export import (
     discard_pattern_outputs,
     diverged,
     export_refined_cifs,
+    is_own_output,
     profile_maps,
     stale_outputs,
     source_symops,
@@ -372,8 +373,19 @@ def _save_project_artifact(
         for item in work.iterdir():
             if not item.is_file():
                 continue
+            target = destination / item.name
+            if item.name.startswith("fit_h") and target.exists() and not is_own_output(target):
+                # 利用者が置いた同名のファイル (この書き手の印が無い) は上書きしない — CIF・片付けと同じ規律
+                if skipped is not None:
+                    skipped.add(item.name)
+                if ledger is not None:
+                    ledger.append(
+                        "m12_fit_pattern_error",
+                        {"path": str(target), "error": "利用者の同名ファイルがあるので複製しません"},
+                    )
+                continue
             try:
-                shutil.copyfile(item, destination / item.name)
+                shutil.copyfile(item, target)
             except PermissionError:
                 # 計算パターン (#294) は利用者が表計算で開きがち (Windows のロック) — 観測の出力の
                 #   失敗で精密化結果を捨てない。結果には載せない (`_in_project` が中身で照合する)
@@ -940,7 +952,7 @@ def run_topas_rietveld(
         saved_patterns = [_in_project(path, out_project, skipped_copies) for path in fit_patterns]
         if fit_patterns and not all(saved_patterns) and out_project:
             export_failures.append(
-                "計算パターンを成果物へ複製できません (開かれている?): "
+                "計算パターンを成果物へ複製できません (開かれている・利用者の同名ファイルがある): "
                 + ", ".join(sorted(skipped_copies & {Path(p).name for p in fit_patterns}))
             )
         fit_pattern_paths = tuple(saved_patterns) if all(saved_patterns) else ()
@@ -993,7 +1005,10 @@ def run_topas_rietveld(
         # 【前の run のファイルを残さない】: 同じ ``keep_project`` へ回し直したとき、この書き手の印付きの
         #   計算パターン・CIF のうち、この run が書かなかったものを消す (`result_export.stale_outputs`)
         if out_project:
-            for stale in stale_outputs(out_project, (*fit_pattern_paths, *exported_cifs.values())):
+            # この run が成果物へ複製できた計算パターン (一部が複製できず fit_pattern_paths が空でも) は
+            #   消さない — 消すのは前の run のものだけ
+            this_run = (*(path for path in saved_patterns if path), *exported_cifs.values())
+            for stale in stale_outputs(out_project, this_run):
                 unlink_quietly(stale)
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)

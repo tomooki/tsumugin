@@ -2031,3 +2031,45 @@ def test_export_failures_reach_validity_not_only_the_ledger(
     assert result.fit_pattern_paths == () and result.exported_cifs == {}
     assert any("計算パターンをまとめられません" in w and "grid mismatch" in w for w in result.validity.warnings)
     assert any("CIF を書けません" in w and "PbSO4" in w for w in result.validity.warnings)
+
+
+def test_a_partial_copy_failure_keeps_the_patterns_this_run_did_copy(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """一部の計算パターンが複製できず fit_pattern_paths が空でも、この run が複製できた fit_h0.txt を
+    「前の run のもの」として消さない。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    real_copy = eng.shutil.copyfile
+
+    def locked_copy(src, dst, *args, **kwargs):
+        if Path(dst).name == "fit_h1.txt":
+            raise PermissionError("locked")
+        return real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(eng.shutil, "copyfile", locked_copy)
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data), _hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert result.fit_pattern_paths == ()
+    assert (project / "fit_h0.txt").is_file(), "この run が複製した計算パターンを消した"
+
+
+def test_a_user_file_with_the_pattern_name_is_not_overwritten(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """keep_project に利用者が置いた同名の fit_h0.txt (この書き手の印が無い) は上書きしない。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "fit_h0.txt").write_text("exported from another program", encoding="ascii")
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert (project / "fit_h0.txt").read_text(encoding="ascii") == "exported from another program"
+    assert result.fit_pattern_paths == ()
+    assert any("利用者の同名ファイル" in w for w in result.validity.warnings)

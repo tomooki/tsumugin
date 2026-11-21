@@ -175,11 +175,11 @@ class InstrumentProfile:
         # 【値は有限】: 標準試料の精密化で発散した項 (TOPAS は NaN, #294) を装置分解能として固定させない
         #   (GSAS の種に NaN が入る・② の応答が json.dumps(allow_nan=False) で落ちる)。領域の例外
         #   (`TsumuginError` かつ ValueError) で断る — 抽出の呼び出し側が縮退できるように
-        from ..errors import UnsupportedHistogramSpecError
+        from ..errors import InvalidHistogramSpecError
 
         bad = sorted(str(k) for k, v in self.values.items() if not math.isfinite(float(v)))
         if bad:
-            raise UnsupportedHistogramSpecError(
+            raise InvalidHistogramSpecError(
                 f"InstrumentProfile.values の {bad} が有限でない (標準試料の精密化で発散した項) — "
                 "装置分解能として固定できません。標準試料の精密化を見直してください"
             )
@@ -488,9 +488,9 @@ class HistogramSpec:
         #   固定値 (サイズ・選択配向・s₀) と同じく入口で断る
         if self.fixed_zero_deg is not None and not math.isfinite(float(self.fixed_zero_deg)):
             # 領域の例外 (`TsumuginError` かつ ValueError) — ② の入口が理由付きで断れる (InstrumentProfile と同じ)
-            from ..errors import UnsupportedHistogramSpecError
+            from ..errors import InvalidHistogramSpecError
 
-            raise UnsupportedHistogramSpecError(
+            raise InvalidHistogramSpecError(
                 f"HistogramSpec.fixed_zero_deg が有限でない ({self.fixed_zero_deg!r}) — 代表フレームの"
                 "ゼロ点が発散した (null) なら系列の固定値に渡さないでください"
             )

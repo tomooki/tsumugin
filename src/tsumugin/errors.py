@@ -28,6 +28,14 @@ class InvalidPhaseSpecError(TsumuginError, ValueError):
     """
 
 
+class InvalidHistogramSpecError(TsumuginError, ValueError):
+    """ヒストグラム仕様の**値**が使えないとき (例: 発散した NaN の固定ゼロ点・装置分解能, #294)。
+
+    「エンジンが実装していない」(`UnsupportedHistogramSpecError`) とは別 — 原因は値 (代表フレーム・
+    標準試料の精密化の発散) であって機能の欠けではない。② は ``{"error","error_type"}`` へ縮退させる。
+    """
+
+
 class UnsupportedHistogramSpecError(TsumuginError, ValueError):
     """ヒストグラム仕様 (`HistogramSpec`) の指定をそのエンジンが実装していないとき (精密化の前に送出)。
 
