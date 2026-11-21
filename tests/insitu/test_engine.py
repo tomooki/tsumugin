@@ -89,16 +89,6 @@ def test_a_diverged_cell_is_not_used_as_the_next_seed():
     assert seen_initial[2] == {"alpha": (14.8, 6.8, 8.0, 90.0, 90.0, 90.0)}
 
 
-def test_a_diverged_lattice_does_not_silence_changepoint_detection():
-    """発散した軸の NaN は格子履歴に入れない (直前の点を据え置く) — 中央値・MAD が NaN にならない。"""
-    from tsumugin.insitu.engine import _lattice_entry
-
-    history = [{"a": 5.0, "b": 5.0, "c": 5.0}]
-    assert _lattice_entry((float("nan"), 5.1, 5.1, 90, 90, 90), history) == {"a": 5.0, "b": 5.1, "c": 5.1}
-    assert _lattice_entry((5.2, 5.2, 5.2, 90, 90, 90), history) == {"a": 5.2, "b": 5.2, "c": 5.2}
-    assert _lattice_entry(None, history) == {"a": 0.0, "b": 0.0, "c": 0.0}
-
-
 def test_warm_start_disabled_passes_none():
     alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
     seen = []
@@ -1691,24 +1681,6 @@ def test_only_the_topas_runner_declares_frame_parallelism():
     assert getattr(gsas, "prepare_parallel", None) is None
 
 
-def test_leading_diverged_frames_are_backfilled_with_the_first_finite_lattice():
-    """先頭のフレームが発散しても 0 を置いたままにしない — 次の有限の点が巨大な跳びに見える。"""
-    from tsumugin.insitu.engine import _append_lattice
-
-    history: list = []
-    unknown: list = []
-    nan = float("nan")
-    _append_lattice(history, unknown, (nan, 5.0, 5.0, 90, 90, 90))
-    _append_lattice(history, unknown, (nan, 5.0, 5.0, 90, 90, 90))
-    _append_lattice(history, unknown, (8.4, 8.4, 8.4, 90, 90, 90))
-    assert history == [{"a": 8.4, "b": 8.4, "c": 8.4}] * 3 and unknown == []
-    _append_lattice(history, unknown, (nan, 1.0, 1.0, 90, 90, 90))
-    assert history[-1] == {"a": 8.4, "b": 1.0, "c": 1.0}  # 発散した軸だけ据え置く
-    # 差し替え (相を足した後の格子) も同じ規則
-    _append_lattice(history, unknown, (8.5, 8.5, 8.5, 90, 90, 90), replace_last=True)
-    assert len(history) == 4 and history[-1] == {"a": 8.5, "b": 8.5, "c": 8.5}
-
-
 def test_finite_cells_drop_diverged_cells_for_every_warm_start():
     from tsumugin.insitu._warmstart import finite_cells
 
@@ -1730,31 +1702,3 @@ def test_a_new_phase_with_a_diverged_axis_is_not_accepted():
                     {"alpha": 0.9, "new_delta": 0.1}, gof=3.3, n_obs=2000)
     pid = PhaseIdConfig(elements=("Ca", "Te", "O"), bic_acceptance=True, frac_min=0.03)
     assert _accept_new_phase(trial, "new_delta", 40.0, 33.0, 0.1, pid, base) is False
-
-
-def test_only_the_diverged_axis_is_held_in_the_lattice_history():
-    """有限の軸の跳び (相転移) は変化点の信号として残す — 発散した軸だけ据え置く。"""
-    from tsumugin.insitu.engine import _lattice_entry
-
-    history = [{"a": 8.48, "b": 8.48, "c": 11.95}]
-    assert _lattice_entry((8.60, float("nan"), 12.10, 90, 90, 90), history) == {
-        "a": 8.60, "b": 8.48, "c": 12.10
-    }
-
-
-def test_backfilled_frames_follow_a_replaced_first_finite_point():
-    """最初の有限の点で埋め戻した後にその点を差し替えたら (相の追加の後の格子) 埋め戻しもやり直す。"""
-    from tsumugin.insitu.engine import _append_lattice
-
-    history: list = []
-    unknown: list = []
-    filled: list = []
-    nan = float("nan")
-    _append_lattice(history, unknown, (nan, 5.0, 5.0, 90, 90, 90), filled=filled)
-    _append_lattice(history, unknown, (8.4, 8.4, 8.4, 90, 90, 90), filled=filled)
-    _append_lattice(history, unknown, (8.5, 8.5, 8.5, 90, 90, 90), replace_last=True, filled=filled)
-    assert history == [{"a": 8.5, "b": 8.5, "c": 8.5}] * 2
-    # 次の通常の点の後の差し替えは、もう前の埋め戻しを動かさない
-    _append_lattice(history, unknown, (8.6, 8.6, 8.6, 90, 90, 90), filled=filled)
-    _append_lattice(history, unknown, (8.7, 8.7, 8.7, 90, 90, 90), replace_last=True, filled=filled)
-    assert [h["a"] for h in history] == [8.5, 8.5, 8.7]

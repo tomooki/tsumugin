@@ -1442,3 +1442,18 @@ def test_export_brml_frames_degrades_unsupported_zip_member(tmp_path, kw):
     src.write_bytes(bytes(b))
     out = export_brml_frames(str(src), str(tmp_path / "o"))
     assert out["error_type"] == "ValueError"
+
+
+def test_an_undetermined_fraction_comes_back_as_nan_not_missing():
+    """② の往復で決まっていない分率 (発散した TOPAS の NaN → null, #294) を落とさない — 落とすと
+    読み手の ``.get(name, 0.0)`` が 0 と読み、振動・不連続の検査が 0 への落ち込みを見る。"""
+    import math
+
+    d = _divergent_seq_dict()
+    d["frames"][2]["phase_fractions"] = {"tetra": None}
+    d["frames"][2]["phase_weight_fractions"] = {"tetra": None}
+    d["frames"][2]["refined_cells"] = {"tetra": [None, 10.0, 10.0, 90, 90, 90]}
+    seq = _result_from_dict(d)
+    assert math.isnan(seq.frames[2].phase_fractions["tetra"])
+    assert math.isnan(seq.frames[2].phase_weight_fractions["tetra"])
+    assert math.isnan(seq.frames[2].refined_cells["tetra"][0])

@@ -303,11 +303,16 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
     esd は復元しない (転移推定は値のみを使い、esd が要る ③ は元の dict を直接読む)。
     """
     frames = []
+    # 【null は NaN に戻す】: 書き出し (`seq_result_to_dict`) は決まっていない値 (発散した TOPAS の
+    #   NaN, #294) を null にする。落とすと読み手の ``.get(name, 0.0)`` が 0 と読み、分率の振動・不連続の
+    #   検査が「0 への落ち込み」を見る (NaN なら検査側が飛ばす)
+    def undetermined(value: object) -> float:
+        return float("nan") if value is None else float(value)  # type: ignore[arg-type]
+
     for fd in d.get("frames", []):  # type: ignore[union-attr]
         cells = {
-            name: tuple(float(x) for x in cell)
+            name: tuple(undetermined(x) for x in cell)
             for name, cell in (fd.get("refined_cells") or {}).items()
-            if all(x is not None for x in cell)
         }
         frames.append(
             FrameRietveldResult(
@@ -318,14 +323,13 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 gof=float(fd["gof"]) if fd.get("gof") is not None else float("inf"),
                 refined_cells=cells,
                 phase_fractions={
-                    k: float(v) for k, v in (fd.get("phase_fractions") or {}).items() if v is not None
+                    k: undetermined(v) for k, v in (fd.get("phase_fractions") or {}).items()
                 },
                 phase_names=tuple(fd.get("phase_names", ())),
                 refine_failed=bool(fd.get("refine_failed", False)),
                 phase_weight_fractions={
-                    k: float(v)
+                    k: undetermined(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()
-                    if v is not None
                 },
                 gpx_path=str(fd.get("gpx_path", "") or ""),
                 project_path=str(fd.get("project_path", "") or ""),

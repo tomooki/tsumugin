@@ -397,3 +397,18 @@ def test_changepoint_config_backward_compatible_constructor():
     cfg_new = ChangepointConfig(new_peak_persistence=1, new_peak_min_height_frac=0.1)
     assert cfg_new.new_peak_persistence == 1  # 【確認内容】: 持続条件を上書き可 🔵
     assert cfg_new.new_peak_min_height_frac == pytest.approx(0.1)  # 【確認内容】: 強度閾値を上書き可 🔵
+
+
+def test_an_undetermined_lattice_value_does_not_silence_the_lattice_check():
+    """発散した軸 (TOPAS は NaN, #294) は差分に入れず、次の有限の値は直前の有限の値との差を採る —
+    NaN が 1 つ入ると中央値/MAD が NaN になり、以後の格子ジャンプ判定が黙って止まっていた。"""
+    nan = float("nan")
+    history = [{"a": 5.0}, {"a": nan}, {"a": 5.001}, {"a": 5.002}, {"a": 5.001}, {"a": 5.0}, {"a": 5.5}]
+    sig = detect_changepoint(FLAT_RWP + [10.0], history, 0)
+    assert sig.triggered and "lattice_jump" in sig.reasons and math.isfinite(sig.z_lattice)
+    # 先頭が NaN でも同じ
+    sig = detect_changepoint(FLAT_RWP + [10.0], [{"a": nan}] + JUMP_LATTICE, 0)
+    assert "lattice_jump" in sig.reasons
+    # 現フレームの軸が決まっていなければ跳びを判定しない (NaN を漏らさない)
+    sig = detect_changepoint(FLAT_RWP, JUMP_LATTICE[:-1] + [{"a": nan}], 0)
+    assert "lattice_jump" not in sig.reasons and sig.z_lattice == 0.0

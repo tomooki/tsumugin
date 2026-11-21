@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from ..autorietveld.cif_normalize import Structure
-from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
+from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec, is_finite_cell
 from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import unlink_quietly
@@ -519,7 +519,7 @@ def export_refined_cifs(
             cell = refined_cells.get(name)
             if cell is None or len(cell) < 6:
                 raise ValueError("精密化後の格子が無い")
-            if not all(math.isfinite(float(v)) for v in cell[:6]):
+            if not is_finite_cell(cell[:6]):
                 raise ValueError("精密化後の格子が有限でない (発散)")
             atoms = []
             for site in phase.sites:

@@ -319,3 +319,10 @@ def test_a_diverged_mvw_volume_is_not_counted_as_a_parameter():
     )
     assert refined_values_from_out(text) == [(pytest.approx(8.479139), pytest.approx(0.000126))]
     assert nonfinite_refined_count(text) == 0
+
+
+def test_a_value_only_record_with_a_numeric_label_is_not_misread():
+    """値だけの記録 (``occ_unrefined``) の末尾の非有限は値 — 手前の数字のラベル ``1`` を値と読まない。"""
+    tab = chr(9)
+    rec = parse_records(tab.join(["occ_unrefined", "A", "1", "-nan(ind)"]) + chr(10))
+    assert "A" not in rec.keyed.get("occ_unrefined", {})

@@ -77,6 +77,10 @@ class TopasRecords:
     keyed: dict[str, dict[str, "tuple[float, float | None]"]] = field(default_factory=dict)
 
 
+#: esd の列を持たない (値だけの) ``Out`` の記録 (`inp` の書式)。
+_VALUE_ONLY_RECORDS = frozenset({"coord_unrefined", "occ_unrefined", "beq_unrefined", "hist_rwp"})
+
+
 def parse_records(text: str) -> TopasRecords:
     """タブ区切りレコードを構造化する。**壊れた行は黙って飛ばす**。
 
@@ -97,8 +101,13 @@ def parse_records(text: str) -> TopasRecords:
             continue
         # 末尾の数値列を (値, esd) とみなし、その手前をキーとする。
         numeric_tail: list[float] = []
+        # esd の列を持つ記録 (書式は `inp` の ``Out(…, "…%.8f", "\t%.8f\n")``) だけ — 値だけの記録
+        #   (``occ_unrefined`` 等) の末尾の非有限は値であり、手前の数字はラベル (``A/1``) である
         nonfinite_esd = (
-            len(rest) >= 3 and is_nonfinite_token(rest[-1]) and _to_float(rest[-2]) is not None
+            name not in _VALUE_ONLY_RECORDS
+            and len(rest) >= 3
+            and is_nonfinite_token(rest[-1])
+            and _to_float(rest[-2]) is not None
         )
         if nonfinite_esd:
             # 【値は有限・esd だけ非有限】 (特異な行列で TOPAS が esd を ``-nan(ind)`` と書く): 記録を

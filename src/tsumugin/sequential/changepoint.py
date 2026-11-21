@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
@@ -87,12 +88,21 @@ def _axis_diff_series(lattice_history: Sequence[Mapping[str, float]], key: str) 
     @returns: フレーム間差分の並び (末尾が現フレーム差分)
     """
     # 【差分列構築】: 連続フレーム対の差分を採り、生値の滑らかなトレンドを打ち消す 🔵
+    # 【決まっていない値は飛ばす】: 発散した軸 (TOPAS は NaN, #294) のフレームは差分に入れず、次の有限の
+    #   値は**直前の有限の値**との差を採る — NaN が 1 つ入ると中央値/MAD が NaN になり、以後 window
+    #   フレームの格子ジャンプ判定が黙って止まる
     diffs: list[float] = []
-    for i in range(1, len(lattice_history)):
-        prev = lattice_history[i - 1]
-        curr = lattice_history[i]
-        if key in prev and key in curr:
-            diffs.append(float(curr[key]) - float(prev[key]))
+    last: float | None = None
+    for i, frame in enumerate(lattice_history):
+        if key not in frame:
+            last = None  # 軸が無いフレームは連続対を切る (従来どおり)
+            continue
+        value = float(frame[key])
+        if not math.isfinite(value):
+            continue
+        if last is not None and i > 0:
+            diffs.append(value - last)
+        last = value
     return diffs
 
 
@@ -113,6 +123,8 @@ def _lattice_z(lattice_history: Sequence[Mapping[str, float]], *, window: int) -
     axis_keys = sorted(lattice_history[-1].keys())
     z_values: list[float] = []
     for key in axis_keys:
+        if not math.isfinite(float(lattice_history[-1][key])):
+            continue  # 現フレームのこの軸は決まっていない — 跳びを判定しない
         diffs = _axis_diff_series(lattice_history, key)
         if not diffs:
             continue
