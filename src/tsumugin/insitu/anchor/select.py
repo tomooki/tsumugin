@@ -28,7 +28,7 @@ import math
 from typing import TYPE_CHECKING, Callable
 
 from ..model import FrameRietveldResult
-from .admissibility import frame_inadmissibility
+from .admissibility import pass_inadmissibility
 from .model import AnchorConfig, CrossoverChoice, Segment, SegmentPass
 
 if TYPE_CHECKING:  # 型注釈専用 — 実行時 import は遅延させ numpy-only を保つ
@@ -129,9 +129,12 @@ def select_crossover(
 
     # --- #290 相ごとの admissibility (比較の前に掛ける) ---
     specs = _anchor_specs(seg)
-    contested = _contested_phases(seg)
-    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, specs, cfg, contested)
-    bad_b = _inadmissible(br_, inner, seg.right, seg.left, specs, cfg, contested)
+    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg)
+    bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg)
+    # 経路選定で「使えない」= 非許容 **または精密化の失敗**。失敗は admissibility の理由には
+    #   しない (refine_failed で既に可視) が、失敗した fit を収束した fit より優先してはならない。
+    unfit_f = {j: bool(bad_f.get(j)) or fr_[j].refine_failed for j in inner if j in fr_}
+    unfit_b = {j: bool(bad_b.get(j)) or br_[j].refine_failed for j in inner if j in br_}
     rejected = tuple(
         {"frame": j, "direction": d, "reasons": list(bad[j])}
         for j in inner
@@ -147,11 +150,11 @@ def select_crossover(
             for j, d in directions.items()
             if (bad_f if d == "forward" else bad_b).get(j)
         }
-        # 反対側のパスがあり、そちらは許容だった = 1 回の crossover の制約で採れなかった
+        # 反対側のパスがあり、そちらは使えた (許容かつ収束) = 1 回の crossover の制約で採れなかった
         forced = tuple(
             j for j in inner if j in unconverged
             and j in (br_ if directions[j] == "forward" else fr_)
-            and not (bad_b if directions[j] == "forward" else bad_f).get(j)
+            and not (unfit_b if directions[j] == "forward" else unfit_f)[j]
         )
         if not cfg.admissibility:
             status = ""
@@ -186,7 +189,7 @@ def select_crossover(
         for j in inner:
             f, b = fr_[j], br_[j]
             raw[j] = "forward" if f.rwp <= b.rwp else "backward"
-            f_bad, b_bad = bool(bad_f.get(j)), bool(bad_b.get(j))
+            f_bad, b_bad = unfit_f[j], unfit_b[j]
             dirs[j] = ("forward" if b_bad else "backward") if f_bad != b_bad else raw[j]
             tb += f.rwp if dirs[j] == "forward" else b.rwp
         moved = tuple(j for j in inner if dirs[j] != raw[j])
@@ -197,21 +200,21 @@ def select_crossover(
     fb = [frame_bic(fr_[j], cfg) for j in inner]
     bb = [frame_bic(br_[j], cfg) for j in inner]
     m = len(inner)
-    # 前方の先頭 s 本 / 後方の残りの bic と非許容数を累積和で (s ごとに数え直さない)
-    pre_fb, pre_bad_f = [0.0], [0]
-    for j, v in zip(inner, fb):
-        pre_fb.append(pre_fb[-1] + v)
-        pre_bad_f.append(pre_bad_f[-1] + (1 if bad_f.get(j) else 0))
-    suf_bb, suf_bad_b = [0.0] * (m + 1), [0] * (m + 1)
+    # 使えないフレーム数は累積和で (s ごとに数え直さない)。bic の和は**元の式のまま** — 足す順序を
+    #   変えると浮動小数の丸めが変わり、admissibility=False でも旧版と別の s を選びうる。
+    pre_bad_f = [0]
+    for j in inner:
+        pre_bad_f.append(pre_bad_f[-1] + (1 if unfit_f.get(j) else 0))
+    suf_bad_b = [0] * (m + 1)
     for k in range(m - 1, -1, -1):
-        suf_bb[k] = suf_bb[k + 1] + bb[k]
-        suf_bad_b[k] = suf_bad_b[k + 1] + (1 if bad_b.get(inner[k]) else 0)
+        suf_bad_b[k] = suf_bad_b[k + 1] + (1 if unfit_b.get(inner[k]) else 0)
     cands: list[tuple[int, float, bool]] = []
     n_bad: list[int] = []
     for s in range(0, m + 1):
+        tb = sum(fb[:s]) + sum(bb[s:])
         mono = _is_monotonic(inner, s, fr_, br_, new_phases)
-        cands.append((s, pre_fb[s] + suf_bb[s], mono))
-        n_bad.append(pre_bad_f[s] + suf_bad_b[s])
+        cands.append((s, tb, mono))
+        n_bad.append(pre_bad_f[s] + suf_bad_b[s] if cfg.admissibility else 0)
     # 非許容フレームの数が最小の候補だけを比べる (0 で済むなら非許容な経路は勝てない)
     min_bad = min(n_bad)
     allowed = [c for c in cands if n_bad[c[0]] == min_bad]
@@ -312,27 +315,14 @@ def _anchor_specs(seg: Segment) -> "dict[str, PhaseSpec]":
     return specs
 
 
-def _contested_phases(seg: Segment) -> "frozenset[str]":
-    """区間の争点の相 = 両アンカーに共通でない相 (有意性を検める相)。片側区間は争点なし。"""
-    left = frozenset(seg.left.phase_names) if seg.left is not None else None
-    right = frozenset(seg.right.phase_names) if seg.right is not None else None
-    if left is None or right is None:
-        return frozenset()
-    return left ^ right
-
-
 def _inadmissible(
     results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
-    other: "Anchor | None", specs: "Mapping[str, PhaseSpec]", cfg: AnchorConfig,
-    contested: "frozenset[str]" = frozenset(),
+    other: "Anchor | None", cfg: AnchorConfig,
 ) -> "dict[int, tuple[str, ...]]":
-    """パスの各フレームの非許容理由 (空タプル = 許容)。格子は区間のどちらかのアンカーから測る。"""
-    start_cells = dict(start.refined_cells) if start is not None else {}
-    other_cells = dict(other.refined_cells) if other is not None else None
-    return {
-        j: frame_inadmissibility(results[j], start_cells, cfg, specs, other_cells, contested)
-        for j in inner if j in results
-    }
+    """パスの各フレームの非許容理由 (空タプル = 許容)。warm-start と同じ `pass_inadmissibility`。"""
+    if start is None:
+        return {}
+    return {j: pass_inadmissibility(results[j], start, other, cfg) for j in inner if j in results}
 
 
 def assemble_path(

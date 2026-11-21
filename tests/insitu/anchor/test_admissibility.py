@@ -486,6 +486,7 @@ def test_unconverged_onset_frame_is_not_reported_as_the_appearance():
     assert res.frames[1].inadmissible and "ghost" in res.frames[1].phase_names
     ghost = [a for a in res.appearances if a.phase_name == "ghost"]
     assert ghost and ghost[0].frame_index == 2
+    assert ghost[0].evidence["onset_from_crossover"] is True  # 区間の onset を次の収束フレームへ送った
 
 
 # --- /code-review 第 2 巡 ----------------------------------------------------------------------
@@ -677,3 +678,86 @@ def test_pass_does_not_warm_start_from_an_inadmissible_fit():
     assert seen[3] == CELL_A  # 暴走した frame 2 の格子 (11.5) から出発しない
     refine_segment_forward(seg, frames, runner)  # cfg なし = 旧挙動 (引き継ぐ)
     assert seen[3] == runaway
+
+
+# --- /code-review 第 4 巡 ----------------------------------------------------------------------
+
+def test_failed_fit_does_not_beat_a_converged_inadmissible_fit_in_crossover():
+    """後方 frame 1 が失敗 (bic=inf)、前方 frame 1 が非許容: 失敗を「許容」と数えて inf の経路を採らない。"""
+    inner = [1, 2, 3]
+    seg = _seg(inner)
+    fwd = SegmentPass("forward", {1: _fr(1, 2.0, ("alpha",), size={"alpha": 1.0}),
+                                  2: _one(2, 2.0), 3: _one(3, 2.0)})
+    bwd = SegmentPass("backward", {1: _fr(1, 1.0, ("alpha", "ghost"), failed=True),
+                                   2: _good_two(2, 1.0), 3: _good_two(3, 1.0)})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.total_bic < float("inf")
+    assert choice.crossover_frame == 1 and set(choice.unconverged) == {1}
+    assert choice.forced_frames == ()  # 反対側は失敗 = 使える fit は無かった
+
+
+def test_rwp_per_frame_prefers_converged_over_failed():
+    left = _anchor(1, (ALPHA,), {"alpha": CELL_A})
+    right = _anchor(3, (ALPHA,), {"alpha": CELL_A})
+    seg = Segment(left=left, right=right, frame_indices=(2,))
+    fwd = SegmentPass("forward", {2: _fr(2, 1.0, ("alpha",), size={"alpha": 1.0})})
+    bwd = SegmentPass("backward", {2: _fr(2, 1.0, ("alpha",), failed=True)})
+    choice = select_crossover(seg, fwd, bwd, CFG)
+    assert choice.directions == {2: "forward"} and choice.forced_frames == ()
+
+
+def test_backward_pass_follows_a_decaying_contested_phase():
+    """後方パスで新相が onset へ向けて 1 wt% 未満へ減るのは正当 — 有意性では種付けを据え置かない。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult
+    from tsumugin.autorietveld.validity import ValidityReport
+    from tsumugin.insitu.anchor.segment import refine_segment_backward
+    from tsumugin.insitu.model import FrameSpec
+
+    seen: dict[int, dict] = {}
+    wts = {3: 0.005, 2: 0.002}
+
+    def runner(frame, phases, initial_cells, initial_fractions=None):
+        j = int(frame.axis_value)
+        seen[j] = dict(initial_fractions or {})
+        g = wts[j]
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=10.0, final_gof=1.0,
+            refined_cells={"alpha": CELL_A, "ghost": CELL_G},
+            validity=ValidityReport(passed=True), n_obs=2000,
+            phase_fractions={"alpha": 1.0 - g, "ghost": g},
+            phase_weight_fractions={"alpha": 1.0 - g, "ghost": g},
+            phase_weight_fraction_esd={"alpha": 0.001, "ghost": 0.001},
+        )
+
+    frames = [FrameSpec(f"f{j}.xye", axis_value=float(j)) for j in range(5)]
+    seg = _seg([2, 3])
+    refine_segment_backward(seg, frames, runner, cfg=CFG)
+    assert seen[2].get("ghost") == pytest.approx(0.005)  # frame 3 (0.5 wt%, 有意でない) から引き継ぐ
+
+
+def test_pass_uses_its_own_anchor_phase_specs():
+    """右アンカーだけがサイズを固定している相: 後方パスの判定は右アンカーの仕様で (左の仕様で落とさない)。"""
+    nano = dataclasses.replace(GHOST, fixed_crystallite_size_nm=2.0)
+    left = _anchor(1, (ALPHA, GHOST), {"alpha": CELL_A, "ghost": CELL_G})
+    right = _anchor(3, (ALPHA, nano), {"alpha": CELL_A, "ghost": CELL_G})
+    seg = Segment(left=left, right=right, frame_indices=(2,))
+    fr = _fr(2, 1.0, ("alpha", "ghost"), wt={"alpha": 0.7, "ghost": 0.3},
+             wt_esd={"alpha": 0.01, "ghost": 0.01}, size={"alpha": 80.0, "ghost": 2.0})
+    choice = select_crossover(seg, SegmentPass("forward", {2: fr}), SegmentPass("backward", {2: fr}), CFG)
+    assert {r["direction"] for r in choice.rejected} == {"forward"}
+
+
+def test_oscillation_and_discontinuity_ignore_unconverged_fractions():
+    from tsumugin.insitu.model import SequentialRietveldResult
+    from tsumugin.insitu.phaseset import flag_nonmonotonic_fraction
+    from tsumugin.insitu.repair import detect_discontinuities
+
+    def two(j, g, bad=False):
+        fr = dataclasses.replace(_good_two(j), phase_fractions={"alpha": 1.0 - g, "ghost": g})
+        return dataclasses.replace(fr, inadmissible=("size:ghost=2nm<5nm",)) if bad else fr
+
+    zig = (two(0, 0.1), two(1, 0.6, True), two(2, 0.12), two(3, 0.7, True), two(4, 0.14))
+    seq = SequentialRietveldResult(frames=zig)
+    report = flag_nonmonotonic_fraction(seq, "ghost", min_amplitude=0.05, max_turning_points=0)
+    assert len(report.fractions) == 5 and report.turning_points == 0
+    assert not any("fraction_deviation" in d.reasons for d in detect_discontinuities(seq))

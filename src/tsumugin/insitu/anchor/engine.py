@@ -321,15 +321,17 @@ def _run_anchored_sequential(
                 "(FR-335) の僅差帯で結合妥当な経路が 1 つもありません。bic 最良を保持しましたが、"
                 "**採用経路の構造は物理的に疑わしい** — 相集合そのものを見直してください"
             )
-        # 「収束せず」のフレームを onset にしない (appearance は次の許容フレームから取る)
-        if (
-            choice.onset_frame is not None and seg.right is not None
-            and choice.onset_frame not in choice.unconverged
-        ):
+        # 「収束せず」のフレームを onset にしない — 同じ区間で後方を採った次の収束フレームへ送る
+        #   (落とすだけだと、後の区間の onset が先の区間の出現を上書きする)
+        onset = choice.onset_frame
+        if onset is not None and onset in choice.unconverged:
+            later = [j for j in seg.frame_indices if j > onset and j not in choice.unconverged]
+            onset = later[0] if later else None
+        if onset is not None and seg.right is not None:
             for p in frozenset(seg.right.phase_names) - frozenset(
                 seg.left.phase_names if seg.left else ()
             ):
-                onsets[p] = min(onsets.get(p, choice.onset_frame), choice.onset_frame)
+                onsets[p] = min(onsets.get(p, onset), onset)
 
     # frame 順に組み立て (欠測は失敗フレーム)
     frame_results = tuple(

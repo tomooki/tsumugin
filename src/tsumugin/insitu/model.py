@@ -489,7 +489,8 @@ class FrameRietveldResult:
         欠落 = 取れなかった (スタブ・失敗フレーム)。admissibility (#290) の入力。
     :param inadmissible: M10 の相ごとの admissibility (#290) で**採用した fit が満たさなかった条件**
         (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` / ``"insignificant:<相>=…"`` /
-        ``"validity_failed"`` / ``"refine_failed"``)。**非空 = 「収束せず」** — 相集合・相分率を
+        ``"validity_failed"``)。精密化の失敗はここに入らない (``refine_failed`` を見る; 両方まとめて
+        判断するなら `usable`)。**非空 = 「収束せず」** — 相集合・相分率を
         結論に使ってはならない (`cell_series`/`fraction_series` はこのフレームを落とす)。前方/後方の
         両方とも非許容のフレームのほか、crossover が 1 回しか許されないため許容な側を採れなかった
         フレームとアンカーフレーム自身も入りうる。空 = 違反なし (または検査していない: M9 逐次は

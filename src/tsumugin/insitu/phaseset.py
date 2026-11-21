@@ -478,8 +478,11 @@ def flag_nonmonotonic_fraction(
     :returns: `NonMonotonicReport` (`fractions` に判定した Scale 系列を含む)
     """
     fractions = tuple(float(f.phase_fractions.get(phase_name, 0.0)) for f in result.frames)
+    # 「収束せず」(#290) のフレームの分率 (ゴースト相を含みうる) は turning point に数えない。
+    #   `fractions` はフレームと 1:1 のまま返す (③ が値をフレームへ対応付ける契約)。
+    judged = tuple(v for v, f in zip(fractions, result.frames) if not f.inadmissible)
 
-    if len(fractions) < 3:
+    if len(judged) < 3:
         return NonMonotonicReport(
             phase_name=phase_name,
             turning_points=0,
@@ -488,7 +491,7 @@ def flag_nonmonotonic_fraction(
             reason="フレーム数が 3 未満のため振動判定を行いません。",
         )
 
-    turning_points = _count_turning_points(fractions, min_amplitude)
+    turning_points = _count_turning_points(judged, min_amplitude)
     flagged = turning_points > max_turning_points
 
     if flagged:

@@ -151,7 +151,8 @@ def _refine_anchor(
         phase_weight_fractions=wfracs, phase_weight_fraction_esd=wfrac_esd, cell_esd=cesd,
         alkali=alkali, ab_check=ab_check, **_artifact_of(res),  # type: ignore[arg-type]
         crystallite_size_nm={
-            n: v for n, v in crystallite_sizes_nm(res).items() if n in {s.phase_name for s in specs}
+            n: v for n, v in crystallite_sizes_nm(res).items()
+            if n in frozenset(s.phase_name for s in specs)
         },
     )
 
