@@ -528,6 +528,13 @@ class FrameRietveldResult:
     inadmissible: tuple[str, ...] = ()
 
     @property
+    def admissible(self) -> bool:
+        """M10 の admissibility (#290) の印が無いか (精密化の失敗は問わない)。M9 と共有の消費者
+        (相集合の完全性・振動判定・分率の不連続) が「失敗の扱いは M9 のまま、#290 の印だけで変える」
+        ための名前付きの述語。両方まとめて判断するなら `usable`。"""
+        return not self.inadmissible
+
+    @property
     def usable(self) -> bool:
         """このフレームの fit を結論 (相分率・相集合・修復の種) に使ってよいか。
 
@@ -558,6 +565,8 @@ class FrameRietveldResult:
 #: (``size`` / ``insignificant``) と ``cell_drift:<相>.<a|b|c>=…``。それ以外 (``validity_failed``) は
 #: フレーム全体に掛かる。
 PHASE_REASON_KINDS = ("size", "insignificant", "cell_drift")
+#: フレーム全体に掛かる理由 (相に帰属しない)。
+REASON_VALIDITY_FAILED = "validity_failed"
 
 
 def phase_reason(kind: str, phase: str, detail: str, axis: "str | None" = None) -> str:

@@ -94,6 +94,9 @@ class AnchorConfig:
     require_frame_validity: bool = False
 
     def __post_init__(self) -> None:
+        for name in ("admissibility", "require_frame_validity"):
+            if not isinstance(getattr(self, name), bool):  # 文字列 "false" 等を真偽に読み替えない
+                raise ValueError(f"AnchorConfig.{name} は真偽値である必要があります: {getattr(self, name)!r}")
         for name in ("min_crystallite_size_nm", "max_cell_drift", "min_weight_fraction",
                      "significance_sigma"):
             value = getattr(self, name)

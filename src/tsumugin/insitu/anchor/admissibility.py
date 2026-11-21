@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
-from ..model import phase_reason
+from ..model import REASON_VALIDITY_FAILED, phase_reason
 
 if TYPE_CHECKING:
     from ...autorietveld.model import PhaseSpec
@@ -98,10 +98,11 @@ def nano_at_every_anchor(anchors: "Sequence[Anchor]", cfg: "AnchorConfig") -> fr
     for a in anchors:
         specs = a.specs_by_name
         for name in a.phase_names:
-            size = a.crystallite_size_nm.get(name)
-            if size is None or not size_judged(specs.get(name)):  # 判定されない相は知らせない
+            if not size_judged(specs.get(name)):  # 判定されない相は知らせない
                 continue
-            seen[name] = seen.get(name, True) and size < floor
+            size = a.crystallite_size_nm.get(name)
+            # 測っていないアンカーがあれば「全アンカーで」とは言わない
+            seen[name] = seen.get(name, True) and size is not None and size < floor
     return frozenset(n for n, small in seen.items() if small)
 
 
@@ -139,6 +140,8 @@ def frame_inadmissibility(
     specs: "Mapping[str, PhaseSpec] | None" = None,
     other_cells: "Mapping[str, Cell] | None" = None,
     significance_phases: "frozenset[str] | None" = None,
+    *,
+    anchor_frame: bool = False,
 ) -> tuple[str, ...]:
     """フレームが満たさない admissibility 条件を理由文字列の列で返す (空 = 許容)。
 
@@ -148,6 +151,8 @@ def frame_inadmissibility(
         値の範囲 ± ``max_cell_drift`` に入れば許容 (区間内の正当な伸縮は両アンカーの間にある)
     :param significance_phases: 有意性を検める相 (None = 全相)。M10 は区間の争点の相 (両アンカーに
         共通でない相) だけを渡す
+    :param anchor_frame: アンカーフレーム自身の判定 — 結晶子サイズ (と opt-in の validity) だけを見る。
+        格子はアンカー自身が基準、相集合はアンカーの確定 (同定/`anchor_table`) の判断なので有意性も見ない
     :param cfg: 閾値 (`AnchorConfig.admissibility` が False なら常に空)
     :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る; None なら固定なしとみなす)
     """
@@ -168,6 +173,8 @@ def frame_inadmissibility(
                     "size", name, f"{size:.3g}nm<{cfg.min_crystallite_size_nm:g}nm"
                 ))
         # 2. 格子の出発値からのずれ (長さのみ — 角の許容は相対量で書けない)
+        if anchor_frame:
+            continue
         cell, start = fr.refined_cells.get(name), start_cells.get(name)
         other = (other_cells or {}).get(name)
         if cfg.max_cell_drift > 0 and cell is not None and start is not None:
@@ -199,7 +206,7 @@ def frame_inadmissibility(
                 ))
     # 4. validity (opt-in, #210)
     if cfg.require_frame_validity and not fr.validity_passed:
-        reasons.append("validity_failed")
+        reasons.append(REASON_VALIDITY_FAILED)
     return tuple(reasons)
 
 

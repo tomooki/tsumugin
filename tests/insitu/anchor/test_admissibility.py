@@ -437,7 +437,8 @@ def test_anchor_frame_with_a_ghost_is_flagged():
     assert res.frames[4].inadmissible and res.frames[4].inadmissible[0].startswith("size:ghost")
     assert res.frames[0].inadmissible == ()
     assert any(e.kind == "m10_anchor_inadmissible" for e in ledger.entries)
-    assert all(a.frame_index != 4 or a.phase_name != "ghost" for a in res.appearances)
+    ghost = [a for a in res.appearances if a.phase_name == "ghost"]
+    assert all(a.evidence.get("unconverged") is True for a in ghost)  # 出現は「収束せず」の印付きでだけ
     assert any(w.startswith("anchor@4") and "#290" in w for w in res.warnings)
 
 
@@ -970,11 +971,10 @@ def test_nanophase_in_every_anchor_is_flagged_with_guidance():
     assert any("全アンカーで結晶子サイズ" in w and "fixed_crystallite_size_nm" in w for w in res.warnings)
 
 
-def test_inadmissible_round_trip_accepts_the_csv_string_form():
+def test_inadmissible_round_trip_accepts_a_single_string():
     from tsumugin.mcp.insitu_tools import _inadmissible_from
 
-    assert _inadmissible_from("size:C=2nm<5nm|insignificant:D=0.5%wt<=floor 1%wt") == (
-        "size:C=2nm<5nm", "insignificant:D=0.5%wt<=floor 1%wt")
+    assert _inadmissible_from("size:C=2nm<5nm") == ("size:C=2nm<5nm",)  # 1 文字ずつにしない
     assert _inadmissible_from(["validity_failed"]) == ("validity_failed",)
     assert _inadmissible_from(None) == ()
 
@@ -1186,17 +1186,12 @@ def test_engine_records_onsets_per_phase():
     (row,) = [e.payload for e in ledger.entries if e.kind == "m10_segment_choice"]
     assert row["phase_onset_frames"] == {"beta": 2, "ghost": 1}
     assert {a.phase_name: a.frame_index for a in res.appearances} == {"ghost": 1, "beta": 2}
+    assert all(a.evidence["onset_from_crossover"] is True for a in res.appearances)
 
 
 
 # --- /code-review 第 12 巡 ---------------------------------------------------------------------
 
-def test_reason_split_keeps_pipes_inside_phase_names():
-    from tsumugin.mcp.insitu_tools import _inadmissible_from
-
-    joined = "size:LiFePO4|olivine=2nm<5nm|validity_failed|cell_drift:A|B.a=1 vs anchors 2 (tol 5%)"
-    assert _inadmissible_from(joined) == (
-        "size:LiFePO4|olivine=2nm<5nm", "validity_failed", "cell_drift:A|B.a=1 vs anchors 2 (tol 5%)")
 
 
 def test_oscillation_reason_says_the_series_was_split():
@@ -1218,3 +1213,47 @@ def test_size_judged_is_the_single_fixed_size_rule():
 
     assert size_judged(None) and size_judged(ALPHA)
     assert not size_judged(dataclasses.replace(ALPHA, fixed_crystallite_size_nm=3.0))
+
+
+
+# --- /code-review 第 13 巡 ---------------------------------------------------------------------
+
+def test_phase_only_in_unconverged_frames_still_appears():
+    """使えるフレームに一度も現れない新相も appearances から黙って落とさない (unconverged の印付き)。"""
+    from tsumugin.insitu.anchor.engine import _collect_appearances
+
+    bad = ("size:ghost=2nm<5nm",)
+    frames = (_one(0, 1.0), dataclasses.replace(_good_two(1), inadmissible=bad),
+              dataclasses.replace(_good_two(2), inadmissible=bad))
+    (app,) = _collect_appearances(frames, (), frozenset({"alpha"}), {})
+    assert app.phase_name == "ghost" and app.frame_index == 1 and app.evidence["unconverged"] is True
+
+
+def test_validity_reason_is_frame_wide_even_for_a_phase_named_like_it():
+    """相に掛かる理由は ``<種類>:<相>=`` の頭を持つので、頭の無い validity_failed は相名と一致しても帰属しない。"""
+    from tsumugin.insitu.model import REASON_VALIDITY_FAILED, reason_phase
+
+    assert reason_phase(REASON_VALIDITY_FAILED, ("validity_failed", "alpha")) is None
+
+
+def test_nano_warning_needs_a_measurement_at_every_anchor():
+    from tsumugin.insitu.anchor.admissibility import nano_at_every_anchor
+
+    a = dataclasses.replace(_anchor(0, (ALPHA, GHOST), {}), crystallite_size_nm={"alpha": 80.0, "ghost": 2.0})
+    b = dataclasses.replace(_anchor(9, (ALPHA, GHOST), {}), crystallite_size_nm={"alpha": 80.0})
+    assert nano_at_every_anchor((a, b), CFG) == frozenset()
+    assert nano_at_every_anchor((a,), CFG) == frozenset({"ghost"})
+
+
+@pytest.mark.parametrize("field", ["admissibility", "require_frame_validity"])
+def test_switches_must_be_bool(field):
+    with pytest.raises(ValueError, match="真偽値"):
+        AnchorConfig(**{field: "false"})
+
+
+def test_anchor_mode_checks_size_but_not_drift_or_significance():
+    fr = _fr(0, 1.0, ("alpha", "ghost"), wt={"alpha": 0.995, "ghost": 0.005},
+             wt_esd={"alpha": 0.001, "ghost": 0.001}, size={"alpha": 80.0, "ghost": 2.0},
+             cells={"alpha": (99.0, 99.0, 99.0, 90.0, 90.0, 90.0), "ghost": CELL_G})
+    reasons = frame_inadmissibility(fr, {"alpha": CELL_A}, CFG, anchor_frame=True)
+    assert len(reasons) == 1 and reasons[0].startswith("size:ghost")

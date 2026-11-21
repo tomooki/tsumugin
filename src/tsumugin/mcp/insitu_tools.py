@@ -21,7 +21,6 @@ M8 の `rietveld_tools` と同じ設計 (二重反転回避): 閉ループ丸ご
 
 from __future__ import annotations
 
-import re
 
 import csv
 import math
@@ -34,7 +33,6 @@ from ._gpx_spec import gpx_args
 import dataclasses
 
 from ..insitu.model import (
-    PHASE_REASON_KINDS,
     ChargeConstraintConfig,
     FrameRietveldResult,
     FrameSpec,
@@ -300,19 +298,12 @@ def _jsonable(v: object) -> object:
     return str(v)
 
 
-_REASON_SPLIT = re.compile(
-    r"\|(?=(?:" + "|".join(f"{k}:" for k in PHASE_REASON_KINDS) + r"|validity_failed))"
-)
-
-
 def _inadmissible_from(value: object) -> tuple[str, ...]:
-    """``frames[].inadmissible`` を理由の列へ (#290)。文字列 (CSV 列の ``|`` 区切り) も受ける —
-    1 文字ずつのタプルにしない。"""
+    """``frames[].inadmissible`` (理由の列; ``seq_result_to_dict`` は常に列で出す) を往復で戻す (#290)。"""
     if not value:
         return ()
-    if isinstance(value, str):
-        # 区切りは理由の頭 (``size:`` 等) の直前の ``|`` だけ — 相名の中の ``|`` で割らない
-        return tuple(r for r in _REASON_SPLIT.split(value) if r)
+    if isinstance(value, str):  # 理由 1 つの文字列 (1 文字ずつのタプルにしない)
+        return (value,)
     return tuple(str(r) for r in value)  # type: ignore[union-attr]
 
 

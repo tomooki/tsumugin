@@ -65,7 +65,7 @@ def _anchor_inadmissibility(
     判断であり、系列を通じて 1 wt% 未満の不純物を有意性で落とすと全アンカーが「収束せず」になる。
     """
     specs = anchor.specs_by_name
-    return frame_inadmissibility(frame, {}, cfg, specs, significance_phases=frozenset())
+    return frame_inadmissibility(frame, {}, cfg, specs, anchor_frame=True)
 
 
 def _failed_frame(frame: FrameSpec, i: int) -> FrameRietveldResult:
@@ -367,31 +367,46 @@ def _collect_appearances(
     base_names: "frozenset[str]", onsets: "dict[str, int]",
     skip_unusable: bool = True,
 ) -> "list[PhaseAppearance]":
-    """非 base 相ごとに、最終経路で初めて有意分率で現れるフレームを onset として記録する。"""
+    """非 base 相ごとに、最終経路で初めて有意分率で現れるフレームを onset として記録する。
+
+    ``skip_unusable`` (= admissibility, #290): 出現は**使える (失敗でも「収束せず」でもない) フレームで
+    その相の分率 > 0 の最初**。判定はフレーム単位 — 根拠の相分率は相間で正規化されるので別の相の
+    違反でも汚れる。``onsets`` (区間の crossover が記録した onset) は ``evidence.onset_from_crossover``
+    (= 出現が crossover の onset と一致したか) にだけ使う。使えるフレームに一度も現れない相も黙って
+    落とさず、最初に分率 > 0 のフレームで ``evidence.unconverged=True`` を付けて記録する。
+    ``skip_unusable=False`` は旧挙動 (crossover の onset を優先)。
+    """
     appearances: list[PhaseAppearance] = []
     seen: set[str] = set()
+
+    def _record(nm: str, fr: FrameRietveldResult, onset: int, evidence: dict) -> None:
+        seen.add(nm)
+        onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr
+        appearances.append(PhaseAppearance(
+            phase_name=nm, frame_index=onset, axis_value=onset_fr.axis_value,
+            structure_path=_structure_path_of(anchors, nm), source="anchor",
+            rwp_before=onset_fr.rwp, rwp_after=onset_fr.rwp, evidence=evidence,
+        ))
+
     for fr in frame_results:
+        if skip_unusable and not fr.usable:
+            continue
         for nm in fr.phase_names:
             if nm in base_names or nm in seen:
                 continue
-            if skip_unusable and not fr.usable:
-                # #290: 使えない (「収束せず」か失敗) フレームを出現の根拠にしない。判定は**フレーム
-                #   単位** — 出現の根拠は相分率 (> 0) で、分率は相間で正規化されるので別の相の違反でも
-                #   汚れる。admissibility=False では旧挙動 (skip_unusable=False)
-                continue
             if float(fr.phase_fractions.get(nm, 0.0)) <= 0.0:
                 continue
-            seen.add(nm)
-            onset = onsets.get(nm, fr.frame_index)
             if skip_unusable:
-                # crossover の onset は**この最初の出現より後ろにはしない** (後の区間の onset が先の
-                #   区間の出現を上書きしない)。admissibility=False は旧挙動 (後ろでも採る)
-                onset = min(onset, fr.frame_index)
-            onset_fr = frame_results[onset] if 0 <= onset < len(frame_results) else fr
-            appearances.append(PhaseAppearance(
-                phase_name=nm, frame_index=onset, axis_value=onset_fr.axis_value,
-                structure_path=_structure_path_of(anchors, nm), source="anchor",
-                rwp_before=onset_fr.rwp, rwp_after=onset_fr.rwp,
-                evidence={"onset_from_crossover": nm in onsets},
-            ))
+                _record(nm, fr, fr.frame_index,
+                        {"onset_from_crossover": onsets.get(nm) == fr.frame_index})
+            else:
+                _record(nm, fr, onsets.get(nm, fr.frame_index), {"onset_from_crossover": nm in onsets})
+    if skip_unusable:
+        # 使えるフレームに一度も現れなかった相 (例: 区間の全フレームとアンカーが「収束せず」)
+        for fr in frame_results:
+            for nm in fr.phase_names:
+                if nm in base_names or nm in seen or fr.refine_failed:
+                    continue
+                if float(fr.phase_fractions.get(nm, 0.0)) > 0.0:
+                    _record(nm, fr, fr.frame_index, {"onset_from_crossover": False, "unconverged": True})
     return appearances

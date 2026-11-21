@@ -344,7 +344,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
     seen: set[str] = set()
     # 「収束せず」(#290) のフレームは外す — ゴースト相を含みうるので和集合に入れると全フレームに
     #   ゴーストを足す再フィットを勧めてしまう。精密化の失敗の扱いは M9 と同じ (変えない)。
-    checked = [f for f in result.frames if not f.inadmissible]  # `FrameRietveldResult.usable` とは別物
+    checked = [f for f in result.frames if f.admissible]  # 失敗の扱いは M9 のまま (`usable` ではない)
     for f in checked:
         for name in f.phase_names:
             if name not in seen:
@@ -361,7 +361,7 @@ def suggest_phase_set_completion(result: SequentialRietveldResult) -> PhaseSetCo
 
     # 検査できたフレームが無いのに「完全」とは言わない
     is_complete = not frames_with_missing and (bool(checked) or not result.frames)
-    excluded = [f.frame_index for f in result.frames if f.inadmissible]
+    excluded = [f.frame_index for f in result.frames if not f.admissible]
     excluded_note = (
         f" (フレーム {excluded} は「収束せず」(#290) のため検査していません —"
         " frames[].inadmissible を見て相集合/アンカーを見直してください)"
@@ -497,7 +497,7 @@ def flag_nonmonotonic_fraction(
     #   扱いは M9 と同じ (変えない)。
     runs: list[list[float]] = [[]]
     for v, f in zip(fractions, result.frames):
-        if f.inadmissible:
+        if not f.admissible:
             if runs[-1]:
                 runs.append([])
         else:
