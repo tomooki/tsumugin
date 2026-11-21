@@ -72,6 +72,12 @@ def test_named_refined_esds_reads_the_esd_of_refined_values_only():
     assert "mvw_wt_P" not in esds, "MVW の報告値をパラメータと読んだ"
 
 
+def test_an_exactly_zero_esd_is_not_a_determined_value():
+    """``value`_0`` (境界張り付き・縮退) を「誤差 0 で決まった」と読まない (esd は >0 / None)。"""
+    esds = named_refined_esds_from_out("r_wp 8\n pkw0_P 0.0021`_0 pku0_P 0.001`_0.0\n")
+    assert esds == {"pkw0_P": None, "pku0_P": None}
+
+
 # ---------------------------------------------------------------- 偽の tc.exe
 
 
@@ -401,6 +407,78 @@ def test_pattern_outputs_do_not_capture_the_result_records(
         assert next_out is None or tail[next_out.start():].startswith('out "results.txt" append'), (
             "phase_out_X の後に results への切り替えなしで Out が続く"
         )
+
+
+def test_a_file_error_on_the_patterns_does_not_drop_the_fit(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """ウイルス対策が生の出力を掴んでいる等の ``OSError`` で精密化を捨てない (CIF と同じ規律)。"""
+    from tsumugin.store import Ledger
+
+    def locked(_workdir):
+        raise PermissionError("locked by another process")
+
+    monkeypatch.setattr(eng, "accept_pattern_outputs", locked)
+    fake_tc([(30.0, {}), (20.0, {"PbSO4_a": 8.4821})])
+    ledger = Ledger()
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES, ledger=ledger)
+    assert result.final_rwp == pytest.approx(20.0)
+    assert result.fit_pattern_paths == (), "退避に失敗したのに別の段の Ycalc を名乗った"
+    assert "PbSO4" in result.exported_cifs
+    assert any(e.kind == "m12_fit_pattern_error" for e in ledger.entries)
+
+
+def test_no_cif_is_built_when_nothing_is_saved(
+    fake_tc, synthetic_cif, synthetic_data, monkeypatch
+):
+    """保存しない解析は CIF を組まない (系列 × フレームで捨てるだけの I/O をしない)。"""
+    calls = []
+    monkeypatch.setattr(eng, "export_refined_cifs", lambda *a, **k: calls.append(a) or {})
+    fake_tc([(30.0, {})])
+    eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], save_gpx=False,
+    )
+    assert calls == []
+
+
+def test_cif_carries_the_symops_topas_refined_with(fake_tc, tmp_path, synthetic_data, monkeypatch):
+    """入力 CIF に対称操作が無ければ TOPAS は ``Sg/`` から補完して精密化する — CIF にも同じ操作を
+    書く (H-M 名だけだと GSAS-II が非標準設定を標準設定へ正準化し座標と食い違う, #48)。"""
+    from tsumugin.topas import symmetry
+
+    ops = ("x,y,z", "-x,-y,-z")
+    monkeypatch.setattr(symmetry, "ensure_symops", lambda sg, symops, **k: symops or ops)
+    cif = tmp_path / "nosym.cif"
+    cif.write_text(
+        "data_x\n_cell_length_a 5\n_cell_length_b 6\n_cell_length_c 7\n"
+        "_cell_angle_alpha 90\n_cell_angle_beta 95\n_cell_angle_gamma 90\n"
+        "_symmetry_space_group_name_H-M 'P -1'\n"
+        "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n"
+        "_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n"
+        "Pb Pb 0.1 0.2 0.3 1 0.01\n",
+        encoding="ascii",
+    )
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(cif), phase_name="X")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(tmp_path / "proj"),
+    )
+    assert read_structure_cif(result.exported_cifs["X"]).symops == ops
+
+
+def test_export_cif_dir_names_files_like_the_gsas_path(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path
+):
+    """既存ファイルを上書きせず ``-1`` を付ける (GSAS の ``export_cif_dir`` と同じ名前)。"""
+    out_dir = tmp_path / "cifs"
+    out_dir.mkdir()
+    (out_dir / "PbSO4.cif").write_text("old", encoding="ascii")
+    fake_tc([(30.0, {})])
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES[:1],
+                  export_cif_dir=str(out_dir))
+    assert Path(result.exported_cifs["PbSO4"]).name == "PbSO4-1.cif"
+    assert (out_dir / "PbSO4.cif").read_text(encoding="ascii") == "old"
 
 
 def test_no_accepted_stage_leaves_no_fit_pattern(fake_tc, synthetic_cif, synthetic_data, tmp_path):

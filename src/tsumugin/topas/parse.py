@@ -187,13 +187,18 @@ def named_refined_esds_from_out(out_text: str) -> "dict[str, float | None]":
     拾う範囲は `named_refined_values_from_out` と同じ (精密化された値 = バッククォート付き、
     MVW の報告値と相関行列を除く)。``do_errors`` が無く esd が書かれていない値は ``None``
     (esd を捏造しない)。esd が有限でない値も ``None``。
+
+    **esd ちょうど 0 も ``None``** — 精密化した値の esd が 0 なのは境界張り付き・縮退で
+    決まっていない場合で、「誤差 0 で決まった」ではない (結果の esd は 2 状態 ``>0`` / ``None``;
+    0 を渡すと比較の z 値の分母が 0 になる)。
     """
     text = _REPORTED_MACRO.sub("", _parameter_text(out_text))
     esds: dict[str, "float | None"] = {}
     for name, token, esd_token in _NAMED_REFINED_ESD.findall(text):
         if _to_float(token) is None:
             continue
-        esds[name] = _to_float(esd_token) if esd_token else None
+        esd = _to_float(esd_token) if esd_token else None
+        esds[name] = esd if esd is not None and esd > 0.0 else None
     return esds
 
 
