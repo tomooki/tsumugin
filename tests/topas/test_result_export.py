@@ -1952,3 +1952,23 @@ def test_a_nonfinite_scale_record_leaves_every_fraction_undetermined(
     )
     assert set(result.phase_fractions) == {"Major", "Minor"}
     assert all(math.isnan(v) for v in result.phase_fractions.values())
+
+
+def test_a_diverged_histogram_rwp_is_null_in_layer_2():
+    """joint の xdd の内訳 Rwp が発散 (NaN) しても ② の応答を json.dumps(allow_nan=False) で落とさない。"""
+    import json
+
+    from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
+    from tsumugin.mcp.rietveld_tools import _result_to_dict
+
+    result = AutoRietveldResult(
+        stage_results=(), final_rwp=9.0, final_gof=1.2, refined_cells={},
+        validity=ValidityReport(passed=True), histogram_rwp=(8.6, float("nan")),
+    )
+    from tsumugin.refine_loop.action import AnalysisInput
+
+    payload = _result_to_dict(
+        result, AnalysisInput(histograms=(), phases=(), background_coeffs=6, extra_stages=())
+    )
+    assert payload["histogram_rwp"] == [8.6, None]
+    json.dumps(payload, allow_nan=False)

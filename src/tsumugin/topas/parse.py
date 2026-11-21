@@ -22,6 +22,7 @@ __all__ = [
     "TopasRecords",
     "background_values_from_out",
     "diverged_names_from_out",
+    "finite_records",
     "is_nonfinite_token",
     "limit_hits_from_out",
     "named_refined_esds_from_out",
@@ -338,3 +339,18 @@ def limit_hits_from_out(out_text: str) -> tuple[str, ...]:
     実際には拘束が効いているだけなので、診断として上げる。
     """
     return tuple(_LIMIT.findall(out_text))
+
+
+def finite_records(records: TopasRecords) -> TopasRecords:
+    """発散した (値が NaN の) 記録を除いた `TopasRecords` — `parse_records` 以前の「欠け」の読み方。
+
+    `parse_records` は発散した値を NaN で残す (結果では欠けと見分ける, #294)。値が無ければ出発値へ
+    戻す読み手 (`backends.topas` の読み戻し) は、NaN を値として使わないようこれを通す。
+    """
+    return TopasRecords(
+        scalars=dict(records.scalars),
+        keyed={
+            name: {key: pair for key, pair in rows.items() if math.isfinite(pair[0])}
+            for name, rows in records.keyed.items()
+        },
+    )

@@ -335,3 +335,15 @@ def test_a_nonfinite_value_with_a_finite_esd_is_kept_as_nan_not_folded_into_the_
     rec = parse_records(tab.join(["wt_frac", "PhA", "-nan(ind)", "0.00000000"]) + chr(10))
     ((key, (value, esd)),) = rec.keyed["wt_frac"].items()
     assert key == "PhA" and math.isnan(value) and esd is None
+
+
+def test_finite_records_drop_diverged_values_for_readers_that_fall_back_to_the_seed():
+    """発散した値は NaN で残る (`parse_records`) — 出発値へ戻す読み手 (`backends.topas`) はこれで除く。"""
+    from tsumugin.topas.parse import finite_records
+
+    tab, nl = chr(9), chr(10)
+    rec = parse_records(
+        tab.join(["cell", "P", "a", "-nan(ind)", "0.1"]) + nl + tab.join(["cell", "P", "c", "6.9", "0.001"]) + nl
+    )
+    assert math.isnan(rec.keyed["cell"]["P/a"][0])
+    assert finite_records(rec).keyed["cell"] == {"P/c": (pytest.approx(6.9), pytest.approx(0.001))}

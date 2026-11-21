@@ -41,7 +41,7 @@ from ..topas.inp import (
     TopasSite,
 )
 from ..topas.instrument import tchz_line, write_xye
-from ..topas.parse import parse_records
+from ..topas.parse import finite_records, parse_records
 from .base import RefinementModel, RefinementResult, default_weights, parse_param
 
 __all__ = ["TopasBackend"]
@@ -245,7 +245,9 @@ class TopasBackend:
                     n_cycles=max_cycles,
                     free_params=model.free_params,
                 )
-            records = parse_records(run.results_text)
+            # 発散した値 (NaN の記録) は使わない — 出発値のまま (`parse_records` 以前と同じ読み方)。
+            #   NaN の格子・尺度を収束した値として返すと、次の INP に ``a nan`` が入る
+            records = finite_records(parse_records(run.results_text))
 
         calc = np.interp(grid, fit[:, 0], fit[:, 2])
         chi2 = float(np.sum(weights * (observed - calc) ** 2))

@@ -342,7 +342,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         # 【joint の内訳】: 索引順のヒストグラム別 Rwp。総合値 (`final_rwp`) だけでは
         #   **どちらのヒストグラムが悪いのか分からない** — 放射源ごとに当てはまりが大きく
         #   違うのが普通なので、③ が次に何を触るか決めるのに要る。空 = 未計測。
-        "histogram_rwp": list(result.histogram_rwp),
+        # 発散した xdd の内訳は NaN (TOPAS, #294) → null (json.dumps(allow_nan=False) で応答ごと落とさない)
+        "histogram_rwp": [finite_or_none(v) for v in result.histogram_rwp],
         # 【成果物の退避を黙らない (gpx-retention 設計 §5)】: 頼まれた根に書けず一時領域へ
         #   退避したときの理由。エンジンは台帳 (`m7_gpx_fallback`) にも書くが、② の単発経路は
         #   台帳を返さないので、ここに無いと ③ に見えるのは %TEMP% を指す `gpx_path` だけになる。
