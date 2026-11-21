@@ -86,7 +86,8 @@ def with_pattern_outputs(doc: TopasDocument, stage: int) -> TopasDocument:
             term = terms.get(phase.phase_name, PhaseHistogramTerms())
             line = (
                 f'phase_out_X "{_raw_phase(stage, index, phase_index)}" '
-                'load out_record out_fmt out_eqn { "%.0f" = Xi; "\\t%.8g\\n" = Get(phase_ycalc); }'
+                'load out_record out_fmt out_eqn '
+                '{ "%.0f" = Xi; "\\t%.8g" = X; "\\t%.8g\\n" = Get(phase_ycalc); }'
             )
             terms[phase.phase_name] = term.with_updates(extras=(*term.extras, line, *restore))
         histograms.append(hist.with_updates(extras=extras, phase_terms=terms))
@@ -140,6 +141,28 @@ def _token_value(token: str) -> "float | None":
         return math.nan if is_nonfinite_token(token) else None
 
 
+def _check_same_grid(
+    pattern: "Mapping[int, tuple[float, ...]]",
+    rows: "Mapping[int, tuple[float, ...]]",
+    name: str,
+) -> None:
+    """相の寄与を点の番号 (Xi) でヒストグラムの行に繋ぐ前に、同じ点を指しているかを X で確かめる。
+
+    相の出力が観測点でなく計算格子 (``x_calculation_step``) を歩く構成があれば、Xi が同じでも別の
+    2θ/TOF を指し、相の列が観測とずれる (しかも例外にならない)。ずれていたら繋がない。
+    """
+    for xi, (x, _) in rows.items():
+        expected = pattern.get(xi)
+        if expected is None or not math.isfinite(x):
+            continue
+        tolerance = 1e-6 * max(1.0, abs(expected[0]))
+        if abs(x - expected[0]) > tolerance:
+            raise ValueError(
+                f"{name} の点 {xi} の X={x:g} がヒストグラムの X={expected[0]:g} と合いません"
+                " (相の出力が別の格子を歩いている) — 相の寄与を観測の点へ繋げません"
+            )
+
+
 def collect_pattern_outputs(
     workdir: Path,
     doc: TopasDocument,
@@ -168,11 +191,18 @@ def collect_pattern_outputs(
                 #   (呼び出し側が ledger ``m12_fit_pattern_error`` に残す)。
                 raise FileNotFoundError(f"tc.exe が計算パターンを書いていません: {xdd_path.name}")
             pattern = _read_rows(xdd_path, 4)
+            if not pattern:
+                # 書きかけ・想定外の書式: 見出しだけの図を「計算パターン」と名乗らない
+                raise ValueError(f"{xdd_path.name} に読める行がありません")
             phases: list[dict[int, tuple[float, ...]]] = []
             for k, phase in enumerate(doc.phases):
                 path = work / _raw_phase(stage, index, k)
                 if path.is_file():
-                    phases.append(_read_rows(path, 1))
+                    rows = _read_rows(path, 2)
+                    if not rows and path.stat().st_size > 0:
+                        raise ValueError(f"{path.name} に読める行がありません")
+                    _check_same_grid(pattern, rows, path.name)
+                    phases.append({xi: (value,) for xi, (_, value) in rows.items()})
                     continue
                 phases.append({})
                 if notes is not None:

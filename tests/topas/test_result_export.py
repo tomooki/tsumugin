@@ -152,7 +152,7 @@ def _write_pattern_outputs(inp_text: str, workdir: Path, scale: float) -> None:
         ]
         (workdir / name).write_text("\n".join(rows) + "\n", encoding="ascii")
     for name in _PHASE_OUT.findall(inp_text):
-        rows = [f"{i}\t{scale * (40.0 + i):.6f} " for i, _ in points[2:]]
+        rows = [f"{i}\t{x:.6f}\t{scale * (40.0 + i):.6f} " for i, x in points[2:]]
         (workdir / name).write_text("\n".join(rows) + "\n", encoding="ascii")
 
 
@@ -483,7 +483,7 @@ def test_exported_cif_carries_the_standard_uncertainties(
     # 偽 .out の esd は 0.001 → 先頭が 1 なので 2 桁の su
     assert "_cell_length_a 8.4821(10)" in text
     pb = next(line for line in text.splitlines() if line.startswith("Pb "))
-    assert "0.18790(100)" in pb  # 座標は小数 5 桁以上 (4 桁の 1/3 を SytSym が特殊位置と読む)
+    assert "0.1879(10)" in pb  # 1/3 等の近くでない座標は 1〜2 桁の su の慣習のまま
     # 読み手は括弧を捨てて読む (往復できる)
     assert read_structure_cif(result.exported_cifs["PbSO4"]).a == pytest.approx(8.4821)
 
@@ -498,7 +498,9 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(1.0, 6.5e-05) == "1.00000(7)"  # 2 進の floor(x+0.5) は (6) にする
     assert _su_token(1.0, 0.0195) == "1.00(2)"  # 丸めで 20 になったら 1 桁減らす
     assert _su_token(123.4, 25.0) == "123(25)"  # su ≥ 10 は整数の位
-    assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 座標は 5 桁以上
+    assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 1/3 の近くは 5 桁
+    assert _su_token(0.12345, 0.003, min_decimals=5) == "0.123(3)"  # それ以外は慣習のまま
+    assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.1235(2)"
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない
     assert _su_token(0.25, None) is None
 
@@ -839,6 +841,35 @@ def _without_outputs(run_tc, pattern: str = "ycalc_*"):
     return wrapped
 
 
+def test_phase_rows_on_another_grid_are_not_joined_to_the_observed_points(tmp_path):
+    """相の寄与は点の番号で繋ぐ — 相の出力が別の格子を歩いていたら (X が合わない) 繋がずに上げる。"""
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase
+    from tsumugin.topas.result_export import collect_pattern_outputs
+
+    (tmp_path / "ycalc_s0_h0.txt").write_text("0\t20.0\t100\t90\t0.01\n", encoding="ascii")
+    (tmp_path / "ycalc_s0_h0_p0.txt").write_text("0\t20.01\t40\n", encoding="ascii")
+    doc = TopasDocument(
+        histograms=(TopasHistogram(data_path="d.xye"),),
+        phases=(TopasPhase(phase_name="A", space_group="P1", cell={"a": Param(5.0)}),),
+    )
+    with pytest.raises(ValueError, match="合いません"):
+        collect_pattern_outputs(tmp_path, doc, 0)
+    assert not list(tmp_path.glob("*.txt")), "途中の出力を残した"
+
+
+def test_an_unreadable_pattern_file_is_an_error_not_an_empty_figure(tmp_path):
+    from tsumugin.topas.inp import Param, TopasDocument, TopasHistogram, TopasPhase
+    from tsumugin.topas.result_export import collect_pattern_outputs
+
+    (tmp_path / "ycalc_s0_h0.txt").write_text("garbled\n", encoding="ascii")
+    doc = TopasDocument(
+        histograms=(TopasHistogram(data_path="d.xye"),),
+        phases=(TopasPhase(phase_name="A", space_group="P1", cell={"a": Param(5.0)}),),
+    )
+    with pytest.raises(ValueError, match="読める行"):
+        collect_pattern_outputs(tmp_path, doc, 0)
+
+
 def test_msvc_spellings_of_nan_are_read_as_nan(tmp_path):
     """tc.exe (MSVC printf) の ``-nan(ind)`` / ``1.#QNAN`` を読めない行として捨てない。"""
     from tsumugin.topas.result_export import _read_rows
@@ -860,7 +891,7 @@ def test_non_finite_phase_values_stay_visible_not_moved_to_the_background(tmp_pa
     (tmp_path / "ycalc_s3_h0.txt").write_text(
         "0\t20.0\t100\t90\t0.01\n1\t20.5\t101\t91\t0.01\ninf\t21\t1\t1\t1\n", encoding="ascii"
     )
-    (tmp_path / "ycalc_s3_h0_p0.txt").write_text("0\tnan\n", encoding="ascii")
+    (tmp_path / "ycalc_s3_h0_p0.txt").write_text("0\t20.0\tnan\n", encoding="ascii")
     (tmp_path / "ycalc_s1_h0.txt").write_text("0\t1\t1\t1\t1\n", encoding="ascii")  # 別の段
     doc = TopasDocument(
         histograms=(TopasHistogram(data_path="d.xye"),),

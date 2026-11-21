@@ -136,7 +136,7 @@ def test_a_diverged_orientation_coefficient_surfaces_as_nan_not_the_previous_val
     out = _OUT + (
         "      PO_Spherical_Harmonics(po_P_h0, 6 load sh_Cij_prm {\n"
         "\t\t\tk00   !po_P_h0_c00  1.00000\n"
-        "\t\t\tk41   po_P_h0_c41   nan`\n"
+        "\t\t\tk41   po_P_h0_c41   -nan(ind)`\n"  # tc.exe (MSVC) の綴り — float() は読めない
         "\t\t\tk61   po_P_h0_c61   0.2`_0.01\n"
         "\t\t\t} ) \n"
     )

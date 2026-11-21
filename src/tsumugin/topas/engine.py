@@ -83,6 +83,7 @@ from .inp import (
 from .instrument import check_histogram_specs_supported, histogram_to_topas
 from .parse import (
     TopasRecords,
+    is_nonfinite_token,
     limit_hits_from_out,
     named_refined_esds_from_out,
     parse_out_metrics,
@@ -1079,8 +1080,13 @@ def _series_fixed_values(
                 if not (match := _PO_EXPANDED_LINE.search(line)):
                     continue
                 tokens = match.group(2).split()
+                # 係数は .out のブロックをそのまま持ち越した字句 — 発散した係数は C ランタイムの
+                #   綴り (``-nan(ind)``・``1.#QNAN`` …) で来るので NaN と読む (float() は例外を投げ、
+                #   収束した精密化を結果の組み立てで落とす)。
                 coefficients = {
-                    tokens[k]: float(tokens[k + 2])
+                    tokens[k]: (
+                        math.nan if is_nonfinite_token(tokens[k + 2]) else float(tokens[k + 2])
+                    )
                     for k in range(0, len(tokens) - 2, 3)
                     if tokens[k] not in SPHERICAL_HARMONIC_ORIGINS
                 }
