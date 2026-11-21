@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import math
 import re
 import shutil
@@ -367,8 +368,20 @@ def _save_project_artifact(
     try:
         destination.mkdir(parents=True, exist_ok=True)
         for item in work.iterdir():
-            if item.is_file():
+            if not item.is_file():
+                continue
+            try:
                 shutil.copyfile(item, destination / item.name)
+            except PermissionError:
+                # 計算パターン (#294) は利用者が表計算で開きがち (Windows のロック) — 観測の出力の
+                #   失敗で精密化結果を捨てない。結果には載せない (`_in_project` が中身で照合する)
+                if not item.name.startswith("fit_h"):
+                    raise
+                if ledger is not None:
+                    ledger.append(
+                        "m12_fit_pattern_error",
+                        {"path": str(destination / item.name), "error": "PermissionError (開かれている?)"},
+                    )
     except Exception as exc:  # noqa: BLE001 — 既定保存の失敗で精密化結果を捨てない (GSAS と同規律)
         if explicit:
             raise
@@ -1318,7 +1331,15 @@ def _in_project(path: str, project: str) -> str:
     if not project:
         return ""
     saved = Path(project) / Path(path).name
-    return str(saved) if saved.is_file() else ""
+    if not saved.is_file():
+        return ""
+    # 同名の古いファイル (複製できずに残った前の run のもの — 開かれていてロックされた等) を
+    #   この run のファイルと名乗らせない: 中身が同じときだけ
+    try:
+        same = filecmp.cmp(path, saved, shallow=False) if Path(path).is_file() else True
+    except OSError:
+        same = False
+    return str(saved) if same else ""
 
 
 def _series_fixed_values(

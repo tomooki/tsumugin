@@ -1985,3 +1985,28 @@ def test_nan_structure_fields_are_named_by_their_result_field():
         {"P": {"O2": nan}},
     )
     assert names == ["P.cell.b", "P.O1.y", "P.O1.occ", "P.O2.uiso"]
+
+
+def test_a_locked_previous_fit_pattern_does_not_lose_the_fit(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """前の run の fit_h0.txt が開かれていて (Windows のロック) 複製できなくても、明示の keep_project の
+    精密化結果を捨てない。古いファイルをこの run の計算パターンと名乗らせない (中身で照合)。"""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "fit_h0.txt").write_text(_OWN_FIT + "1 2 3 4 5 6 7" + chr(10), encoding="utf-8")
+    real_copy = eng.shutil.copyfile
+
+    def locked_copy(src, dst, *args, **kwargs):
+        if Path(dst).name == "fit_h0.txt":
+            raise PermissionError("locked by a spreadsheet")
+        return real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(eng.shutil, "copyfile", locked_copy)
+    fake_tc([(30.0, {})])
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)], [PhaseSpec(structure_path=str(synthetic_cif), phase_name="PbSO4")],
+        recipe=_STRUCTURE_STAGES[:1], keep_project=str(project),
+    )
+    assert math.isfinite(result.final_rwp)
+    assert result.fit_pattern_paths == ()

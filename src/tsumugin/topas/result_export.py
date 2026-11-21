@@ -53,7 +53,8 @@ __all__ = [
 ]
 
 _RAW_PREFIX = "ycalc_"
-_FIT_NAME = "fit_h{index}.txt"
+_FIT_PREFIX = "fit_h"
+_FIT_NAME = _FIT_PREFIX + "{index}.txt"
 #: 成果物の中に書く精密化後の CIF の名前の接頭辞 (``refined_<相>[-<数>].cif``)。
 _CIF_STEM = "refined_"
 
@@ -169,9 +170,7 @@ _FIT_COLUMNS = ("x", "yobs", "ycalc", "ydiff", "weight", "ycalc_nonphase")
 OWN_CIF_MARK = "# tsumugin: refined structure from TOPAS (#294)"
 #: この書き手が成果物の中に書くファイルの名前の形 (`_FIT_NAME` / ``refined_<相>[-<数>].cif``)。
 _OWN_NAME = re.compile(
-    re.escape(_FIT_NAME).replace(re.escape("{index}"), r"\d+")
-    + "|" + re.escape(_CIF_STEM) + r".*\.cif",
-    re.IGNORECASE,
+    rf"{re.escape(_FIT_PREFIX)}\d+\.txt|{re.escape(_CIF_STEM)}.*\.cif", re.IGNORECASE
 )
 
 

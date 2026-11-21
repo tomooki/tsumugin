@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tsumugin.autorietveld.validity import check_validity
 
 
@@ -97,3 +99,22 @@ def test_non_converged_produces_warning_but_not_hard_fail():
     rep = check_validity(**kw)
     assert rep.warnings
     assert any("converg" in w.lower() for w in rep.warnings)
+
+
+def test_bond_validity_refuses_a_diverged_cell(tmp_path):
+    """発散した格子 (TOPAS は NaN, #294) の距離は NaN — 比較が全部偽で「妥当」と素通らない。"""
+    pytest.importorskip("pymatgen")
+    from tsumugin.autorietveld.validity import check_bond_validity
+
+    cif = tmp_path / "nacl.cif"
+    cif.write_text(
+        "data_x" + chr(10) + "_cell_length_a 5.64" + chr(10) + "_cell_length_b 5.64" + chr(10)
+        + "_cell_length_c 5.64" + chr(10) + "_cell_angle_alpha 90" + chr(10) + "_cell_angle_beta 90"
+        + chr(10) + "_cell_angle_gamma 90" + chr(10) + "_symmetry_space_group_name_H-M 'P 1'" + chr(10)
+        + "loop_" + chr(10) + "_atom_site_label" + chr(10) + "_atom_site_type_symbol" + chr(10)
+        + "_atom_site_fract_x" + chr(10) + "_atom_site_fract_y" + chr(10) + "_atom_site_fract_z" + chr(10)
+        + "Na1 Na 0 0 0" + chr(10) + "Cl1 Cl 0.5 0.5 0.5" + chr(10),
+        encoding="ascii",
+    )
+    report = check_bond_validity(str(cif), (float("nan"), 5.64, 5.64, 90.0, 90.0, 90.0))
+    assert report.passed is False

@@ -330,6 +330,13 @@ def check_bond_validity(
         )
 
     if refined_cell is not None and len(refined_cell) >= 6:
+        if not all(math.isfinite(float(x)) for x in refined_cell[:6]):
+            # 発散した格子 (TOPAS は NaN, #294) の距離は NaN — 比較が全部偽で「妥当」と素通る
+            return ValidityReport(
+                passed=False,
+                checks=(("min_bond_distance", False, "格子が有限でない (発散)"),),
+                warnings=("精密化格子が有限でない (発散) — 結合距離を検査できません",),
+            )
         lat = Lattice.from_parameters(*(float(x) for x in refined_cell[:6]))
         structure = Structure(lat, structure.species, structure.frac_coords)
 
