@@ -869,14 +869,26 @@ def test_rerunning_into_the_same_project_overwrites_the_cif_and_reports_only_thi
     assert second.fit_pattern_paths == (str(project / "fit_h0.txt"),)
 
 
-def test_a_diverged_name_belongs_to_the_longest_matching_phase():
-    """相 KMnHCF と KMnHCF_cub: ``KMnHCF_cub_a`` の発散で KMnHCF の CIF を止めない。"""
+def test_a_diverged_name_belongs_to_the_phase_that_has_that_parameter():
+    """slug の前方一致だけで持ち主を決めない: 相 KMnHCF と KMnHCF_cub の ``KMnHCF_cub_a`` は後者、
+    相 Fe の原子 O の ``Fe_O_x`` は (相 Fe_O があっても) 相 Fe の値。"""
+    from tsumugin.topas.inp import Param, TopasPhase, TopasSite
     from tsumugin.topas.result_export import _owner_phase
 
-    phases = {"KMnHCF": object(), "KMnHCF_cub": object()}
-    assert _owner_phase("KMnHCF_cub_a", phases) == "KMnHCF_cub"  # type: ignore[arg-type]
-    assert _owner_phase("KMnHCF_O1_x", phases) == "KMnHCF"  # type: ignore[arg-type]
-    assert _owner_phase("ze0", phases) is None  # type: ignore[arg-type]
+    def phase(name, labels=()):
+        return TopasPhase(
+            phase_name=name, space_group="Pm-3m", cell={"a": Param(5.0)},
+            sites=tuple(TopasSite(label, "O", Param(0.1), Param(0.2), Param(0.3)) for label in labels),
+        )
+
+    phases = {"KMnHCF": phase("KMnHCF", ("O1",)), "KMnHCF_cub": phase("KMnHCF_cub")}
+    assert _owner_phase("KMnHCF_cub_a", phases) == "KMnHCF_cub"
+    assert _owner_phase("KMnHCF_O1_x", phases) == "KMnHCF"
+    assert _owner_phase("ze0", phases) is None
+    iron = {"Fe": phase("Fe", ("O",)), "Fe_O": phase("Fe_O", ("Fe1",))}
+    assert _owner_phase("Fe_O_x", iron) == "Fe"
+    assert _owner_phase("Fe_O_Fe1_x", iron) == "Fe_O"
+    assert _owner_phase("Fe_O_a", iron) == "Fe_O"
 
 
 def test_phases_whose_names_fold_together_do_not_overwrite_each_other(

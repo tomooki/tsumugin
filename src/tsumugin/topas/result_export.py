@@ -31,7 +31,7 @@ from typing import Callable, Mapping, Sequence
 
 from ..autorietveld.cif_normalize import Structure
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
-from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase, _slug
+from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase, _site_slugs, _slug
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import unlink_quietly
 from .parse import _NUM, is_nonfinite_token
@@ -429,8 +429,8 @@ def export_refined_cifs(
     :param diverged_names: 発散した (非有限を返した) パラメータ名。相の名前で始まるものがあれば
         その相の CIF は書かない (発散した座標・格子などを出発値のまま「精密化後」と名乗らない)
     :param in_project: True = 成果物の中へ書く — 名前は ``refined_<相>.cif`` で上書きする (回し直しで
-        古い CIF を残さない)。False = ``export_cif_dir`` — ``<相>.cif`` で既存を上書きせず ``-1`` …。
-        False = 既存ファイルを上書きせず ``-1`` … を付ける (``export_cif_dir``; GSAS と同じ)
+        古い CIF を残さない)。False = ``export_cif_dir`` — ``<相>.cif`` で既存を上書きせず ``-1`` …
+        (GSAS と同じ)
 
     空間群・元素は入力 CIF のまま (P1 に展開しない)。**対称操作は TOPAS が精密化に使ったもの**
     (`source_symops`: CIF に無ければ ``Sg/`` から補完した操作) を書く — H-M 名だけの CIF
@@ -535,10 +535,29 @@ def export_refined_cifs(
 _SCALE_NAME = re.compile(r"_scale(?:_h\d+)?$")
 
 
+#: 相の slug の後ろに来る、サイト以外の構造パラメータの印 (`inp` の名前の付け方)。
+_PHASE_LEVEL_PARTS = frozenset({"occ", "occeq", "occsum", "beq", "pos", "scale"})
+
+
 def _owner_phase(parameter: str, phases: "Mapping[str, TopasPhase]") -> "str | None":
-    """パラメータ名 (``<相の slug>_…``) の持ち主の相。**最も長く一致する slug** が持ち主 — 相
-    ``KMnHCF`` と ``KMnHCF_cub`` があるとき ``KMnHCF_cub_a`` を前者の値と読まない。"""
-    owners = [name for name in phases if parameter.startswith(f"{_slug(name)}_")]
+    """パラメータ名 (``<相の slug>_…``) の持ち主の相。
+
+    slug が前方一致するだけでは決めない — 残りが**その相の**格子の軸・サイトの識別子・相の組の
+    印で始まる相だけが持ち主の候補 (相 ``Fe`` の原子 ``O`` の ``Fe_O_x`` を相 ``Fe_O`` の値と読まない)。
+    候補が複数なら最も長く一致する slug (``KMnHCF`` と ``KMnHCF_cub`` の ``KMnHCF_cub_a``)。
+    """
+    owners = []
+    for name, phase in phases.items():
+        prefix = f"{_slug(name)}_"
+        if not parameter.startswith(prefix):
+            continue
+        rest = parameter[len(prefix):]
+        if (
+            rest in phase.cell
+            or rest.split("_", 1)[0] in _PHASE_LEVEL_PARTS
+            or any(rest.startswith(f"{slug}_") for slug in _site_slugs(phase).values())
+        ):
+            owners.append(name)
     return max(owners, key=lambda name: len(_slug(name)), default=None)
 
 
