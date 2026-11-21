@@ -486,8 +486,14 @@ class HistogramSpec:
         # 【固定ゼロ点は有限】: 代表フレームのゼロ点が発散すると結果の ``hist_profile[i]["Zero"]`` は
         #   NaN (TOPAS, #294)。そのまま渡すと全フレームが ``th2_offset = nan;`` で落ちる — 他の系列の
         #   固定値 (サイズ・選択配向・s₀) と同じく入口で断る
-        if self.fixed_zero_deg is not None:
-            _finite("HistogramSpec.fixed_zero_deg", float(self.fixed_zero_deg))
+        if self.fixed_zero_deg is not None and not math.isfinite(float(self.fixed_zero_deg)):
+            # 領域の例外 (`TsumuginError` かつ ValueError) — ② の入口が理由付きで断れる (InstrumentProfile と同じ)
+            from ..errors import UnsupportedHistogramSpecError
+
+            raise UnsupportedHistogramSpecError(
+                f"HistogramSpec.fixed_zero_deg が有限でない ({self.fixed_zero_deg!r}) — 代表フレームの"
+                "ゼロ点が発散した (null) なら系列の固定値に渡さないでください"
+            )
 
     def to_dict(self) -> dict[str, object]:
         """MCP JSON 露出用に素の型 dict へ写像する (Enum→値文字列, tuple→list)。"""

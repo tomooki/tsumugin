@@ -817,18 +817,17 @@ def run_topas_rietveld(
         #   から計算する — 1 相の尺度が発散 (最後の run で記録が落ちる・後で凍結した種) なら全相 NaN
         #   (残りの相だけで和 1 に割り直して「その相 100%」と言わない)
         fraction_scales = {_fraction_scale_name(doc, phase.phase_name) for phase in doc.phases}
-        lost_scales = sorted(fraction_scales & open_diverged)
-        # 名前で分からない欠け (式の尺度 — 相間拘束の従属側 — の値が非有限で記録ごと落ちた) も同じ:
-        #   受理した run の記録があるのに相の尺度が欠けたら、残りで割り直さない
-        #   (この fit の相の一部にだけ記録がある — 全く無いのは記録を出していない run)
-        #   記録が非有限 (発散した値は NaN で残る — `parse_records`) なのも同じ
+        # 分率が決まらない尺度 = (1) 発散した名前 (2) 記録が非有限 (発散した値は NaN で残る —
+        #   `parse_records`; 式の尺度 = 相間拘束の従属側は名前が .out の発散に出ない) (3) 受理した run の
+        #   記録があるのにこの相の記録だけ欠けた (全く無いのは記録を出していない run)。どれでも全相 NaN
         model_phases = {phase.phase_name for phase in doc.phases}
-        undetermined = {name for name, value in scale_values.items() if not math.isfinite(value)}
-        if (set(scale_values) & model_phases and not model_phases <= set(scale_values)) or undetermined:
-            lost_scales = lost_scales or sorted(
-                _fraction_scale_name(doc, name)
-                for name in (model_phases - set(scale_values)) | (undetermined & model_phases)
-            )
+        recorded = set(scale_values) & model_phases
+        unreadable = {name for name in recorded if not math.isfinite(scale_values[name])}
+        missing = model_phases - set(scale_values) if recorded else set()
+        lost_scales = sorted(
+            (fraction_scales & open_diverged)
+            | {_fraction_scale_name(doc, name) for name in unreadable | missing}
+        )
         if lost_scales:
             phase_fractions = {phase.phase_name: math.nan for phase in doc.phases}
             weight_fractions = {phase.phase_name: math.nan for phase in doc.phases}

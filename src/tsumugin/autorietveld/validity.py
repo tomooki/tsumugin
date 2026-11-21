@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Mapping, Sequence
 
-from .model import Radiation, ValidityReport
+from .model import Radiation, ValidityReport, is_finite_cell
 
 # 格子パラメータのラベル (a,b,c は長さ, α,β,γ は角度)
 _CELL_LABELS = ("a", "b", "c", "alpha", "beta", "gamma")
@@ -330,7 +330,7 @@ def check_bond_validity(
         )
 
     if refined_cell is not None and len(refined_cell) >= 6:
-        if not all(math.isfinite(float(x)) for x in refined_cell[:6]):
+        if not is_finite_cell(refined_cell[:6]):
             # 発散した格子 (TOPAS は NaN, #294) の距離は NaN — 比較が全部偽で「妥当」と素通る
             return ValidityReport(
                 passed=False,
