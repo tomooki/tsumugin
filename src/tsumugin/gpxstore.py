@@ -134,14 +134,14 @@ def publish_unique(tmp: "str | Path", directory: "str | Path", stem: str, suffix
     """
     candidate = claim_unique_path(directory, stem, suffix)
     try:
-        _replace_with_retry(Path(tmp), candidate)
+        replace_with_retry(Path(tmp), candidate)
     except BaseException:
         candidate.unlink(missing_ok=True)
         raise
     return candidate
 
 
-def _replace_with_retry(source: Path, target: Path, attempts: int = 5) -> None:
+def replace_with_retry(source: Path, target: Path, attempts: int = 5) -> None:
     """``source`` を ``target`` へ移す。Windows でウイルス対策・索引付けが作ったばかりの ``target``
     を一瞬開いている間の ``PermissionError`` は、少し待って試し直す (書き終えたファイルを失わない)。"""
     for attempt in range(attempts):
@@ -695,6 +695,7 @@ __all__ = [
     "claim_unique_path",
     "publish_unique",
     "publish_written",
+    "replace_with_retry",
     "unique_path",
     "would_save",
 ]

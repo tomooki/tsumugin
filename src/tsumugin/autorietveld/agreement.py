@@ -373,12 +373,13 @@ def _verdict(
             verdict=v, note=note,
         )
 
-    # 非有限 (NaN) も「値が無い」: TOPAS の hist_profile は解放したのに発散した項を NaN で返す
-    #   (#294) — NaN を数として比べると z も差も NaN になり DISAGREE と読まれる。
-    if value_a is None or value_b is None or not (
-        math.isfinite(float(value_a)) and math.isfinite(float(value_b))
-    ):
+    if value_a is None or value_b is None:
         return make(INCOMPARABLE, None, None, "片方に値が無い")
+    # 非有限 (NaN) = その手順で**発散した** (TOPAS の hist_profile 等は解放したのに有限値が返らない
+    #   項を NaN で返す, #294)。数として比べると z も差も NaN の偽の DISAGREE になり、比較不能に
+    #   すると発散した開始点が一致の側に数えられる — 「決まっていない」として一致から外す。
+    if not (math.isfinite(float(value_a)) and math.isfinite(float(value_b))):
+        return make(UNDETERMINED, None, None, "片方が発散した (非有限の値)")
     delta = float(value_a) - float(value_b)
     floor_ok = metric is not None and metric <= floor
 

@@ -141,7 +141,11 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
     (**GSAS の語彙と単位** — TOPAS の x/y は換算時に X/Y へ入れ替え済み)・`Zero`・
     `Simple_Axial_Model` (軸発散のフィラメント長 [mm]。GSAS の `SH/L` とは別の量 — SH/L へ写さない)。
     多相で相ごとの値が違うと `hist_profile` に U..Y は無く、**`phase_profile[相]["h<i>"]`** にある。
-    `null` の項は「解放したが TOPAS が有限の値を返さなかった (発散)」— 種の値ではない
+    `null` の項は「解放したが TOPAS が有限の値を返さなかった (発散)」— 種の値ではない。
+    `validity.warnings` にも出る。**null を系列の固定値 (`fixed_zero_deg` 等) へ渡さない** (null は
+    「固定しない」と読まれ、各フレームが黙って精密化する) — 代表フレームを回し直す。
+    解放したか・esd は `hist_profile_refined[i]` / `hist_profile_esd[i]` (相ごとは
+    `phase_profile_refined` / `phase_profile_esd`)。esd が null の値は出版値にしない
   - **fit の図 (観測・計算・差・相ごとの分解) を作る**とき → **`fit_pattern_paths[i]`** (タブ区切り、
     見出し `#x yobs ycalc ydiff weight ycalc_nonphase ycalc[相]…`。`ycalc_nonphase` = 背景など相以外)
 - **相の指定 (`phases[]`) は GSAS と同じ意味で効く**: `refine_cell` (副相の格子固定) /

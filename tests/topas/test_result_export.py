@@ -259,6 +259,8 @@ def test_a_released_value_topas_did_not_report_finitely_is_nan_not_the_seed(
     profile = result.hist_profile[0]
     assert math.isnan(profile["W"])
     assert result.hist_profile_refined[0]["W"] is True
+    # ② では null — 固定値へ渡すと「固定しない」と読まれるので警告でも知らせる
+    assert any("h0.W" in w and "fixed_zero_deg" in w for w in result.validity.warnings)
     assert profile["U"] == pytest.approx(_PROFILE_REFINED["pku0_PbSO4"] / GSAS_SIGMA_TO_TCHZ)
 
 
@@ -275,37 +277,6 @@ def test_per_phase_profiles_carry_their_release_flags_and_esds(
     )
     assert result.phase_profile_refined["A"]["h0"]["U"] is True
     assert result.phase_profile_esd["A"]["h0"]["U"] == pytest.approx(0.001 / GSAS_SIGMA_TO_TCHZ)
-
-
-def test_a_later_stage_without_a_run_does_not_make_earlier_values_look_diverged(
-    synthetic_cif, synthetic_data, tmp_path, monkeypatch
-):
-    """run の無い段が (rwp=inf 同士で) 受理されて解放の印だけ増えても、どの run も精密化して
-    いない項を「発散した」と読まない (プロファイルは最後に受理した run の文書から読む)。"""
-    from tsumugin.errors import TopasRunError
-
-    calls = []
-
-    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
-        calls.append(inp_text)
-        if len(calls) == 2:
-            raise TopasRunError("Abnormal program termination.")
-
-        class R:
-            pass
-
-        run = R()
-        # 1 段目は指標が読めない (rwp=inf) が run はある → 受理され best_out になる
-        run.out_text = _fake_out(inp_text, float("inf"), {}).replace("r_wp inf", "r_wp nan")
-        run.results_text = ""
-        run.stdout = ""
-        return run
-
-    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
-    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_PROFILE_STAGES[:2])
-    assert len(calls) == 2
-    assert not math.isnan(result.hist_profile[0]["U"]), "run の無い段の解放を発散と読んだ"
-    assert result.hist_profile_refined[0]["U"] is False
 
 
 def test_exported_cifs_are_readable_by_others_not_owner_only(

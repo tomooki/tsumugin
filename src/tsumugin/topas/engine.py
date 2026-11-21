@@ -615,7 +615,6 @@ def run_topas_rietveld(
 
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
-        best_doc: "TopasDocument | None" = None  # その run を描いた文書 (の持ち越し後)
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
         for index, stage in enumerate(stages):
             before = doc
@@ -667,7 +666,6 @@ def run_topas_rietveld(
                     best_stage = index  # この段の Ycalc を最後にまとめる (段番号付きの名前)
                     # 【次段はこの段の精密化値から】 (#218)。
                     doc, carry_warnings = carry_refined_values(doc, run.out_text)
-                    best_doc = doc
                     if carry_warnings:
                         joined = "; ".join(carry_warnings)
                         note = f"{note}; {joined}" if note else joined
@@ -884,13 +882,13 @@ def run_topas_rietveld(
         #   常にこの run のファイルだけを指す。
 
         cell_strain, cell_strain_esd = _cell_strain_from_records(records)
-        # 【プロファイル・系列の固定値は最後に受理した run の文書から】: その後の段が run 無しで
-        #   受理される (rwp=inf 同士) と文書に解放の印だけが増える — それを best_out (前の run) と
-        #   突き合わせると、どの run も精密化していない項を「発散した」と読む。.out の走査は 1 回。
+        # 【プロファイル・系列の固定値】: ``doc`` は最後に受理した run の文書 (の持ち越し後) —
+        #   run の無い段 (rwp=inf) は必ず revert される (`stagepolicy.decide_stage`) ので、文書の
+        #   解放の印は best_out を書いた run のもの。.out の走査は 1 回。
         refined_esds = named_refined_esds_from_out(best_out) if best_out else None
-        fitted_doc = best_doc if best_doc is not None else doc
-        preferred_orientation, crystallite_size_nm = _series_fixed_values(fitted_doc, refined_esds)
-        profiles = profile_maps(fitted_doc, refined_esds)
+        preferred_orientation, crystallite_size_nm = _series_fixed_values(doc, refined_esds)
+        profiles = profile_maps(doc, refined_esds)
+        diverged_warnings = _diverged_value_warnings(profiles, crystallite_size_nm)
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(
             records.keyed, len(histograms), histograms
@@ -908,7 +906,7 @@ def run_topas_rietveld(
                 atom_occupancy=atom_occupancy,
                 weight_fractions=weight_fractions,
                 converged=math.isfinite(final_rwp),
-                extra_warnings=(*unsupported_warnings, *coord_warnings),
+                extra_warnings=(*unsupported_warnings, *coord_warnings, *diverged_warnings),
             ),
             n_obs=_count_observations(histograms, work),
             phase_fractions=phase_fractions,
@@ -947,6 +945,44 @@ def run_topas_rietveld(
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
         )
+
+
+def _diverged_value_warnings(
+    profiles: "object", crystallite_size_nm: "Mapping[str, Mapping[str, float]]"
+) -> "tuple[str, ...]":
+    """解放したのに発散した (NaN の) プロファイル・結晶子サイズを validity の警告にする (#294)。
+
+    ② では null になる。null を系列の固定値 (``fixed_zero_deg`` / ``fixed_crystallite_size_nm``) へ
+    そのまま渡すと「固定しない」(既定) と読まれ、各フレームが黙って自分の値を精密化する —
+    値の欄だけでなく警告で「この値は使えない」と知らせる。
+    """
+    found = [
+        f"h{index}.{key}"
+        for index, profile in enumerate(profiles.hist_profile)  # type: ignore[attr-defined]
+        for key, value in profile.items()
+        if math.isnan(value)
+    ]
+    found += [
+        f"{phase}.{hkey}.{key}"
+        for phase, per_hist in profiles.phase_profile.items()  # type: ignore[attr-defined]
+        for hkey, values in per_hist.items()
+        for key, value in values.items()
+        if math.isnan(value)
+    ]
+    found += [
+        f"{phase}.{hkey}.crystallite_size_nm"
+        for phase, per_hist in crystallite_size_nm.items()
+        for hkey, value in per_hist.items()
+        if math.isnan(value)
+    ]
+    if not found:
+        return ()
+    return (
+        "解放したのに TOPAS が有限の値を返さなかった (発散した) 量があります (結果では null): "
+        + ", ".join(sorted(set(found)))
+        + "。系列の固定値 (fixed_zero_deg / fixed_crystallite_size_nm) へ渡さないこと — null は"
+        " 「固定しない」と読まれ、各フレームがその量を精密化します",
+    )
 
 
 def _cells_from_this_fit(

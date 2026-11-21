@@ -192,6 +192,15 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             {str(k): finite_or_none(float(v)) for k, v in profile.items()}
             for profile in result.hist_profile
         ],
+        # 同じ配置の解放の印と esd (#294: TOPAS は U..Y・Zero・軸発散を精密化値として返すので、
+        #   精密化値か固定した種か・esd が無いと ③ は出版も引き継ぎもできない)。esd は >0 / null。
+        "hist_profile_refined": [
+            {str(k): bool(v) for k, v in flags.items()} for flags in result.hist_profile_refined
+        ],
+        "hist_profile_esd": [
+            {str(k): finite_or_none(v) if v is not None else None for k, v in esds.items()}
+            for esds in result.hist_profile_esd
+        ],
         "preferred_orientation": {
             phase: {hkey: dict(value) for hkey, value in per_hist.items()}
             for phase, per_hist in (result.preferred_orientation or {}).items()

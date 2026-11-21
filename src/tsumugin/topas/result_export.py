@@ -271,8 +271,7 @@ def profile_maps(
     正の su / ``None``)。ゼロ点の値は系列の固定値 (`HistogramSpec.fixed_zero_deg`) へそのまま渡せる単位。
     **解放したのに有限の精密化値が無い量は NaN** (`diverged`; ② では null)。
 
-    :param doc: **最後に受理した run を描いた文書** (の持ち越し後)。後の段が run 無しで受理されて
-        解放の印だけ増えた文書を渡すと、どの run も精密化していない項を「発散した」と読む
+    :param doc: 最後に受理した run を描いた文書 (の持ち越し後)
     :param refined: その run の ``.out`` の `named_refined_esds_from_out` (None = 受理した run が無い)
     """
     carried = doc.carried_values
@@ -401,7 +400,7 @@ def export_refined_cifs(
     from dataclasses import replace
 
     from ..autorietveld.cif_normalize import Atom, read_structure_cif, write_gsas_cif
-    from ..gpxstore import candidate_paths, publish_written
+    from ..gpxstore import candidate_paths, publish_written, replace_with_retry
 
     out_dir = Path(directory)
     exported: dict[str, str] = {}
@@ -470,7 +469,7 @@ def export_refined_cifs(
                 )
                 tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.partial")
                 write(tmp)
-                tmp.replace(path)
+                replace_with_retry(tmp, path)  # 開いている閲覧ソフト・ウイルス対策の一瞬の掴み
                 used.add(path.name.lower())
             else:
                 # 書き終えてから名前を原子的に確保して移す (並行する fit と上書きし合わない; GSAS と共有)

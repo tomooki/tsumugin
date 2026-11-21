@@ -628,7 +628,8 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     "hist_profile": (
         "hist_profile",
         "**露出** (#249): ヒストグラムごとのプロファイル現値。ゼロ点 [°2θ] `Zero` を代表フレームで決めて "
-        "系列の `fixed_zero_deg` へ渡すのに要る (TOPAS は Zero だけ、GSAS は U,V,W 等も)。"
+        "系列の `fixed_zero_deg` へ渡すのに要る。TOPAS は #294 から U,V,W,X,Y (GSAS の語彙と単位)・"
+        "軸発散 `Simple_Axial_Model` も返す (標準試料で決めたプロファイルを次へ渡す)。"
         "以前は ① 内省フィールド (Issue #97) として未露出",
     ),
     "preferred_orientation": (
@@ -683,9 +684,9 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "寄与する (2 状態: >0.0 / None)",
     ),
     "hist_profile_refined": (
-        UNEXPOSED,
-        "Issue #97: `hist_profile` と同じ ① 内省フィールド。③ への意味は一致判定の ASYMMETRIC "
-        "件数 (どの手順がどの項を解放したか) に畳む — 生の解放フラグ表は ③ の判断材料にならない",
+        "hist_profile_refined",
+        "**露出** (#294): `hist_profile` の解放の印。TOPAS がプロファイルを精密化値として返すように"
+        "なったので、精密化値か固定した種かを ③ が区別するのに要る (以前は Issue #97 の内省フィールド)",
     ),
     "hap_size": (
         "hap_size",
@@ -703,9 +704,9 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "hap_mustrain_esd": ("hap_mustrain_esd", "**露出**: 微小歪みの esd。上と対"),
     "hist_profile_esd": (
-        UNEXPOSED,
-        "Issue #97: 同上 (`hist_profile` が未露出なので esd 単体では意味を持たない)。"
-        "装置パラメータに対称固定は無いため 2 状態 (>0.0 / None)",
+        "hist_profile_esd",
+        "**露出** (#294): `hist_profile` の esd (2 状態 >0.0 / null — 装置パラメータに対称固定は無い)。"
+        "esd を伴わない精密化値は出版・引き継ぎできない",
     ),
     "peak_width_ratio": (UNEXPOSED, "Issue #97: 同上 (① 内省フィールド。幅ずれ)"),
     "asymmetry_metric": (UNEXPOSED, "Issue #97: 同上 (① 内省フィールド。残差非対称)"),
