@@ -891,6 +891,7 @@ def run_topas_rietveld(
                 ledger=ledger,
                 stem_prefix="" if export_cif_dir else "refined_",
                 overwrite=not export_cif_dir,
+                diverged_names=open_diverged,
             )
             if cif_dir
             else {}
@@ -914,7 +915,21 @@ def run_topas_rietveld(
         profiles = profile_maps(doc, refined_esds, open_diverged)
         diverged_warnings = (
             *_diverged_value_warnings(profiles, crystallite_size_nm, preferred_orientation),
-            *po_divergence.values(),
+            # 係数が一度も展開されていないブロックだけ (展開済みなら係数の名前で上の警告に出る — 二重にしない)
+            *(
+                warning for name, warning in po_divergence.items()
+                if not any(
+                    name == f"po_{_slug(phase)}_{hkey}"
+                    for phase, per_hist in preferred_orientation.items()
+                    for hkey in per_hist
+                )
+            ),
+            # 構造 (座標・占有率・格子 …) を含む発散した精密化値の全体 — 上の欄に現れない値も黙らない
+            *(
+                ("発散した (TOPAS が非有限を返した) 精密化値: " + ", ".join(sorted(open_diverged))
+                 + " — 結果・CIF の該当値は精密化値ではありません",)
+                if open_diverged else ()
+            ),
         )
         has_layers = any(spec.cell_layers is not None for spec in histograms)
         cell_displacement, cell_displacement_esd = cell_displacements_from_records(

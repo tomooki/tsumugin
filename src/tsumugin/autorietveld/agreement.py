@@ -40,7 +40,7 @@ import numpy as np
 from .._json import finite_or_none
 from ..search.clustering import _UnionFind
 from .lattice import direct_metric_from_cell
-from .model import AutoRietveldResult
+from .model import AXIAL_PROFILE_KEY, AutoRietveldResult
 
 __all__ = [
     "AgreementBasin",
@@ -636,6 +636,18 @@ def _profile_items(
                     floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
                     note=f"{side} は相ごと (phase_profile) に持つ — 組にできない",
                 ))
+        # 軸発散は TOPAS (Simple_Axial_Model [mm]) と GSAS (SH/L, 無次元) で量が違う — 組にできない
+        #   ことを名指す (別々のキーなので上の照合からは黙って抜ける)
+        if any(
+            AXIAL_PROFILE_KEY in one and AXIAL_PROFILE_KEY not in other and "SH/L" in other
+            for one, other in ((pa, pb), (pb, pa))
+        ):
+            out.append(ParameterAgreement(
+                param_class=PROFILE, key=f"hist{h}.axial", value_a=None, value_b=None,
+                esd_a=None, esd_b=None, delta=None, z=None, metric=None,
+                floor=tol.profile_rel_floor, verdict=INCOMPARABLE,
+                note="軸発散の量が違う (TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L) — 組にできない",
+            ))
     return out
 
 

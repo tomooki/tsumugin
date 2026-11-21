@@ -413,6 +413,18 @@ def test_profiles_held_per_histogram_vs_per_phase_are_named_incomparable():
     assert profile.n_incomparable == 1
 
 
+def test_axial_divergence_of_the_two_engines_is_named_incomparable():
+    """TOPAS の Simple_Axial_Model [mm] と GSAS の SH/L は同じ役の別の量 — 黙って落とさない。"""
+    a, b = _result(), _result()
+    a = AutoRietveldResult(**{**a.__dict__, "hist_profile": ({"SH/L": 0.02, "Zero": 0.0},)})
+    b = AutoRietveldResult(
+        **{**b.__dict__, "hist_profile": ({"Simple_Axial_Model": 9.6, "Zero": 0.0},)}
+    )
+    pair = _cmp(a, b)
+    profile = next(c for c in pair.classes if c.param_class == "profile")
+    assert profile.n_incomparable == 1
+
+
 def test_a_diverged_profile_term_is_undetermined_not_a_disagreement_nor_agreement():
     """TOPAS は解放したのに発散した項を NaN で返す (#294)。NaN を数として比べると偽の DISAGREE
     (z が NaN)、比較不能にすると発散した開始点が一致の側に数えられる — 「決まっていない」。"""

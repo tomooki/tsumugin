@@ -404,6 +404,37 @@ def test_a_value_that_diverged_and_was_frozen_later_is_still_nan(
     assert any("h0.Zero" in w for w in result.validity.warnings)
 
 
+def test_a_phase_with_a_diverged_structure_value_gets_no_refined_cif(
+    synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """座標が発散した相の CIF を、出発値のまま「精密化後」と名乗って書かない (警告と ledger に理由)。"""
+    from tsumugin.store import Ledger
+
+    calls: list[str] = []
+
+    def fake_run_tc(inp_text, *, workdir, basename="refine", **kwargs):
+        calls.append(inp_text)
+        out_text = _fake_out(inp_text, 30.0 - len(calls), {"PbSO4_Pb_x": 0.19})
+        if len(calls) == 2:  # 座標段: Pb の x が発散
+            out_text = out_text.replace("PbSO4_Pb_x 0.19`_0.001", "PbSO4_Pb_x -nan(ind)`")
+
+        class R:
+            pass
+
+        run = R()
+        run.out_text, run.results_text, run.stdout = out_text, _fake_results(out_text, 20.0), ""
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", fake_run_tc)
+    ledger = Ledger()
+    result = _run(synthetic_data, synthetic_cif, tmp_path, recipe=_STRUCTURE_STAGES, ledger=ledger)
+    assert "PbSO4" not in result.exported_cifs
+    assert any("PbSO4_Pb_x" in w for w in result.validity.warnings)
+    assert any(
+        e.kind == "m12_cif_export_error" and "発散" in e.payload["error"] for e in ledger.entries
+    )
+
+
 def test_a_po_block_that_diverges_on_first_expansion_is_warned(
     synthetic_cif, synthetic_data, tmp_path, monkeypatch
 ):
@@ -582,7 +613,8 @@ def test_su_notation_follows_the_crystallographic_rule():
     assert _su_token(0.33337, 0.0003, min_decimals=5) == "0.33337(30)"  # 1/3 の近くは 5 桁
     assert _su_token(0.12345, 0.003, min_decimals=5) == "0.123(3)"  # それ以外は慣習のまま
     assert _su_token(0.12345, 0.000195, min_decimals=5) == "0.1235(2)"
-    assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25(2)"  # 1/4 は有限小数 — 足さない
+    assert _su_token(0.2512, 0.02, min_decimals=5) == "0.25(2)"  # 2 桁以下は対象外
+    assert _su_token(0.2502, 0.002, min_decimals=5) == "0.25020(200)"  # 0.250 は 1/4 と読まれる
     # 1/3 の近くは su が大きくても 5 桁 (0.333(2) は SytSym が 1/3 と読み多重度が変わる)
     assert _su_token(0.3331, 0.002, min_decimals=5) == "0.33310(200)"
     assert _su_token(0.25, 0.0) is None  # 対称で厳密に固定 — 括弧を付けない

@@ -31,7 +31,7 @@ from typing import Callable, Mapping, Sequence
 
 from ..autorietveld.cif_normalize import Structure
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
-from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase
+from .inp import PhaseHistogramTerms, TopasDocument, TopasPhase, _slug
 from .instrument import tchz_to_gsas_cw_profile
 from ..gpxstore import unlink_quietly
 from .parse import _NUM, is_nonfinite_token
@@ -423,9 +423,12 @@ def export_refined_cifs(
     ledger: object | None = None,
     stem_prefix: str = "",
     overwrite: bool = False,
+    diverged_names: "frozenset[str] | set[str]" = frozenset(),
 ) -> dict[str, str]:
     """相ごとに精密化後の CIF を書く (相名 → パス)。**結果に載せた値**を書く。
 
+    :param diverged_names: 発散した (非有限を返した) パラメータ名。相の名前で始まるものがあれば
+        その相の CIF は書かない (発散した座標・格子などを出発値のまま「精密化後」と名乗らない)
     :param overwrite: True = 名前を相で決めて上書きする (成果物の中; 回し直しで古い CIF を残さない)。
         False = 既存ファイルを上書きせず ``-1`` … を付ける (``export_cif_dir``; GSAS と同じ)
 
@@ -459,6 +462,10 @@ def export_refined_cifs(
         name = spec.phase_name
         try:
             phase = phases[name]
+            prefix = f"{_slug(name)}_"
+            lost = sorted(n for n in diverged_names if n.startswith(prefix))
+            if lost:
+                raise ValueError(f"発散した精密化値があるので精密化後の構造を書きません: {lost}")
             source = read_structure_cif(spec.structure_path)
             by_label = {atom.label: atom for atom in source.atoms}
             cell = refined_cells.get(name)
