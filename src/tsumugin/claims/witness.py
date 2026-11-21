@@ -72,7 +72,7 @@ def residual_window_witness(
     residual: Sequence[float],
     sigma: Sequence[float],
     reflections: Sequence[float] | None,
-    profile: Mapping[str, float] | None,
+    profile: "Mapping[str, float] | Sequence[Mapping[str, float]] | None",
     *,
     exclusion_fwhm: float = 3.0,
     snr_threshold: float = 5.0,
@@ -85,7 +85,9 @@ def residual_window_witness(
     :param sigma: 各点の σ (重み 0 の点は inf — 使わない)
     :param reflections: 計算反射の 2θ (`AutoRietveldResult.reflection_two_theta` — Kα1+Kα2 の装置では
         engine が Kα2 の位置も入れている)。None = 計測していない
-    :param profile: 先頭ヒストグラムの装置プロファイル (`AutoRietveldResult.hist_profile[0]`)
+    :param profile: 先頭ヒストグラムの装置プロファイル (`AutoRietveldResult.hist_profile[0]`)。
+        プロファイルの列なら角度ごとに**最も狭い**幅を使う (多相の TOPAS は相ごとに幅を持つ, #294)。
+        幅が決まらない (キーが無い・非有限・非正) プロファイルは使わない
     :param min_center_fraction: 窓の中心になれた点の割合の下限。これを下回れば ``unevaluated``
         (反射の隙間が少ししか無いパターンで、数個の窓だけから「欠落相なし」と言わない)
     """
@@ -96,12 +98,18 @@ def residual_window_witness(
         return _unevaluated("empty_residual")
     if reflections is None:
         return _unevaluated("no_reflections")
-    try:
-        fwhm = np.asarray(cw_fwhm_deg(tt, profile or {}), dtype=float)
-    except KeyError:
+    candidates = [profile] if profile is None or isinstance(profile, Mapping) else list(profile)
+    widths = []
+    for candidate in candidates:
+        try:
+            width = np.asarray(cw_fwhm_deg(tt, candidate or {}), dtype=float)
+        except KeyError:
+            continue
+        if np.all(np.isfinite(width)) and not np.any(width <= 0.0):
+            widths.append(width)
+    if not widths:
         return _unevaluated("no_profile")
-    if not np.all(np.isfinite(fwhm)) or np.any(fwhm <= 0.0):
-        return _unevaluated("no_profile")
+    fwhm = np.minimum.reduce(widths)
 
     usable = np.isfinite(tt) & np.isfinite(r) & np.isfinite(s) & (s > 0.0)
     refl = np.asarray(reflections, dtype=float)

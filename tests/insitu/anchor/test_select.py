@@ -374,3 +374,15 @@ def test_an_undetermined_fraction_does_not_make_every_path_non_monotonic():
         4: _frc(4, 1.0, {"alpha": 0.5, "new_delta": 0.5}, ("alpha", "new_delta"), {}),
     }
     assert _is_monotonic(inner, 0, {}, bwd, frozenset({"new_delta"})) is True
+
+
+def test_a_path_with_no_comparable_fraction_is_not_called_monotonic():
+    """全フレームの分率が決まっていない経路を「単調」と呼ばない (確かめていない)。"""
+    from tsumugin.insitu.anchor.select import _is_monotonic
+
+    nan = float("nan")
+    bwd = {
+        j: _frc(j, 1.0, {"alpha": nan, "new_delta": nan}, ("alpha", "new_delta"), {})
+        for j in (2, 3, 4)
+    }
+    assert _is_monotonic([2, 3, 4], 0, {}, bwd, frozenset({"new_delta"})) is False

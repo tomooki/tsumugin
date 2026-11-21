@@ -291,20 +291,44 @@ def test_a_frozen_cell_blocks_every_weight_fraction(checks_pass):
     assert "frozen_cell:Q" in a.claims["weight_fraction:P.wt"].gate
 
 
-def test_the_window_width_comes_from_the_narrowest_phase_of_a_multiphase_topas_fit():
-    """多相の TOPAS は U..Y を phase_profile にしか持たない (#294) — 窓の幅は最も狭い相から
-    (広い相の幅だと鋭い相の反射の周りまで除いて検査が甘くなる; 発散した NaN の相は使わない)。
-    単相・GSAS はヒストグラムの値のまま。"""
+def test_the_window_width_is_the_pointwise_narrowest_phase_of_a_multiphase_topas_fit():
+    """多相の TOPAS は U..Y を phase_profile にしか持たない (#294) — 窓の幅は角度ごとに最も狭い相
+    (幅の曲線が交差しても; 広い相の幅は鋭い相の反射の周りまで除いて甘くなる)。発散した相は使わない。"""
     from types import SimpleNamespace
 
-    from tsumugin.claims.requests import _window_profile
+    import numpy as np
 
-    narrow = {"U": 1.0, "V": 0.0, "W": 1.0, "X": 0.0, "Y": 0.0}
-    wide = {"U": 50.0, "V": 0.0, "W": 50.0, "X": 0.0, "Y": 0.0}
-    broken = {"U": float("nan"), "V": 0.0, "W": 1e6, "X": 0.0, "Y": 0.0}
+    from tsumugin.claims.requests import _window_profile
+    from tsumugin.claims.witness import cw_fwhm_deg
+
+    low_sharp = {"U": 100.0, "V": 0.0, "W": 0.5, "X": 0.0, "Y": 0.0}   # 低角で狭く高角で広い
+    high_sharp = {"U": 0.0, "V": 0.0, "W": 30.0, "X": 0.0, "Y": 0.0}  # 角度によらずほぼ一定
+    broken = {"U": float("nan"), "V": 0.0, "W": 1.0, "X": 0.0, "Y": 0.0}
     result = SimpleNamespace(phase_profile={
-        "A": {"h0": narrow}, "B": {"h0": wide}, "C": {"h0": broken},
+        "A": {"h0": low_sharp}, "B": {"h0": high_sharp}, "C": {"h0": broken},
     })
-    got = _window_profile(result, {"Zero": 0.01}, (10.0, 30.0, 50.0))
-    assert got["U"] == 1.0 and got["Zero"] == 0.01
-    assert _window_profile(result, {"U": 2.0, "W": 2.0}, (10.0,)) == {"U": 2.0, "W": 2.0}
+    got = _window_profile(result, {"Zero": 0.01})
+    assert len(got) == 3 and all(p["Zero"] == 0.01 for p in got)
+    assert _window_profile(result, {"U": 2.0, "W": 2.0}) == {"U": 2.0, "W": 2.0}
+    # 検査側は角度ごとの最小 (交差の両側で狭い方)
+    tt = np.array([10.0, 120.0])
+    a, b = cw_fwhm_deg(tt, low_sharp), cw_fwhm_deg(tt, high_sharp)
+    assert a[0] < b[0] and a[1] > b[1], "幅の曲線が交差する組で確かめる"
+
+
+def test_the_witness_uses_the_pointwise_minimum_width():
+    import numpy as np
+
+    from tsumugin.claims.witness import residual_window_witness
+
+    tt = np.linspace(10, 120, 400)
+    zeros = np.zeros_like(tt)
+    ones = np.ones_like(tt)
+    single = residual_window_witness(tt, zeros, ones, [60.0], {"U": 0.0, "V": 0.0, "W": 30.0, "X": 0.0, "Y": 0.0})
+    pair = residual_window_witness(
+        tt, zeros, ones, [60.0],
+        ({"U": 0.0, "V": 0.0, "W": 30.0, "X": 0.0, "Y": 0.0},
+         {"U": float("nan"), "V": 0.0, "W": 1.0, "X": 0.0, "Y": 0.0}),
+    )
+    assert single[0] == pair[0]  # 発散した相は使わない (結果は単独と同じ)
+    assert residual_window_witness(tt, zeros, ones, [60.0], ())[1].detail["reason"] == "no_profile"

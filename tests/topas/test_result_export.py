@@ -1785,3 +1785,30 @@ def test_an_explicitly_named_parameter_is_followed_when_it_diverges():
     eng._blank_diverged_structure(doc, {"my_a", "my_x"}, cells, coords, {}, {})
     assert math.isnan(cells["P"][0]) and cells["P"][1] == 5.0
     assert math.isnan(coords["P"]["A1"][0]) and coords["P"]["A1"][1] == 0.1
+
+
+def test_a_missing_scale_record_leaves_every_fraction_undetermined(
+    fake_tc, synthetic_cif, synthetic_data, tmp_path, monkeypatch
+):
+    """名前で分からない欠け (式の尺度の値が非有限で scale_val が落ちた) でも、残りの相で和 1 に割り直さない。"""
+    fake_tc([(30.0, {})])
+    run_tc = eng.run_tc
+
+    def drop_minor_scale(inp_text, *, workdir, **kwargs):
+        run = run_tc(inp_text, workdir=workdir, **kwargs)
+        run.results_text = "".join(
+            line for line in run.results_text.splitlines(keepends=True)
+            if not (line.startswith("scale_val") and "Minor" in line)
+            and not (line.startswith("wt_frac") and "Minor" in line)
+        )
+        return run
+
+    monkeypatch.setattr(eng, "run_tc", drop_minor_scale)
+    result = eng.run_topas_rietveld(
+        [_hist(synthetic_data)],
+        [PhaseSpec(structure_path=str(synthetic_cif), phase_name="Major"),
+         PhaseSpec(structure_path=str(synthetic_cif), phase_name="Minor")],
+        recipe=_STRUCTURE_STAGES[:1],
+    )
+    assert set(result.phase_fractions) == {"Major", "Minor"}
+    assert all(math.isnan(v) for v in result.phase_fractions.values())

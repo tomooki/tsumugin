@@ -801,6 +801,13 @@ def run_topas_rietveld(
         #   (残りの相だけで和 1 に割り直して「その相 100%」と言わない)
         fraction_scales = {_fraction_scale_name(doc, phase.phase_name) for phase in doc.phases}
         lost_scales = sorted(fraction_scales & open_diverged)
+        # 名前で分からない欠け (式の尺度 — 相間拘束の従属側 — の値が非有限で記録ごと落ちた) も同じ:
+        #   受理した run の記録があるのに相の尺度が欠けたら、残りで割り直さない
+        if scale_values and set(scale_values) != {phase.phase_name for phase in doc.phases}:
+            lost_scales = lost_scales or sorted(
+                _fraction_scale_name(doc, phase.phase_name) for phase in doc.phases
+                if phase.phase_name not in scale_values
+            )
         if lost_scales:
             phase_fractions = {phase.phase_name: math.nan for phase in doc.phases}
             weight_fractions = {phase.phase_name: math.nan for phase in doc.phases}
