@@ -88,3 +88,18 @@ def test_zero_offset_moves_the_peaks_by_that_much(tmp_path):
                          stem="z", max_counts=1e4, seed=3, zero_deg=0.2)
     shift = float(b.x[np.argmax(b.ycalc)] - a.x[np.argmax(a.ycalc)])
     assert shift == pytest.approx(0.2, abs=0.03)
+
+
+def test_origin_1_without_a_loop_is_refused_before_the_project(tmp_path):
+    """#293: GSAS が 16c と読む原点 1 (ループ無し) の真値 CIF は、.sim.gpx を作る前に止める。"""
+    pytest.importorskip("GSASII")
+    from tsumugin.errors import OriginChoiceError
+    from tsumugin.prereg_eval.synth_gsas import SimPhase, simulate_pattern
+
+    cif = tmp_path / "si.cif"
+    cif.write_text(_PYRITE.replace("P a -3", "F d -3 m :1").replace(
+        "Fe1 Fe 0 0 0 1 0.004\nS1 S 0.3848 0.3848 0.3848 1 0.005\n", "Si1 Si 0 0 0 1 0.005\n"), encoding="utf-8")
+    with pytest.raises(OriginChoiceError):
+        simulate_pattern([SimPhase(str(cif), "Si", 1.0)], instrument="lab_bb", out_dir=str(tmp_path / "s"),
+                         stem="si", max_counts=1e4, seed=1)
+    assert not list((tmp_path / "s").glob("*.gpx"))

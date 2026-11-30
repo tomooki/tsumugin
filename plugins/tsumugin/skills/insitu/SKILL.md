@@ -301,6 +301,21 @@ LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm"
    (目付量・充填率・プリセット・`pore_fill`・`additives` は外す)
 3. そのスタックを `instrument.cell_layers` に入れて系列を回す。s₀ や µ をフレームごとに解き直す指定は
    error で止まる (変位は格子と、µ は相分率の変化と区別できなくなる)
+4. **相の出入りする系列** (#289, `anchored_sequential` で回す — `sequential_rietveld` は全フレームで
+   `initial_phases` を精密化するので相集合は変わらない): 電極層の `phases` には**系列に出てくる全相**を書く (例
+   `["mono", "cubic", "tetra"]`)。各フレームではそのフレームの相集合にいる相だけに補正が掛かる
+   (相集合ごとに `cell_layers` を書き分けない)。層に書いてよいのは `phases` ∪ `base_phases`
+   (`anchored_sequential`) / `initial_phases` (`sequential_rietveld`) の相、層に**必須**なのは実際に精密化される
+   相 (`anchor_table` が参照する相と `base_phases` / `initial_phases` の全相。`base_phases` を省くと catalog
+   全体が既定相集合 = 全相が必須)。綴り違い・置き忘れはどちらも回す前に error。**手順 1 の代表フレームの
+   `auto_rietveld` は単発なので層の相とフレームの相の完全一致を要求する** — そこではそのフレームの相だけを
+   層に書き、系列に配るスタックで全相に広げる (s₀・µ は層の相の書き方に依らないのでそのまま移せる)。相が抜けたフレームで層が空になっても µ は手順 2 の直接指定なので補正は変わらない。
+   **`phase_id` (新相の自動同定) とは併用できない** — 自動で入る相は層に書けない。出る相が分かっているなら
+   `initial_phases` と層に書いておく
+5. **変位の箱** (#295): `entry_displacement_mm` は透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す)、
+   反射で ±2 mm。窓の箔が回折計中心から
+   数 mm 上流にある透過セルは、**窓を最上流の層として書く** (窓を外して電極から書くと窓・電解液スペースの
+   吸収が積み重ねに入らない)
 
 ### 2. 新相自動同定を設定する
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -126,7 +127,7 @@ def test_material_with_packing_fraction_is_the_one_allowed_pair():
     (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, terms=frozenset({"dispalcement"})),
      "未知の項"),
     (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, terms=frozenset()), "空"),
-    (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, entry_displacement_mm=2.5), "±2"),
+    (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, entry_displacement_mm=10.5), "±10"),
     (lambda: CellLayerStack((CellLayer("a", 0.01, mu_cm=1.0),), 280.0, incidence_deg=0.0), "incidence"),
     (lambda: CellLayerStack((), 280.0), "空"),
 ])
@@ -362,3 +363,162 @@ def test_multiphase_layer_uses_the_order_free_mean_and_rejects_dissimilar_phases
     assert resolve_layer_mu(flipped, {"G": graphite, "L": lic6}, MO).mu_cm == pytest.approx(mu)
     with pytest.raises(ValueError, match="食い違います"):
         resolve_layer_mu(layer, {"G": graphite, "L": PhaseAbsorption(5.0, 2.2)}, MO)
+
+
+# --- #289: 系列のフレームの相集合へ射影 ----------------------------------------------------------
+
+
+def test_restricted_to_keeps_only_the_given_phases():
+    stack = CellLayerStack(
+        layers=(
+            CellLayer("electrode", 0.05, phases=("mono", "cubic"), mu_cm=80.0),
+            CellLayer("Al", 0.015, phases=("Al",), mu_cm=130.0),
+        ),
+        radius_mm=280.0,
+    )
+    only = stack.restricted_to(["cubic"])
+    assert only.layers[0].phases == ("cubic",)
+    assert only.layers[1].phases == ()
+    assert only.layers[1].mu_cm == 130.0 and only.radius_mm == 280.0
+    assert stack.restricted_to(["mono", "cubic", "Al"]) == stack
+
+
+def test_restricted_to_refuses_a_layer_left_without_a_composition():
+    """相を失った層は µ の基底を失う (相から組成を解いていた) — 黙って緻密体扱いにしない。"""
+    stack = CellLayerStack(layers=(CellLayer("electrode", 0.05, phases=("mono",)),), radius_mm=280.0)
+    with pytest.raises(ValueError, match="mu_cm"):
+        stack.restricted_to([])
+
+
+# --- #295: 入射面の変位の箱 ----------------------------------------------------------------------
+
+
+def test_entry_displacement_box_admits_a_window_several_mm_upstream():
+    """窓が回折計中心から数 mm 上流の透過セル (#295; 値は合成) を最上流の層から書ける。"""
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                           entry_displacement_mm=3.6)
+    assert stack.entry_displacement_mm == 3.6
+    with pytest.raises(ValueError, match="±10 mm"):
+        CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                       entry_displacement_mm=10.5)
+
+
+@pytest.mark.parametrize("radius", [140.0, 280.0, 500.0])
+@pytest.mark.parametrize("omega", [90.0, 60.0, 30.0, 15.0])
+def test_transmission_first_order_displacement_is_accurate_within_the_box(omega, radius):
+    """透過の厳密なずれは sinΔ = (s/R)·sin2θ/sinω (正弦定理)。箱の端の s₀ で 1 次式との差は ω・R によらず
+    5e-4° 未満、下流の層が箱を 1 割越えても 7e-4° 未満 — 箱を ±2 mm から広げてよい根拠そのものを固定する
+    (近似が崩れるなら箱を戻すか厳密式へ)。
+
+    `layer_offset_deg` と TOPAS の INP の式が一致することは tc.exe の一致試験
+    (`tests/topas/test_cell_layers_tc.py`) が縛る。
+    """
+    from tsumugin.autorietveld.cell_layers import (
+        REFLECTION_DISPLACEMENT_LIMIT_MM,
+        TRANSMISSION_DISPLACEMENT_RATIO,
+        layer_offset_deg,
+    )
+
+    if TRANSMISSION_DISPLACEMENT_RATIO * radius * math.sin(math.radians(omega)) < REFLECTION_DISPLACEMENT_LIMIT_MM:
+        pytest.skip("旧 ±2 mm の床が効く斜入射・小半径 — そこでの 1 次式の精度は従来どおり (保証しない)")
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=radius, incidence_deg=omega)
+    lo, hi = stack.entry_displacement_bounds(transmission=True)
+    tt = np.linspace(2.0, 150.0, 400)
+    for s, tol in ((lo, 5e-4), (hi, 5e-4), (lo * 1.1, 7e-4)):
+        first = layer_offset_deg(tt, s, radius, transmission=True, incidence_deg=omega)
+        x = s / radius * np.sin(np.radians(tt)) / np.sin(np.radians(omega))
+        assert np.max(np.abs(first - np.degrees(np.arcsin(x)))) < tol, s
+
+
+def test_entry_displacement_bounds_follow_the_optics():
+    layers = (CellLayer("win", 0.015, phases=("Al",), mu_cm=10.0), CellLayer("gap", 1.0, mu_cm=1.0),
+              CellLayer("el", 0.5, phases=("E",), mu_cm=10.0))
+    stack = CellLayerStack(layers=layers, radius_mm=280.0)
+    assert stack.entry_displacement_bounds(True) == pytest.approx((-10.0, 10.0))  # s₀ だけに掛ける
+    assert stack.entry_displacement_bounds(False) == (-2.0, 2.0)  # 反射は #295 以前と同じ
+    oblique = replace(stack, incidence_deg=30.0)
+    assert oblique.entry_displacement_bounds(True) == pytest.approx((-5.0, 5.0))
+    assert replace(oblique, entry_displacement_mm=5.0).entry_displacement_problem(True) == ""  # 端は通す
+    assert "箱" in replace(oblique, entry_displacement_mm=6.0).entry_displacement_problem(True)
+    assert "反射" in replace(stack, entry_displacement_mm=3.6).entry_displacement_problem(False)
+    # 箱の値は R に比例する (誤差は s/R で決まる)
+    assert replace(stack, radius_mm=140.0).entry_displacement_bounds(True)[1] == pytest.approx(5.0)
+    # 斜入射の箱の値は旧 ±2 mm を床にする
+    assert replace(stack, incidence_deg=10.0).entry_displacement_bounds(True)[1] == 2.0
+    # 構築時の外枠 (光学系を知らない) は透過/反射のどちらの箱よりも広い
+    with pytest.raises(ValueError, match="±10 mm"):
+        replace(stack, entry_displacement_mm=10.5)
+
+
+def test_refinement_range_is_the_old_box_and_the_start_window():
+    """s₀ は格子と縮退するので、箱を広げても精密化は旧 ±2 mm と出発値 ±2 mm の包絡しか動かさない。"""
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0,
+                           entry_displacement_mm=3.6)
+    assert stack.refine_bounds(True) == pytest.approx((3.6, -2.0, 5.6))  # 見当が外れても 0 側へ戻れる
+    assert replace(stack, entry_displacement_mm=9.0).refine_bounds(True) == pytest.approx((9.0, -2.0, 10.0))
+    assert replace(stack, entry_displacement_mm=0.0).refine_bounds(True) == pytest.approx((0.0, -2.0, 2.0))
+    # 反射は #295 以前と同じ [-2, 2]
+    assert replace(stack, entry_displacement_mm=1.5).refine_bounds(False) == pytest.approx((1.5, -2.0, 2.0))
+
+
+def test_refined_value_at_the_box_edge_reads_back():
+    """TOPAS が箱の端に張り付けた s₀ (``%.8f``) を系列の固定値へ戻しても弾かない。"""
+    stack = CellLayerStack(layers=(CellLayer("win", 0.015, mu_cm=10.0),), radius_mm=280.0, incidence_deg=60.0)
+    edge = float(f"{stack.entry_displacement_bounds(True)[1]:.8f}")
+    assert edge > stack.entry_displacement_bounds(True)[1]
+    assert stack.with_fixed(edge).entry_displacement_problem(True) == ""
+
+
+def test_restricted_to_refuses_an_indirect_mu_basis_on_a_shrinking_layer():
+    """相の減る層の µ が目付量/充填率/緻密の基底だと、残った相から µ が解き直されて強度補正が動く。"""
+    stack = CellLayerStack(
+        layers=(CellLayer("electrode", 0.05, phases=("mono", "cubic"), packing_fraction=0.6),),
+        radius_mm=280.0,
+    )
+    with pytest.raises(ValueError, match="mu_cm"):
+        stack.restricted_to(["cubic"])
+    assert stack.restricted_to(["mono", "cubic"]) is stack  # 減らないなら何もしない
+
+
+def test_documented_box_rule_matches_the_constants():
+    """箱の式は設計 §5.1 の 1 か所に書き、③ への指示 (skill / PLAYBOOK / ② docstring) はそこを指す。
+
+    定数を変えて文書を直し忘れると、誤った指示 (= 実装バグと同等に有害) が残るので落とす。
+    """
+    from pathlib import Path
+
+    from tsumugin.autorietveld.cell_layers import (
+        DISPLACEMENT_REFINE_WINDOW_MM,
+        REFLECTION_DISPLACEMENT_LIMIT_MM,
+        TRANSMISSION_DISPLACEMENT_RATIO,
+    )
+
+    assert TRANSMISSION_DISPLACEMENT_RATIO == pytest.approx(10 / 280)
+    assert REFLECTION_DISPLACEMENT_LIMIT_MM == 2.0 and DISPLACEMENT_REFINE_WINDOW_MM == 2.0
+    root = Path(__file__).resolve().parents[2]
+    design = (root / "docs/design/topas-cell-layer-corrections/architecture.md").read_text(encoding="utf-8")
+    assert "max((10/280)·R·sinω, 2) mm" in design and "精密化は旧 ±2 mm と出発値 ±2 mm の包絡" in design
+    for rel in (
+        "plugins/tsumugin/skills/insitu/SKILL.md",
+        "docs/tasks/m9-insitu-sequential/AGENT_PLAYBOOK.md",
+        "docs/tasks/operando-diagnosis/AGENT_PLAYBOOK.md",
+        "src/tsumugin/mcp/insitu_tools.py",
+        "src/tsumugin/mcp/rietveld_tools.py",
+    ):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "±10 mm" in text and "§5.1" in text, rel
+        assert re.search(r"反射[^。\n]{0,4}±2 mm", text), rel
+
+
+def test_box_does_not_change_with_the_frames_phase_set():
+    """系列でフレームの相集合へ絞っても箱は変わらない — 同じ固定 s₀ がフレームによって通ったり弾かれたりしない。"""
+    stack = CellLayerStack(
+        layers=(CellLayer("win", 0.015, mu_cm=10.0), CellLayer("gap", 3.5, mu_cm=1.0),
+                CellLayer("el", 0.05, phases=("mono", "cubic"), mu_cm=80.0)),
+        radius_mm=280.0, entry_displacement_mm=-9.5, refine_displacement=False,
+    )
+    full = (stack.entry_displacement_bounds(True), stack.refine_bounds(True), stack.entry_displacement_problem(True))
+    for phases in (["mono"], ["cubic"], []):
+        only = stack.restricted_to(phases)
+        got = (only.entry_displacement_bounds(True), only.refine_bounds(True), only.entry_displacement_problem(True))
+        assert got == full, phases

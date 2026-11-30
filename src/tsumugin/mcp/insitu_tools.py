@@ -573,6 +573,8 @@ def _runner_from_instrument(
     frame_specs: Sequence[FrameSpec],
     two_theta_limits: tuple[float, float] | None,
     charge_constraint: "ChargeConstraintConfig | None" = None,
+    series_phase_names: "Sequence[str] | None" = None,
+    layered_phase_names: "Sequence[str] | None" = None,
 ) -> Callable:
     """instrument spec (JSON) から make_gsas_runner で runner を組み立てる (Issue #93)。
 
@@ -582,6 +584,10 @@ def _runner_from_instrument(
     既定レシピへの**追加**段階) とは意味論が異なる — ① `make_gsas_runner` の既存契約をそのまま
     ② へ配線しているだけで、ここで新しい合成規則は作らない。JSON→RefinementStage の変換は
     `rietveld_tools` と共有する `_recipe_spec.stages_from_dicts` を使う (二重実装を避ける)。
+
+    ``series_phase_names`` は呼び出し側のツールが受け取った相 (``phases`` / ``initial_phases``) の名前。
+    ``cell_layers`` の層の相はフレームの相集合へ絞って使うので (#289)、綴り違いはこの全相名に対して検める。
+    ``layered_phase_names`` は層に属していなければならない相 (既定 = 全部; 修復では系列で使った相)。
     """
     from ..autorietveld.model import Geometry, Radiation
     from ..insitu.engine import make_runner
@@ -651,6 +657,8 @@ def _runner_from_instrument(
         background_peaks=background_peaks,
         fixed_zero_deg=fixed_zero_deg,
         cell_layers=cell_layers,
+        series_phase_names=series_phase_names,
+        layered_phase_names=layered_phase_names,
     )
 
 
@@ -882,7 +890,12 @@ def sequential_rietveld(
           ``docs/design/topas-cell-layer-corrections``)。系列では**代表フレームで決めた値で固定**したものだけを
           受ける: ``refine_displacement: false`` + ``entry_displacement_mm`` = 代表フレームの
           ``auto_rietveld(backend="topas")`` の ``hist_cell_displacement_mm[0]``、全層 ``mu_cm`` =
-          ``hist_cell_layer_mu[0][k].mu_cm`` (他の µ の指定は外す)。そうでなければ error dict
+          ``hist_cell_layer_mu[0][k].mu_cm`` (他の µ の指定は外す)。そうでなければ error dict。
+          層の相と ``initial_phases`` の全相名は一致させる (層に無い相・相に無い層の相はどちらも error dict)。
+          本ツールは全フレームで ``initial_phases`` を精密化する (相集合は変わらない)。**相の出入りする系列**
+          (フレームごとに相集合が変わる, #289) は ``anchored_sequential`` で回す — 電極層に系列の全相を書けば
+          各フレームの相集合だけに補正が掛かる。``phase_id`` (自動同定) とは併用できない (自動で入る相を
+          層に書けない)。``entry_displacement_mm`` の箱は透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す) / 反射 ±2 mm (#295)
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``
@@ -897,7 +910,7 @@ def sequential_rietveld(
     :param phase_finder: 新相探索器 (注入可能、既定 MP 駆動)
     :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``
     """
-    from ..insitu.engine import run_sequential_rietveld
+    from ..insitu.engine import check_phase_id_with_cell_layers, run_sequential_rietveld
 
     # 【レンジ検証を縮退契約に載せる】: 旧実装は `two_theta_limits[0]` を直接引いており、1 要素等の
     #   取り違えで IndexError が MCP 境界を貫いていた (error dict へ縮退する契約に反する)。
@@ -922,7 +935,12 @@ def sequential_rietveld(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
-            runner = _runner_from_instrument(instrument, frame_specs, limits, cc_cfg)
+            runner = _runner_from_instrument(
+                instrument, frame_specs, limits, cc_cfg,
+                series_phase_names=[p.phase_name for p in phase_specs],
+            )
+        # ① の入口 (run_sequential_rietveld) でも止まるが、それは try の外なので ② はここで縮退させる
+        check_phase_id_with_cell_layers(pid, runner)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # AttributeError も捕捉 (F-final-1 安全網): 深い入れ子のゴミ (例 z_formula: "x") は
         # `.items()`/`.get()` で AttributeError になる — ② は例外を送出しない。

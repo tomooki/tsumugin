@@ -1302,6 +1302,42 @@ def test_sequential_rietveld_unfixed_cell_layers_are_error_dicts(monkeypatch, in
     json.dumps(out, allow_nan=False)
 
 
+def test_sequential_rietveld_cell_layers_with_phase_id_is_an_error_dict(monkeypatch):
+    """自動同定で入る相は層に書けない — 系列の途中で止まらせず、回す前に error dict (#289)。"""
+    seq = _capture_seq(monkeypatch)
+    frames, initial = _frames_and_phases()
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca", "Te", "O"]},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": _FIXED_LAYERS},
+    )
+    assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
+    assert "runner" not in seq
+    # runner を注入しても (make_runner(cell_layers=...) を直接渡す) 例外でなく error dict
+    from tsumugin.autorietveld.cell_layers import CellLayerStack
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    injected = make_runner(
+        backend="topas", instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+        geometry=Geometry.DEBYE_SCHERRER, cell_layers=CellLayerStack.from_dict(_FIXED_LAYERS),
+        series_phase_names=["alpha"],
+    )
+    out = sequential_rietveld(frames, initial, phase_id={"elements": ["Ca"]}, runner=injected)
+    assert out["error_type"] == "ValueError" and "phase_id" in out["error"], out
+    # GSAS (既定) では cell_layers 自体が未実装 — 併用不可より先にそちらを答える
+    out = sequential_rietveld(
+        frames, initial, phase_id={"elements": ["Ca"]},
+        instrument={"path": "x.instprm", "cell_layers": _FIXED_LAYERS},
+    )
+    assert out["error_type"] == "UnsupportedHistogramSpecError", out
+    # 同定を無効 (elements 空) にすれば通る
+    ok = sequential_rietveld(
+        frames, initial, phase_id={"elements": []},
+        instrument={"path": "x.instprm", "backend": "topas", "cell_layers": _FIXED_LAYERS},
+    )
+    assert "error" not in ok, ok
+
+
 # ---------------------------------------------------------------------------
 # export_brml_frames: Bruker .brml の operando 系列を ② から書き出す (設計 #281 T6)
 # ---------------------------------------------------------------------------
@@ -1442,3 +1478,4 @@ def test_export_brml_frames_degrades_unsupported_zip_member(tmp_path, kw):
     src.write_bytes(bytes(b))
     out = export_brml_frames(str(src), str(tmp_path / "o"))
     assert out["error_type"] == "ValueError"
+

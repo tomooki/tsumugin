@@ -362,6 +362,10 @@ PACKAGE_COVERAGE: dict[str, str] = {
         FOUNDATIONAL,
         "サイト対称の射影・自由軸判定 (純 numpy)。GSAS/TOPAS の両経路が CIF を読む前に内部適用",
     ),
+    "origin_choice": (
+        FOUNDATIONAL,
+        "原点の選択が 2 通りある空間群の設定判定 (#293)。GSAS/TOPAS の両経路が CIF を読む前に内部適用",
+    ),
 }
 
 
