@@ -58,16 +58,18 @@ STANDARD_REFERENCE_CIF: dict[str, str] = {
         "_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n"
         "Ce1 Ce 0.0 0.0 0.0 1.0 0.005\nO1 O 0.25 0.25 0.25 1.0 0.008\n"
     ),
-    # NIST SRM 640 Si (ダイヤモンド型 Fd-3m, a≈5.4311 Å)。
+    # NIST SRM 640 Si (ダイヤモンド型 Fd-3m, a≈5.4311 Å)。**原点 2 で書く** (#293): 以前は原点 1 の
+    # 座標 (0,0,0) を設定記号なしで書いており、GSAS-II (常に原点 2) は Si を 8a でなく 16c
+    # (多重度 16) と読んでいた — ピーク位置は同じで強度だけが別の構造になる。
     "Si": (
         "data_Si\n"
         "_cell_length_a 5.43119\n_cell_length_b 5.43119\n_cell_length_c 5.43119\n"
         "_cell_angle_alpha 90.0\n_cell_angle_beta 90.0\n_cell_angle_gamma 90.0\n"
-        "_symmetry_space_group_name_H-M 'F d -3 m'\n_symmetry_Int_Tables_number 227\n"
+        "_symmetry_space_group_name_H-M 'F d -3 m :2'\n_symmetry_Int_Tables_number 227\n"
         "loop_\n_atom_site_label\n_atom_site_type_symbol\n"
         "_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n"
         "_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n"
-        "Si1 Si 0.0 0.0 0.0 1.0 0.005\n"
+        "Si1 Si 0.125 0.125 0.125 1.0 0.005\n"
     ),
 }
 

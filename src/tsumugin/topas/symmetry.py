@@ -162,8 +162,11 @@ def prepare_space_groups(phases: "Sequence[PhaseSpec]") -> None:
             structure = read_structure_cif(spec.structure_path)
         except Exception:  # noqa: BLE001 — 精密化側が同じ入力で止まる (ここで先に落とさない)
             continue
-        sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
         try:
+            # 原点の設定を決められない CIF (#293) も精密化側が同じ入力で止まる。
+            sg = to_topas_spacegroup(
+                structure.spacegroup_hm, structure.it_number, symops=structure.symops
+            )
             ensure_symops(sg, (), generate=True)  # 既にあれば読むだけ (生成しない)
         except Exception:  # noqa: BLE001 — 同上 (TopasSymmetryError は精密化側が送出する)
             continue
