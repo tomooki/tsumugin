@@ -38,8 +38,9 @@ DEFAULT_WORSEN_EPS = 1e-6
 
 #: engine が控える「rwp を inf にした原因」の語彙 (`revert_reason` の ``cause``)。
 #: ``error`` = バックエンドの精密化失敗 (例外・無言失敗の例外化) / ``gate:cell`` = 格子崩壊 /
-#: ``gate:profile`` = プロファイルの非物理化。
-REVERT_CAUSES = frozenset({"error", "gate:cell", "gate:profile"})
+#: ``gate:profile`` = プロファイルの非物理化 / ``gate:size_clamp`` = GSAS が書き戻しで丸めた
+#: Size を置き直して回し直しても丸めが残った (記録 Rwp の状態を保存できない)。
+REVERT_CAUSES = frozenset({"error", "gate:cell", "gate:profile", "gate:size_clamp"})
 
 
 @dataclass(frozen=True)

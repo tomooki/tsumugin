@@ -144,6 +144,94 @@ def test_capture_no_call_is_not_a_failure():
     assert status["ok"] is True
 
 
+# --- 失敗時の再試行と GPX 索引 (`_refine_once`) ------------------------------
+
+
+class _FakeGpx:
+    def __init__(self, controls=None):
+        self.data = {"Controls": {"data": dict(controls or {})}}
+
+
+def _attempts(monkeypatch, outcomes):
+    """`_refine_attempt` を差し替え、呼ばれたときの Marquardt を記録する。"""
+    import tsumugin.autorietveld.engine as eng
+
+    seen: list = []
+
+    def fake(gpx, dlg):
+        seen.append(gpx.data["Controls"]["data"].get("Marquardt", "absent"))
+        outcome = outcomes[len(seen) - 1]
+        if outcome is not None:
+            raise eng.RefinementFailedError(outcome)
+
+    monkeypatch.setattr(eng, "_refine_attempt", fake)
+    return seen
+
+
+def test_success_is_not_retried(monkeypatch):
+    from tsumugin.autorietveld.engine import _refine_once
+
+    seen = _attempts(monkeypatch, [None])
+    _refine_once(_FakeGpx())
+    assert seen == ["absent"]
+
+
+def test_failure_is_retried_once_with_a_damped_first_step_and_lambda_is_restored(monkeypatch):
+    # GSAS の LM は試行ステップで目的関数が評価できないと λ を上げずに全体を失敗にする
+    # (T4 S5: "index -1 is out of bounds")。初期 λ を上げた再試行で通る。
+    from tsumugin.autorietveld.engine import _RETRY_MARQUARDT, _refine_once
+
+    gpx = _FakeGpx({"Marquardt": -3})
+    seen = _attempts(monkeypatch, ["index -1 is out of bounds", None])
+    _refine_once(gpx)
+    assert seen == [-3, _RETRY_MARQUARDT]
+    assert _RETRY_MARQUARDT > -3
+    assert gpx.data["Controls"]["data"]["Marquardt"] == -3
+
+
+def test_a_retry_that_also_fails_raises_with_both_messages_and_restores(monkeypatch):
+    from tsumugin.autorietveld.engine import RefinementFailedError, _refine_once
+
+    gpx = _FakeGpx()
+    _attempts(monkeypatch, ["first boom", "second boom"])
+    with pytest.raises(RefinementFailedError) as info:
+        _refine_once(gpx)
+    assert "first boom" in str(info.value) and "second boom" in str(info.value)
+    # 元々無かった鍵は残さない (失敗した精密化は保存されないので、以降の段へ λ が漏れる)
+    assert "Marquardt" not in gpx.data["Controls"]["data"]
+
+
+def test_every_attempt_invalidates_the_gsas_gpx_index(monkeypatch):
+    # GSAS は GPX の節オフセットを「ファイルのバイト数が同じなら」使い回す (プロセス大域)。
+    # revert 後に同じバイト数・別配置の gpx を読むと UnpicklingError (T4 S6 実測)。
+    gsas_io = pytest.importorskip("GSASII.GSASIIstrIO")
+    import tsumugin.autorietveld.engine as eng
+
+    seen = []
+
+    class _G:
+        data = {"Controls": {"data": {}}}
+
+        def do_refinements(self, _):
+            seen.append(gsas_io.gpxSize)
+
+    monkeypatch.setattr(gsas_io, "gpxSize", 123456)
+    monkeypatch.setattr(eng, "_capture_refine_status", _ok_status)
+    eng._refine_once(_G())
+    assert seen == [-1]
+
+
+class _ok_status:  # noqa: N801 — contextmanager の代用
+    def __init__(self, dlg=None):
+        pass
+
+    def __enter__(self):
+        return {"ok": True, "msg": None}
+
+    def __exit__(self, *exc):
+        return False
+
+
 # --- engine 段階ループへの配線 (実 GSAS) ------------------------------------
 
 _CATEO3 = Path("docs/benchmark/testdata/m9/cateo3")
@@ -205,7 +293,8 @@ def test_failed_refinement_reverts_stage_and_records_ledger(tmp_path, monkeypatc
     ledger = Ledger()
     res = run_auto_rietveld([hist], [phase], recipe=recipe, max_cyc=5, ledger=ledger)
 
-    assert calls["n"] == 2, "2 段とも Refine が呼ばれること"
+    # 2 段目は失敗 → 初期 λ を減衰させた再試行 (`_refine_once`) も失敗 = 計 3 回
+    assert calls["n"] == 3, "2 段とも Refine が呼ばれ、失敗した段は 1 回だけ再試行されること"
     s0, s1 = res.stage_results
     assert s1.reverted is True, "失敗した段が revert されていない (無言 no-op のまま)"
     assert s1.rwp == pytest.approx(s0.rwp), "revert 後は直前の受理状態の指標に戻る"

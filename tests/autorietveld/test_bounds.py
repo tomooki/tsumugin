@@ -258,9 +258,9 @@ def test_the_stage_loop_feeds_detect_bound_hits_through_the_baseline():
     src = inspect.getsource(run_auto_rietveld)
     start = src.index("bound_hits = detect_bound_hits(")
     call = src[start : start + 300]
-    assert "_bound_hit_baseline(frozen_before, rescue_frozen)" in call, (
+    assert "_bound_hit_baseline(frozen_before, (*rescue_frozen, *size_pinned))" in call, (
         "detect_bound_hits の基準は _bound_hit_baseline 経由でなければならない "
-        "(救済で凍らせた箱付き変数が境界到達として誤報される)"
+        "(救済や Size の置き直しで凍らせた箱付き変数が境界到達として誤報される)"
     )
 
 
