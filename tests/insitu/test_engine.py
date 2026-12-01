@@ -1337,6 +1337,19 @@ def test_all_candidates_refused_still_finishes_with_a_warning():
     assert any("dup" in w for w in res.warnings), "棄却が黙って消えない"
 
 
+def test_origin_choice_error_in_a_candidate_rejects_only_that_candidate():
+    """★#293: 原点の設定を決められない候補 CIF (物質化 CIF 等) も候補の棄却 — 系列は止めない。"""
+    from tsumugin.errors import OriginChoiceError
+
+    res = _dup_label_series(
+        ["dup", "good"], exc=OriginChoiceError("空間群 Fd-3m は原点の選択が 2 通りあり…")
+    )
+    assert len(res.frames) == 4
+    assert [a.phase_name for a in res.appearances] == ["good"]
+    refused = [e for e in res.ledger.entries if e.kind == "m9_phaseid_trial_refused"]
+    assert [e.payload["error_type"] for e in refused] == ["OriginChoiceError"]
+
+
 def test_other_trial_errors_are_not_swallowed():
     """対照: 捕まえるのは構造の誤りだけ (論理バグを候補の棄却に見せない)。"""
     with pytest.raises(RuntimeError, match="bug"):
@@ -1658,3 +1671,129 @@ def test_only_the_topas_runner_declares_frame_parallelism():
     assert topas._parallel_safe is True and topas.prepare_parallel is prepare_space_groups
     assert not getattr(gsas, "_parallel_safe", False)
     assert getattr(gsas, "prepare_parallel", None) is None
+
+
+# --- #289: 相の出入りする系列で cell_layers を使う (層の相 ⊇ フレームの相集合) --------------------
+
+
+def _series_stack():
+    from tsumugin.autorietveld.cell_layers import CellLayer, CellLayerStack
+
+    return CellLayerStack(
+        layers=(
+            CellLayer("window", 0.015, mu_cm=10.0),
+            CellLayer("electrode", 0.05, phases=("mono", "cubic", "tetra"), mu_cm=80.0),
+            CellLayer("Al", 0.015, phases=("Al",), mu_cm=130.0),
+        ),
+        radius_mm=280.0, entry_displacement_mm=0.8, refine_displacement=False,
+    )
+
+
+def _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetra", "Al"), stack=None):
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.insitu.engine import make_runner
+
+    captured = _capture_topas(monkeypatch)
+    runner = make_runner(
+        backend="topas", instrument_path="sr.instprm", radiation=Radiation.XRAY_SYNCHROTRON,
+        geometry=Geometry.DEBYE_SCHERRER, cell_layers=stack or _series_stack(),
+        series_phase_names=series_phase_names,
+    )
+    return runner, captured
+
+
+@pytest.mark.parametrize("frame_phases", [("mono", "Al"), ("mono", "cubic", "Al"), ("cubic", "tetra", "Al")])
+def test_series_cell_layers_follow_each_frames_phase_set(monkeypatch, frame_phases):
+    """層の相のうち、そのフレームの相集合にいるものだけを層に残す (#289)。どのフレームでも検査を通る。"""
+    from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+    runner, captured = _series_runner(monkeypatch)
+    phases = [PhaseSpec(structure_path=f"{n}.cif", phase_name=n) for n in frame_phases]
+    runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0), phases, None)
+
+    hist = captured["histograms"][0]
+    owned = hist.cell_layers.phase_layers
+    assert set(owned) == set(frame_phases)
+    # 層の並び・厚み・µ・変位はそのまま (相の割り当てだけが変わる)
+    assert [layer.name for layer in hist.cell_layers.layers] == ["window", "electrode", "Al"]
+    assert hist.cell_layers.entry_displacement_mm == 0.8 and not hist.cell_layers.refine_displacement
+    check_cell_layer_specs([hist], list(frame_phases))
+
+
+def test_series_cell_layers_misspelled_phase_is_refused_at_construction(monkeypatch):
+    """綴り違いは系列全体の相名に対して作る時点で止める (フレームごとに黙って捨てない)。"""
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="tetra"):
+        _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetargonal", "Al"))
+
+
+def test_series_cell_layers_require_the_series_phase_names(monkeypatch):
+    """系列の相名が無いと綴り違いを検出できない — 黙って射影せず作る時点で止める。"""
+    with pytest.raises(ValueError, match="series_phase_names"):
+        _series_runner(monkeypatch, series_phase_names=None)
+
+
+def test_series_cell_layers_phase_outside_every_layer_is_refused_at_construction(monkeypatch):
+    """系列の相がどの層にも属さないのは**回す前に**止める (その相が出るフレームまで精密化を無駄にしない)。"""
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="どの層にも属していません"):
+        _series_runner(monkeypatch, series_phase_names=("mono", "cubic", "tetra", "Al", "new"))
+
+
+def test_series_cell_layers_bare_string_phase_names_are_named_as_such(monkeypatch):
+    with pytest.raises(ValueError, match="裸の文字列"):
+        _series_runner(monkeypatch, series_phase_names="mono")
+
+
+def test_series_cell_layers_reflection_box_is_checked_at_construction(monkeypatch):
+    """反射の ±2 mm (#295) は光学系を知る make_runner で回す前に止める (フレームごとに止まらせない)。"""
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.errors import TopasInputError
+    from tsumugin.insitu.engine import make_runner
+
+    _capture_topas(monkeypatch)
+    stack = replace(_series_stack(), entry_displacement_mm=3.0)
+    kw = dict(backend="topas", instrument_path="x.instprm", radiation=Radiation.XRAY_LAB,
+              cell_layers=stack, series_phase_names=["mono", "cubic", "tetra", "Al"])
+    with pytest.raises(TopasInputError, match="反射"):
+        make_runner(geometry=Geometry.BRAGG_BRENTANO, **kw)
+    make_runner(geometry=Geometry.DEBYE_SCHERRER, **kw)  # 透過なら 3 mm は箱の内
+
+
+def test_sequential_refuses_phase_id_with_cell_layers_before_any_frame(monkeypatch):
+    """① の入口でも自動同定と層補正の併用を止める (途中の試行で系列ごと落ちる前に)。"""
+    from tsumugin.insitu import SequentialConfig, run_sequential_rietveld
+    from tsumugin.insitu.model import PhaseIdConfig
+
+    runner, captured = _series_runner(monkeypatch)
+    frames = [FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0)]
+    phases = [PhaseSpec(structure_path="mono.cif", phase_name="mono")]
+    with pytest.raises(ValueError, match="phase_id"):
+        run_sequential_rietveld(frames, phases, config=SequentialConfig(
+            phase_id=PhaseIdConfig(elements=("K", "Mn", "Fe", "C", "N"))), runner=runner)
+    assert "histograms" not in captured
+
+
+def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
+    """文字列の光学系も入口の箱の検査とフレームの HistogramSpec で同じ (反射) に読む。"""
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Geometry, Radiation
+    from tsumugin.errors import TopasInputError
+    from tsumugin.insitu.engine import make_runner
+
+    captured = _capture_topas(monkeypatch)
+    kw = dict(backend="topas", instrument_path="x.instprm", radiation="xray_lab",
+              series_phase_names=["mono", "cubic", "tetra", "Al"])
+    with pytest.raises(TopasInputError, match="反射"):
+        make_runner(geometry="bragg_brentano", cell_layers=replace(_series_stack(), entry_displacement_mm=3.0), **kw)
+    runner = make_runner(geometry="debye_scherrer", cell_layers=_series_stack(), **kw)
+    runner(FrameSpec(data_path="f.xye", data_format="XYE", axis_value=0.0),
+           [PhaseSpec(structure_path="mono.cif", phase_name="mono"),
+            PhaseSpec(structure_path="Al.cif", phase_name="Al")], None)
+    assert captured["histograms"][0].geometry is Geometry.DEBYE_SCHERRER
+    assert captured["histograms"][0].radiation is Radiation.XRAY_LAB

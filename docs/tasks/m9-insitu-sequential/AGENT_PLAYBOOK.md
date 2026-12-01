@@ -134,6 +134,19 @@ axes, bc = pseudo_variable_series(result, "phase", lambda c: c[1] / c[2])
 `sequential_rietveld` → 結果を読む → (未指数残れば) `identify_and_add_phase` で候補を探し承認の上追加 →
 再実行 → `parametric_fit` で転移特性、を反復駆動する。新相追加はユーザー承認を挟む (権限境界)。
 
+## 7″. 電池セルの層補正 (TOPAS 専用, `instrument["cell_layers"]`)
+
+- 系列は代表フレームを `auto_rietveld(backend="topas")` で回して決めた s₀・µ の固定値だけを受ける
+  (`refine_displacement: false` + 全層 `mu_cm`; 雛形と手順は `skills/insitu` 1‴)。
+- **相の出入りする系列** (#289): 電極層の `phases` に系列の全相を書く。各フレームではその相集合に
+  いる相だけに補正が掛かる。層に書いてよいのは `initial_phases` (`sequential_rietveld`) / `phases` ∪
+  `base_phases` (`anchored_sequential`) の相、層に必須なのは実際に精密化される相 (`anchored_sequential` は
+  `anchor_table` が参照する相と `base_phases`) — 綴り違い・置き忘れはどちらも**回す前に** error dict。
+- `phase_id` (新相の自動同定) とは**併用できない** (自動で入る相を層に書けない)。出る相が分かって
+  いるなら初期相と層に書く。
+- 変位の箱 (#295): 透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す)、反射 ±2 mm。窓の箔が数 mm 上流にある
+  透過セルは窓を最上流の層として書く。
+
 ## 7′. 電気化学制約 (FR-318, 電気化学 operando のみ)
 
 skill 手順 3″ と同一 (安全上の指示は skill と本書で同内容を保つ):

@@ -265,6 +265,12 @@ _HARMONIC_NAME = re.compile(r"^(?:y\d\d[pm]?|k\d\d)$")
 SPHERICAL_HARMONIC_ORIGINS = frozenset({"y00", "k00"})
 
 
+#: 球面調和の選択配向の最大次数。**TOPAS 7 の tc.exe は ``sh_order`` 10 以上で異常終了する**
+#: (#292, 2026-11-21 実測: Fm-3m・Pm-3・P4/mmm・P6/mmm・P-1 のどれも 8 は完走・10/12/… は
+#: 異常終了)。固定の選択配向 (TOPAS 専用) と TOPAS の ``preferred_orientation`` 段が共有する。
+PREFERRED_ORIENTATION_MAX_ORDER = 8
+
+
 @dataclass(frozen=True)
 class FixedPreferredOrientation:
     """球面調和の選択配向を**この係数で固定する** (#249 受け入れ条件 3 / #194)。
@@ -286,8 +292,11 @@ class FixedPreferredOrientation:
         s = "FixedPreferredOrientation"
         if isinstance(self.order, bool) or not isinstance(self.order, int):
             raise ValueError(f"{s}.order は整数である必要があります: {self.order!r}")
-        if self.order < 2 or self.order > 8 or self.order % 2:
-            raise ValueError(f"{s}.order は 2 から 8 の偶数である必要があります: {self.order!r}")
+        if self.order < 2 or self.order > PREFERRED_ORIENTATION_MAX_ORDER or self.order % 2:
+            raise ValueError(
+                f"{s}.order は 2 から {PREFERRED_ORIENTATION_MAX_ORDER} の偶数である必要があります: "
+                f"{self.order!r}"
+            )
         for name, value in self.coefficients.items():
             if (
                 not isinstance(name, str) or not _HARMONIC_NAME.match(name)

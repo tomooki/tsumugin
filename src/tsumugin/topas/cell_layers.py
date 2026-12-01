@@ -27,12 +27,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
 from ..autorietveld.cell_layers import (
-    DISPLACEMENT_LIMIT_MM,
     CellLayerStack,
     PhaseAbsorption,
     ResolvedMu,
@@ -53,6 +52,8 @@ __all__ = [
     "cell_displacements_from_records",
     "check_cell_layer_specs",
     "check_cell_layer_stages",
+    "displacement_box_problem",
+    "layer_phase_problems",
 ]
 
 #: 透過で 1/sin β (β = 180° − 2θ − ω) が発散する角の手前に取る余裕 [°]。データの 2θ_max がこれを
@@ -88,13 +89,59 @@ def _marker(index: int, term: str, layer: str) -> str:
 # ---------------------------------------------------------------- 入口の検査
 
 
+def layer_phase_mismatch(
+    stack: "CellLayerStack", allowed: "Iterable[str]", required: "Iterable[str] | None" = None,
+) -> "tuple[list[str], list[str]]":
+    """層の相と精密化する相の食い違い ``(層に存在しない相, どの層にも属さない相)`` (どちらも昇順)。
+
+    :param allowed: 層に書いてよい相 (層の相がこの外なら「存在しない相」= 綴り違い)
+    :param required: どれかの層に属していなければならない相 (既定 = ``allowed`` 全部)
+
+    `layer_phase_problems` の本体。単発の入口 (`check_cell_layer_specs`, フレームの相) と系列の入口
+    (`insitu.engine.check_series_layer_phases`, 系列の全相) は `layer_phase_problems` 経由でこれを共有する。
+    """
+    names = set(allowed)
+    needed = names if required is None else set(required)
+    owned = set(stack.phase_layers)
+    return sorted(owned - names), sorted(needed - owned)
+
+
+def layer_phase_problems(
+    stack: "CellLayerStack", allowed: "Iterable[str]", required: "Iterable[str] | None" = None,
+) -> list[str]:
+    """`layer_phase_mismatch` を利用者向けの文に (空 = 食い違いなし)。"""
+    names = sorted(set(allowed))
+    unknown, orphans = layer_phase_mismatch(stack, names, required)
+    return [m for m in (_unknown_phase_message(unknown, names), _orphan_phase_message(orphans)) if m]
+
+
+def _unknown_phase_message(unknown: "list[str]", names: "list[str]") -> str:
+    if not unknown:
+        return ""
+    return f"層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; 相は {names})"
+
+
+def _orphan_phase_message(orphans: "list[str]") -> str:
+    if not orphans:
+        return ""
+    return (
+        f"相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
+        "系統的にずれるので、層の phases に入れてください (純吸収体の層には相を置かなくてよい)"
+    )
+
+
+def displacement_box_problem(stack: "CellLayerStack", geometry: Geometry) -> str:
+    """s₀ が光学系ごとの箱 (#295) の外なら理由 (内なら ``""``)。"""
+    return stack.entry_displacement_problem(geometry is not Geometry.BRAGG_BRENTANO)
+
+
 def check_cell_layer_specs(
     histograms: "Sequence[HistogramSpec]", phase_names: "Sequence[str]"
 ) -> None:
     """層の指定を**データを読む前に**検める (設計 §4.3)。該当を 1 度に全部名指す。
 
     :raises TopasInputError: 相が層に属さない / 2 層に属する / 層に存在しない相 / 吸収層との併用 /
-        TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項
+        TOF / µ の直接指定の無い中性子 / 反射で ``profile`` 項 / s₀ が光学系ごとの箱の外 (#295)
     """
     names = set(phase_names)
     problems: list[str] = []
@@ -103,19 +150,7 @@ def check_cell_layer_specs(
         if stack is None:
             continue
         where = f"ヒストグラム {index}"
-        owned = stack.phase_layers
-        unknown = sorted(set(owned) - names)
-        if unknown:
-            problems.append(
-                f"{where}: 層に存在しない相 {unknown} があります (綴り違いの無言 no-op を避けるため止めます; "
-                f"相は {sorted(names)})"
-            )
-        orphans = sorted(names - set(owned))
-        if orphans:
-            problems.append(
-                f"{where}: 相 {orphans} がどの層にも属していません — 黙って無補正にするとその相だけ格子が"
-                "系統的にずれるので、層の phases に入れてください (純吸収体の層には相を置かなくてよい)"
-            )
+        problems.extend(f"{where}: {p}" for p in layer_phase_problems(stack, names))
         if spec.absorber_layers:
             problems.append(
                 f"{where}: cell_layers と absorber_layers は併用できません (同じ窓を 2 度吸収させる)。"
@@ -130,6 +165,9 @@ def check_cell_layer_specs(
                     f"{where}: 中性子では µ を構造から解けません (X 線の断面積で解くため)。層 {missing} に "
                     "mu_cm を直接与えてください"
                 )
+        box_problem = displacement_box_problem(stack, spec.geometry)
+        if box_problem:
+            problems.append(f"{where}: {box_problem}")
         if spec.geometry is Geometry.BRAGG_BRENTANO and "profile" in stack.terms_for(False):
             problems.append(
                 f"{where}: 反射の profile 項 (薄層の深さ方向の広がり) は v1 未実装です。terms から profile を"
@@ -352,6 +390,10 @@ def apply_cell_layers(
             layer_mu.append(())
             continue
         transmission = spec.geometry is not Geometry.BRAGG_BRENTANO
+        box_problem = displacement_box_problem(stack, spec.geometry)
+        if box_problem:
+            # 入口 (`check_cell_layer_specs`) を通らずに呼ばれても、TOPAS の min/max の外の出発値を書かない。
+            raise TopasInputError(f"ヒストグラム {index}: {box_problem}")
         hist = histograms[index]
         if transmission and stack.terms_for(True) & {"post_layers", "self_intensity", "profile"}:
             limit = 180.0 - stack.incidence_deg - SIN_BETA_MARGIN_DEG
@@ -370,9 +412,12 @@ def apply_cell_layers(
         for layer, mu in zip(stack.layers, resolved):
             shared.append(Param(layer.thickness_mm, name=_t(index, layer.name)))
             shared.append(Param(mu.mu_cm, name=_mu(index, layer.name)))
+        # 箱は光学系ごと (#295): 透過は |s₀| ≤ max((10/280)·R·sinω, 2) mm (1 次式との差が 5e-4° 未満)、
+        # 反射は ±2 mm。精密化は旧 ±2 mm と出発値 ±2 mm の包絡に絞る (s₀ は格子と縮退するので漂わせない)。
+        start, lo, hi = stack.refine_bounds(transmission)
         shared.append(Param(
-            stack.entry_displacement_mm, refine=False, name=cell_displacement_name(index),
-            minimum=-DISPLACEMENT_LIMIT_MM, maximum=DISPLACEMENT_LIMIT_MM,
+            start, refine=False, name=cell_displacement_name(index),
+            minimum=lo, maximum=hi,
         ))
         if not stack.refine_displacement:
             fixed.add(cell_displacement_name(index))
@@ -407,8 +452,9 @@ def cell_displacements_from_records(
     """``results.txt`` の ``cell_displacement`` レコード → (値, esd) をヒストグラム順に。
 
     層を持たないヒストグラムは None。固定 (解放していない) s₀ の esd は TOPAS が書かないので None
-    (``Out`` は固定値の esd を 0 で書くので、0 以下は None に読む — 0.0 を捏造しない)。層があるのに値が
-    無ければ None (欠けを 0 と読ませない)。
+    (``Out`` は固定値の esd を 0 で書くので、0 以下は None に読む — 0.0 を捏造しない)。層があるのに
+    レコードが無い (受理した段が無い = 固定のまま) なら、INP に書いた出発値 (`CellLayerStack.refine_bounds`
+    で箱の内へ寄せた値) を esd None で返す — 精密化値ではない。
     """
     rows = keyed.get("cell_displacement", {})
     values: list[float | None] = []
@@ -419,9 +465,13 @@ def cell_displacements_from_records(
             esds.append(None)
             continue
         found = rows.get(f"h{index}")
-        # 受理した段が 1 つも無い (レコードが無い) なら s₀ は宣言した出発値のまま — 固定の s₀ を消さない。
-        stack = specs[index].cell_layers
-        values.append(float(stack.entry_displacement_mm) if found is None else float(found[0]))
+        # 受理した段が 1 つも無い (レコードが無い) なら s₀ は INP に書いた出発値のまま — 固定の s₀ を消さず、
+        # 箱の内へ寄せた値 (`refine_bounds`) を報告して書いた値と食い違わせない。
+        if found is None:
+            stack = specs[index].cell_layers
+            values.append(stack.refine_bounds(specs[index].geometry is not Geometry.BRAGG_BRENTANO)[0])
+        else:
+            values.append(float(found[0]))
         esds.append(None if found is None or found[1] is None or found[1] <= 0 else float(found[1]))
     return tuple(values), tuple(esds)
 

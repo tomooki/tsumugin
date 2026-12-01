@@ -873,3 +873,17 @@ def test_msvc_nonfinite_rows_stay_as_nan_not_dropped(tmp_path):
     rows = _read_rows(path, 1)
     assert rows[0] == (1.5,) and math.isnan(rows[1][0]) and math.isnan(rows[2][0])
     assert set(rows) == {0, 1, 2}
+
+
+def test_source_symops_resolves_the_origin_from_the_cif_loop():
+    """精密化と CIF 書き出しが共有する供給元は、原点の選択が 2 通りある群の設定を CIF の対称操作ループ
+    から決める (#293)。``symops=`` を渡し忘れると記号だけの CIF と同じ扱いになり、原点 2 の Fddd が
+    止まるか原点 1 と読まれて別の構造になる (#294 と #293 を重ねたときの落とし穴)。"""
+    from tsumugin.topas.result_export import source_symops
+
+    path = Path("docs/benchmark/testdata/m9/cucr2o4/CuCr2O4.cif")
+    if not path.exists():
+        pytest.skip("CuCr2O4 の CIF が無い")
+    sg, symops = source_symops(read_structure_cif(str(path)))
+    assert sg == "Fddd:2"
+    assert symops

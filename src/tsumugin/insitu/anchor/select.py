@@ -13,21 +13,30 @@ bic は `AutoRietveldResult` に n_params/chi2 が無いため `chi2 ≈ gof²·
 n_params 推定 (base + per_phase·相数) で再構成する (operando `_frame_bic` と同式)。相数ペナルティのみが
 前方/後方比較を分けるため、n_params の絶対精度は不要。numpy-only。
 
+**相ごとの admissibility (#290, `AnchorConfig.admissibility`; 既定 OFF)**: ON のとき、比較の前に各候補
+フレームを `admissibility.pass_inadmissibility` で検め、候補 crossover を (失敗の数, 非許容の数) の
+辞書式で絞ってから bic で比べる (非許容が 0 で済む経路があれば非許容な経路は勝てない)。採用経路に
+残った非許容フレームは `CrossoverChoice.unconverged` に列挙し、`assemble_path` が
+`FrameRietveldResult.inadmissible` で「収束せず」と印を付ける。OFF は旧挙動とビット同一。
+
 信頼性: 🔵 architecture.md §5 (経路選定, REQ-1009〜1011) / §6 (結合距離ゲート, FR-335/REQ-1013)。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import TYPE_CHECKING, Callable
 
 from ..model import FrameRietveldResult
+from .admissibility import pass_inadmissibility
 from .model import AnchorConfig, CrossoverChoice, Segment, SegmentPass
 
 if TYPE_CHECKING:  # 型注釈専用 — 実行時 import は遅延させ numpy-only を保つ
     from typing import Mapping
 
     from ...autorietveld.model import PhaseSpec, ValidityReport
+    from .model import Anchor
 
     BondChecker = Callable[..., "ValidityReport"]
 
@@ -119,33 +128,77 @@ def select_crossover(
     if not inner or (not have_f and not have_b):
         return CrossoverChoice(None, float("inf"), reason="empty")
 
-    # 片方向のみ (端点区間 or 片パス空) → 存在する方を全採用
+    # --- #290 相ごとの admissibility (ON のときだけ; OFF は以下すべて旧挙動) ---
+    adm = cfg.admissibility
+    bad_f = _inadmissible(fr_, inner, seg.left, seg.right, cfg) if adm else {}
+    bad_b = _inadmissible(br_, inner, seg.right, seg.left, cfg) if adm else {}
+    rejected = tuple(
+        {"frame": j, "direction": d, "reasons": list(bad[j])}
+        for j in inner
+        for d, bad in (("forward", bad_f), ("backward", bad_b))
+        if bad.get(j)
+    )
+
+    def _with_adm(choice: CrossoverChoice, adopted: "dict[int, tuple[str, ...]]") -> CrossoverChoice:
+        if not adm:
+            return choice
+        unconverged = {j: r for j, r in adopted.items() if r}
+        return dataclasses.replace(
+            choice, admissibility="unconverged" if unconverged else "kept",
+            rejected=rejected, unconverged=unconverged,
+        )
+
+    # 片方向のみ (端点区間 or 片パス空) → 存在する方を全採用 (非許容は「収束せず」と印を付ける)
     if have_f != have_b:
-        src = fr_ if have_f else br_
+        src, bad = (fr_, bad_f) if have_f else (br_, bad_b)
         tb = sum(frame_bic(src[j], cfg) for j in inner if j in src)
-        return CrossoverChoice(None, tb, reason="single_direction")
+        return _with_adm(CrossoverChoice(None, tb, reason="single_direction"), dict(bad))
 
     left_names = frozenset(seg.left.phase_names) if seg.left is not None else frozenset()
     right_names = frozenset(seg.right.phase_names) if seg.right is not None else frozenset()
 
-    # 同一相集合 → 毎フレーム Rwp 最小 (パラメータ数同一で公平)
+    # 同一相集合 → 毎フレーム Rwp 最小 (パラメータ数同一で公平)。ON では許容な方を優先
     if left_names == right_names:
-        tb = sum(min(fr_[j].rwp, br_[j].rwp) for j in inner)
-        return CrossoverChoice(None, tb, reason="rwp_per_frame")
+        if not adm:
+            tb = sum(min(fr_[j].rwp, br_[j].rwp) for j in inner)
+            return CrossoverChoice(None, tb, reason="rwp_per_frame")
+        tb = 0.0
+        adopted: dict[int, tuple[str, ...]] = {}
+        for j in inner:
+            # 精密化の失敗も「使えない」と数える (収束した非許容の fit より失敗を優先しない)
+            use_fwd = _rwp_pick(fr_[j], br_[j], bool(bad_f.get(j)) or fr_[j].refine_failed,
+                                bool(bad_b.get(j)) or br_[j].refine_failed)
+            tb += fr_[j].rwp if use_fwd else br_[j].rwp
+            adopted[j] = (bad_f if use_fwd else bad_b).get(j, ())
+        return _with_adm(CrossoverChoice(None, tb, reason="rwp_per_frame"), adopted)
 
     # 異相集合 → 総 bic 最小の crossover を全探索 (s = 前方採用する先頭フレーム数)
     new_phases = right_names - left_names
     fb = [frame_bic(fr_[j], cfg) for j in inner]
     bb = [frame_bic(br_[j], cfg) for j in inner]
     m = len(inner)
-    best_tb = float("inf")
-    best_s = 0
-    best_mono = False
     cands: list[tuple[int, float, bool]] = []
     for s in range(0, m + 1):
         tb = sum(fb[:s]) + sum(bb[s:])
         mono = _is_monotonic(inner, s, fr_, br_, new_phases)
         cands.append((s, tb, mono))
+    # #290 (ON): 候補を (失敗の数, 非許容の数) の辞書式で絞る — 失敗した fit は収束した非許容の fit
+    #   より常に悪く、非許容が 0 で済む経路があれば非許容な経路は勝てない。OFF は全候補 (旧挙動)。
+    pool = cands
+    if adm:
+        def _rank(s: int) -> "tuple[int, int]":
+            fwd_part, bwd_part = inner[:s], inner[s:]
+            fails = sum(fr_[j].refine_failed for j in fwd_part) + sum(br_[j].refine_failed for j in bwd_part)
+            bads = sum(bool(bad_f.get(j)) for j in fwd_part) + sum(bool(bad_b.get(j)) for j in bwd_part)
+            return fails, bads
+
+        ranks = {c[0]: _rank(c[0]) for c in cands}
+        best_rank = min(ranks.values())
+        pool = [c for c in cands if ranks[c[0]] == best_rank]
+    best_tb = float("inf")
+    best_s = pool[0][0]
+    best_mono = False
+    for s, tb, mono in pool:
         if tb < best_tb - 1e-9:
             best_tb, best_s, best_mono = tb, s, mono
         elif tb <= best_tb + cfg.bic_tie and mono and not best_mono:
@@ -185,8 +238,8 @@ def select_crossover(
             # **並び順は「単調 → bic 昇順 → s 昇順」**: bic だけで並べると、僅差帯に非単調だが
             # bic 最小の候補があるとそれを掴み、相分率が増減を繰り返す非物理な経路を
             # ゲート ON のときだけ再導入してしまう (REQ-1011 の単調性 tie-break の回帰)。
-            band = sorted(
-                ((tb, s, mono) for s, tb, mono in cands if tb <= best_tb + cfg.bic_tie),
+            band = sorted(  # admissibility ON では絞った候補 (`pool`) の中だけ
+                ((tb, s, mono) for s, tb, mono in pool if tb <= best_tb + cfg.bic_tie),
                 key=lambda t: (not t[2], t[0], t[1]),
             )
             bond_gate = "no_valid_candidate"
@@ -203,10 +256,29 @@ def select_crossover(
     # 動いたとき、best_tb をそのまま返すと**棄却した別経路の bic** を渡すことになる。③ は
     # `crossovers[].total_bic` で相数選定を検算すると教わっているため、食い違うと検算が狂う。
     adopted_tb = cands[best_s][1]
-    return CrossoverChoice(
+    choice = CrossoverChoice(
         crossover_frame=crossover_frame, total_bic=adopted_tb, onset_frame=onset_frame,
         monotonic=best_mono, reason="bic_crossover", bond_gate=bond_gate,
     )
+    adopted = {j: (bad_f if idx < best_s else bad_b).get(j, ()) for idx, j in enumerate(inner)}
+    return _with_adm(choice, adopted)
+
+
+def _inadmissible(
+    results: "dict[int, FrameRietveldResult]", inner: "list[int]", start: "Anchor | None",
+    other: "Anchor | None", cfg: AnchorConfig,
+) -> "dict[int, tuple[str, ...]]":
+    """パスの各フレームの非許容理由 (空タプル = 許容)。"""
+    if start is None:
+        return {}
+    return {j: pass_inadmissibility(results[j], start, other, cfg) for j in inner if j in results}
+
+
+def _rwp_pick(f: FrameRietveldResult, b: FrameRietveldResult, f_bad: bool, b_bad: bool) -> bool:
+    """同一相集合区間のフレーム選択: 許容な方を優先し、同格なら Rwp の小さい方 (True = 前方)。"""
+    if f_bad != b_bad:
+        return not f_bad
+    return f.rwp <= b.rwp
 
 
 def assemble_path(
@@ -222,15 +294,31 @@ def assemble_path(
         for j in inner:
             if j in src:
                 out[j] = src[j]
-        return out
+        return _mark(out, choice)
     if choice.reason == "rwp_per_frame":
+        rejected = {(r["frame"], r["direction"]) for r in choice.rejected}
+        on = bool(choice.admissibility)  # OFF (""): 旧規則 (Rwp 最小) のまま
         for j in inner:
             f, b = fr_[j], br_[j]
-            out[j] = f if f.rwp <= b.rwp else b
-        return out
+            use_fwd = _rwp_pick(
+                f, b, (j, "forward") in rejected or (on and f.refine_failed),
+                (j, "backward") in rejected or (on and b.refine_failed),
+            )
+            out[j] = f if use_fwd else b
+        return _mark(out, choice)
     if choice.reason == "bic_crossover":
         s = 0 if choice.crossover_frame is None else inner.index(choice.crossover_frame) + 1
         for idx, j in enumerate(inner):
             out[j] = fr_[j] if idx < s else br_[j]
-        return out
+        return _mark(out, choice)
+    return out
+
+
+def _mark(
+    out: "dict[int, FrameRietveldResult]", choice: CrossoverChoice,
+) -> "dict[int, FrameRietveldResult]":
+    """#290: 採用経路で条件を満たさないフレームに「収束せず」の印を付ける (黙って最良を採らない)。"""
+    for j, reasons in choice.unconverged.items():
+        if j in out:
+            out[j] = dataclasses.replace(out[j], inadmissible=tuple(reasons))
     return out

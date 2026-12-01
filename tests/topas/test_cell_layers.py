@@ -80,7 +80,7 @@ def test_declarations_name_every_layer_and_derive_positions_from_thickness(tmp_p
     text = doc.render()
     assert "prm !cl_h0_t_Cu 0.01" in text and "prm !cl_h0_t_NMC 0.139" in text
     assert "prm !cl_h0_mu_NMC 80.0" in text  # 直接指定はそのまま
-    # s₀ は固定で宣言する (解放は cell_displacement 段)。箱は ±2 mm (設計 §10-3)。
+    # s₀ は固定で宣言する (解放は cell_displacement 段)。精密化は出発値 ±2 mm と箱の共通部分 (#295)。
     assert "prm !cl_h0_sd 0.0 min -2.0 max 2.0" in text
     # 透過: 下流ほど s が小さい (s_k = s_{k-1} − t_{k-1})
     assert "prm cl_h0_sd_Cu =cl_h0_sd;" in text
@@ -279,3 +279,56 @@ def test_cell_layer_name_helper_matches_the_flag_pattern():
 
     assert _CELL_DISPLACEMENT.fullmatch(cell_displacement_name(3))
     assert not _CELL_DISPLACEMENT.fullmatch("cl_h0_sd_Cu")  # 従属の層位置は解放しない
+
+
+# --- #295: 変位の箱は光学系ごと (透過 ±10 mm / 反射 ±2 mm) ----------------------------------------
+
+
+def test_reflection_keeps_the_narrow_displacement_box(tmp_path):
+    """反射の -2(s/R)cosθ は 1 次式で、2 次の誤差が透過より大きい — 反射の箱は ±2 mm のまま。"""
+    spec = _spec(_stack(entry_displacement_mm=3.6), geometry=Geometry.BRAGG_BRENTANO)
+    with pytest.raises(TopasInputError, match="反射"):
+        check_cell_layer_specs([spec], ["Cu", "N", "Al"])
+    check_cell_layer_specs([_spec(_stack(entry_displacement_mm=3.6))], ["Cu", "N", "Al"])
+    reflection = _spec(_stack(), geometry=Geometry.BRAGG_BRENTANO)
+    released = apply_stage(_apply(tmp_path, reflection)[0], RefinementStage("S", {"cell_displacement": True}))
+    assert "prm cl_h0_sd 0.0 min -2.0 max 2.0" in released.render()  # 反射は s₀ に ±2 mm
+
+
+def test_apply_refuses_a_start_value_outside_the_box(tmp_path):
+    """入口の検査を通らずに `apply_cell_layers` を呼んでも、TOPAS の min/max の外の出発値は書かない。"""
+    spec = _spec(_stack(entry_displacement_mm=3.6), geometry=Geometry.BRAGG_BRENTANO)
+    with pytest.raises(TopasInputError, match="反射"):
+        _apply(tmp_path, spec)
+
+
+def test_a_window_upstream_refines_around_its_measured_offset(tmp_path):
+    """窓が数 mm 上流のセル (#295; 3.6 mm は合成値): 出発値を箱の内に置け、精密化は旧 ±2 mm と出発値 ±2 mm の包絡に留まる。"""
+    spec = _spec(_stack(entry_displacement_mm=3.6))
+    check_cell_layer_specs([spec], ["Cu", "N", "Al"])
+    released = apply_stage(_apply(tmp_path, spec)[0], RefinementStage("S", {"cell_displacement": True}))
+    assert "prm cl_h0_sd 3.6 min -2.0 max 5.6" in released.render()
+
+
+def test_edge_value_read_back_is_written_inside_min_max(tmp_path):
+    """箱の端の s₀ を ``%.8f`` で読み戻した値 (許容の分だけ外) でも、INP の出発値は min/max の内に書く。"""
+    import re
+
+    stack = _stack(incidence_deg=60.0)
+    hi = stack.entry_displacement_bounds(True)[1]
+    edge = float(f"{hi:.8f}")
+    assert edge > hi
+    text = _apply(tmp_path, _spec(stack.with_fixed(edge)))[0].render()
+    start, top = map(float, re.search(r"prm !cl_h0_sd (\S+) min \S+ max (\S+)", text).groups())
+    assert start <= top
+
+
+def test_reported_fixed_displacement_is_the_value_written(tmp_path):
+    """固定の s₀ (記録なし) は INP に書いた値 (箱の内へ寄せた値) を報告する — 書いた値と食い違わせない。"""
+    from tsumugin.topas.cell_layers import cell_displacements_from_records
+
+    stack = _stack(incidence_deg=60.0)
+    edge = float(f"{stack.entry_displacement_bounds(True)[1]:.8f}")
+    spec = _spec(stack.with_fixed(edge))
+    values, esds = cell_displacements_from_records({}, 1, [spec])
+    assert values[0] == pytest.approx(stack.entry_displacement_bounds(True)[1], abs=0) and esds == (None,)

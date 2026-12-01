@@ -482,6 +482,13 @@ class FrameRietveldResult:
     :param backend: このフレームを**実際に**精密化したエンジン (``"gsasii"`` / ``"topas"``,
         #249)。"" = 不明 (属性を持たない注入スタブ)。系列の途中でエンジンが混ざっていないかを
         ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
+    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最大)。**M10
+        (`anchored_sequential`) の経路だけが埋める** (M9 逐次では空)。admissibility (#290) の入力。
+    :param inadmissible: M10 の admissibility (#290, `AnchorConfig.admissibility=True` のとき) で
+        **採用した fit が満たさなかった条件** (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` /
+        ``"insignificant:<相>=…"`` / ``"validity_failed"``)。**非空 = 「収束せず」** — 相集合・
+        相分率を結論に使わない (`cell_series` / `fraction_series` はこのフレームを落とす)。
+        空 = 違反なし、または検査していない (既定 OFF・M9 逐次)。
     """
 
     frame_index: int
@@ -516,6 +523,8 @@ class FrameRietveldResult:
     #: TOPAS の成果物の中に書かれる)。空 = 書き出していない (GSAS 経路・保存しない解析)。
     exported_cifs: Mapping[str, str] = field(default_factory=dict)
     fit_pattern_paths: tuple[str, ...] = ()
+    crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
+    inadmissible: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -582,7 +591,8 @@ class SequentialRietveldResult:
         vals: list[float] = []
         for f in self.frames:
             cell = f.refined_cells.get(phase)
-            if cell is None or f.axis_value is None or f.refine_failed:
+            # 「収束せず」(#290) は失敗フレームと同じく値を持たないものとして扱う
+            if cell is None or f.axis_value is None or f.refine_failed or f.inadmissible:
                 continue
             axes.append(float(f.axis_value))
             vals.append(float(cell[idx]))
@@ -622,7 +632,8 @@ class SequentialRietveldResult:
             missing = [
                 f.frame_index
                 for f in self.frames
-                if f.axis_value is not None and not f.refine_failed and not f.phase_weight_fractions
+                if f.axis_value is not None and not f.refine_failed and not f.inadmissible
+                and not f.phase_weight_fractions
             ]
             if missing:
                 raise FractionBasisUnavailableError(
@@ -635,7 +646,8 @@ class SequentialRietveldResult:
         axes: list[float] = []
         vals: list[float] = []
         for f in self.frames:
-            if f.axis_value is None or f.refine_failed:
+            # 「収束せず」(#290) のフレームの分率はゴースト相を含みうるので転移推定に入れない
+            if f.axis_value is None or f.refine_failed or f.inadmissible:
                 continue
             source = f.phase_fractions if basis == "scale" else f.phase_weight_fractions
             axes.append(float(f.axis_value))

@@ -83,6 +83,7 @@ sequential_rietveld(
 | `background_coeffs` | 背景項数 (既定 6)。実測で **18 が最良** の系があった (26%→6.7% の一部) |
 | `auto_freeze_minor_cells` | **`phase_fractions` (= Scale) 基準の閾値 (float, 例 0.2)。bool ではない** — **Scale** が閾値未満の相のセルを自動凍結する (解放すると計量相関で発散・分率崩壊)。`True` は `float(True)==1.0` = 全相凍結になるため ② が拒否する。**`instrument` の中に置く** (tool の kwarg ではない)。⚠ **wt% ではない → 下記** |
 | `backend` | 精密化エンジン (省略 = GSAS-II / `"topas"`)。**疑う側の使いどころ**: GSAS の系列で出た描像がエンジン依存でないかを、同じ相集合で TOPAS 系列を回して確かめる (傾向が一致するか; エンジン依存の系統差は報告する)。**修復 (`repair_frames`) は系列と同じ `backend` で回す** — 別エンジンの Rwp と比べると採否の判断が無効になる。`frames[].backend` で混在を検算する。TOPAS は `absorber_layers` を受けない (error で止まる。`charge_constraint` は両エンジンで効く) — 詳細は `insitu` skill の「どのエンジンで系列を回すか」 |
+| `cell_layers` | **電池セルの層補正** (TOPAS 専用; `insitu` skill 1‴)。**修復 (`repair_frames`) は系列と同じ `cell_layers` を `instrument` に入れて回す** (外すと修復だけ層補正なしのモデルで解かれる)。層に書いてよいのは `phases` の相、層に必須なのは系列で使った相 — `anchored_sequential` と同じ「電極層に全相」の書き方をそのまま渡せる (#289) |
 | `background_peaks` / `fixed_zero_deg` | **系列で固定する量** (TOPAS 専用, #249 — `insitu` skill の「系列で固定する量」)。**修復 (`repair_frames`) は系列と同じ固定値を `instrument` に入れて回す** — 外すと修復だけ別のモデル (背景ピーク無し・ゼロ点が自由) で解かれ、元フレームの Rwp と比べた採否がモデルの違いで決まる。相の固定値 (`fixed_preferred_orientation` / `fixed_crystallite_size_nm`) も同じ `phases` を渡す |
 
 > `refine_cell=False` は **`PhaseSpec` のキー** (相ごとの手動凍結。手動が自動に優先)。
@@ -213,6 +214,13 @@ repair_frames(result, frames, phases,
 これらは**その脆さが生む病理**であって個別フレームの欠陥ではない。M10 は信頼フレーム (アンカー)
 起点の双方向精密化 + **相集合の違う区間を Rwp でなく bic で選定**するため、相数が抑制され偽相が
 全域に広がらない。`crossovers[].total_bic` で相数選定を検算できる。呼び方は `insitu` skill 手順 3′。
+
+**bic でも nm 級の幅広い「相」が背景の合わせ残しを吸って勝つ** (#290; 実系列 180 フレーム中 36)。疑うときは
+`anchor_config: {"admissibility": true}` (既定 OFF) で相ごとの admissibility を掛ける — 結晶子 ≥ 5 nm・格子が
+軸ごとに区間を挟むアンカーの値の範囲 ±5%・争点の相 (両アンカーに共通でない相) は > 1 wt% かつ > 3 esd
+(`min_weight_fraction` は **wt% 基準** — Scale 基準の `auto_freeze_minor_cells` とは座標系が違う)。
+`crossovers[].rejected` に不採用の理由、`frames[i].inadmissible` が非空のフレームは**「収束せず」** —
+相分率を結論に使わず、連続するブロックなら相集合/アンカーを見直す (J5/J6)。
 
 > ⚠ これは実際に起きた: per-frame 3 相固定 fit が **Rwp 8% のまま**、計量の近い tetragonal に
 > 残留 monoclinic の強度を肩代わりさせ「tetra が増減する」非物理描像を生成した。当時 M10 は

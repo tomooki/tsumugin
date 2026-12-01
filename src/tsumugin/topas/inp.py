@@ -404,6 +404,11 @@ class TopasHistogram:
 
     装置ファイルの Caglioti 係数を `instrument.gsas_cw_profile_to_tchz` で換算したもの。
     """
+    seed_notes: tuple[str, ...] = ()
+    """種付けで直した値の説明 (#291: 幅² が測定範囲で負の種)。engine が validity の警告へ載せる。"""
+    two_theta_span: "tuple[float, float] | None" = None
+    """測定範囲 (CW の 2θ 両端, 度; レンジ制限で切ったもの)。TOPAS の ``X1``/``X2`` と同じ範囲
+    (``start_X``/``finish_X`` に従うことを実測)。種の修復とガウス幅² の検査 (#291) が使う。"""
     phase_terms: Mapping[str, PhaseHistogramTerms] = field(default_factory=dict)
     """相名 → HAP 項。"""
     extras: tuple[str, ...] = ()

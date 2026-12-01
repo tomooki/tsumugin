@@ -81,7 +81,13 @@ from .inp import (
     _slug,
     scale_param_name,
 )
-from .instrument import check_histogram_specs_supported, histogram_to_topas
+from .instrument import (
+    check_histogram_specs_supported,
+    histogram_to_topas,
+    tchz_gaussian_width_sq_min,
+    tchz_values,
+    tchz_width_sq_tolerance,
+)
 from .parse import (
     TopasRecords,
     limit_hits_from_out,
@@ -186,7 +192,9 @@ def _build_document(
         #   書き出す CIF (#294) と同じ供給元 (`result_export.source_symops`)。
         sg, symops = source_symops(structure)
         _check_po_harmonic_family(spec, sg, symops)
-        phase = structure_to_topas_phase(structure, spec.phase_name, spec=spec, symops=symops)
+        phase = structure_to_topas_phase(
+            structure, spec.phase_name, spec=spec, symops=symops, space_group=sg
+        )
         # 【多重度は対称操作の軌道から】 (FR-318 の x = Σ occ·mult/Z): TOPAS は原子行に多重度を
         #   持たない。座標は特殊位置へ吸着済みの値 (`_site`) で数える。
         topas_phases.append(phase.with_updates(site_multiplicity={
@@ -533,6 +541,7 @@ def run_topas_rietveld(
             #   error dict へ縮退する (論理バグを握り潰さない) ので、包まないと例外が ② の
             #   境界を越える。段のループの外 (精密化の前) なので段の revert には吸われない。
             raise TopasInputError(f"TOPAS の入力から INP を組めません: {exc}") from exc
+        unsupported_warnings.extend(note for h in doc.histograms for note in h.seed_notes)
         # 【層の補正は相の構造が読めてから】: µ を相の胞内容・格子・波長から解く (設計 §4.4)。
         doc, cell_report = apply_cell_layers(doc, histograms, _wavelengths(histograms), work)
         unsupported_warnings.extend(cell_report.warnings)
@@ -880,7 +889,10 @@ def run_topas_rietveld(
                 atom_occupancy=atom_occupancy,
                 weight_fractions=weight_fractions,
                 converged=math.isfinite(final_rwp),
-                extra_warnings=(*unsupported_warnings, *coord_warnings),
+                extra_warnings=(
+                    *unsupported_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
+                ),
+                extra_checks=_gaussian_width_checks(doc),
             ),
             n_obs=_count_observations(histograms, work),
             phase_fractions=phase_fractions,
@@ -1504,6 +1516,7 @@ def _validity(
     weight_fractions: "Mapping[str, float]",
     converged: bool,
     extra_warnings: tuple[str, ...] = (),
+    extra_checks: "tuple[tuple[str, bool, str], ...]" = (),
 ) -> ValidityReport:
     """物理妥当性ゲート。**GSAS 経路と同じ `check_validity` を使う** (中立層の共用)。
 
@@ -1525,8 +1538,71 @@ def _validity(
         phase_fractions=list(weight_fractions.values()) or None,
         converged=converged,
     )
-    if extra_warnings:
+    if extra_warnings or extra_checks:
         from dataclasses import replace as _replace
 
-        report = _replace(report, warnings=(*report.warnings, *extra_warnings))
+        report = _replace(
+            report,
+            passed=report.passed and all(ok for _, ok, _ in extra_checks),
+            checks=(*report.checks, *extra_checks),
+            warnings=(*report.warnings, *extra_warnings),
+        )
     return report
+
+
+def _gaussian_width_checks(doc: TopasDocument) -> "tuple[tuple[str, bool, str], ...]":
+    """採用した TCHZ のガウス幅² が測定範囲で ≥ 0 か (#291)。
+
+    INP 側では ``w`` に幅² ≥ 0 の下限式を張る (`topas.instrument._tchz_w_bounds`) が、TOPAS は
+    **固定パラメータに min/max を掛けない** — ``profile: ['U']`` のように w を凍結して u だけ
+    動かすと下限は効かない。TCHZ は幅を ``Sqrt(Abs(…))`` で計算するので負の幅² でも当てはまり、
+    Rwp からは見えない。そこで最後に採用した値 (持ち越し済み) を Python 側でも検める。
+
+    範囲は `TopasHistogram.two_theta_span` (INP を組むときに測った 2θ 両端 = TOPAS の
+    ``X1``/``X2``)。TOF (TCHZ でない) と範囲の無いヒストグラムは検査しない。
+    """
+    checks: list[tuple[str, bool, str]] = []
+    for index, hist in enumerate(doc.histograms):
+        span = hist.two_theta_span
+        if hist.is_tof or span is None:
+            continue
+        for phase_name, terms in hist.phase_terms.items():
+            values = tchz_values(terms.peak_type or "", doc.carried_values)
+            if not values or not {"u", "v", "w", "z"} <= set(values):
+                continue
+            minimum = tchz_gaussian_width_sq_min(
+                values["u"], values["v"], values["w"], values["z"], span
+            )
+            # 【許容は係数の桁に比例させる】: 下限に張り付いた解の真の最小は 0 で、丸めた値から
+            #   計算し直すと負の端数が出る (絶対値の許容だと物理的な解を落とす)。
+            ok = minimum >= -tchz_width_sq_tolerance(
+                values["u"], values["v"], values["w"], values["z"], span
+            )
+            checks.append((
+                f"TCHZ ガウス幅² ≥ 0 ({phase_name}, h{index})",
+                ok,
+                f"2θ {span[0]:g}–{span[1]:g}° での最小 {minimum:.4g} 度² "
+                f"(u={values['u']:.4g}, v={values['v']:.4g}, w={values['w']:.4g}, z={values['z']:.4g})"
+                + ("" if ok else (
+                    " — 負の幅² は TOPAS が Abs で当てはめた非物理な分解能関数。w の下限は w を解放した"
+                    "段でしか効かない (TOPAS は固定パラメータに min/max を掛けない) ので、profile 段を"
+                    " ['U'] や ['U','V'] のように w 抜きで解放していないか確かめ、w も解放してください"
+                )),
+            ))
+    return tuple(checks)
+
+
+def _failed_stage_warnings(stage_results: Sequence[StageResult]) -> "tuple[str, ...]":
+    """失敗 (例外 → rwp=inf、または Rwp が有限でない) で revert した段の警告 (#292)。
+
+    失敗は不変条件どおり rwp=inf → revert に縮退するが、以前は ``revert_reason="error"`` と
+    note にしか残らず、validity の警告 (系列・③ が見る欄) には何も出なかった — 呼び手からは
+    「その段を入れたが効かなかった」としか見えない。
+    """
+    return tuple(
+        f"段 '{s.label}' は失敗 ({s.revert_reason}) したため revert しました (この段の解放は結果に"
+        f"入っていません。error = 例外 (tc.exe の異常終了か段の組み立ての誤りかは例外の型で分かる)・"
+        f"non_finite = Rwp が有限でない): {s.note}"
+        for s in stage_results
+        if s.revert_reason in ("error", "non_finite")
+    )

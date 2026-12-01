@@ -122,6 +122,7 @@ def main() -> None:
         geometry=Geometry.DEBYE_SCHERRER, two_theta_limits=LIMITS, max_cyc=20,
         background_coeffs=12, recipe=series_recipe, auto_freeze_minor_cells=0.03,
         fixed_zero_deg=zero, cell_layers=fixed_layers,
+        series_phase_names=[p.phase_name for p in phases],
     )
     t0 = time.time()
     res = run_sequential_rietveld(

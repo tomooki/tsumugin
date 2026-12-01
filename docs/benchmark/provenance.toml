@@ -162,3 +162,11 @@ note = """
 追跡するのは再現スクリプト・README の結果表・系列の図だけ。生データ・展開した Bruker の TOPAS プロジェクト・
 layermacros.inc (ライセンス表記なし)・チュートリアル PDF (Bruker Confidential) は取り込まない。
 """
+
+[entries."m10-admissibility"]
+provenance = "synthetic"
+source = "#290 の閾値較正: ZnO (tests/autorietveld/test_engine_polar_origin.py の CIF) + pyrite FeS2 (文献値の格子・座標) から GSAS-II calc-only + Poisson 雑音で生成した合成パターン"
+note = """
+追跡するのは生成・精密化スクリプト (calib_admissibility.py) と結果の行 (rows_*.json: 真の wt・推定 wt・esd・結晶子サイズ・ΔBIC・admissibility の理由)。
+パターン・gpx はスクリプトの出力先に再生成する (コミットしない)。実測データは含まない。
+"""

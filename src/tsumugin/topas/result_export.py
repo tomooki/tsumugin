@@ -319,7 +319,11 @@ def source_symops(structure: object) -> "tuple[str, tuple[str, ...]]":
     from .structure import to_topas_spacegroup
     from .symmetry import ensure_symops
 
-    sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)  # type: ignore[attr-defined]
+    # 原点の選択が 2 通りある群 (#293) は CIF の対称操作ループから設定を決める — ``symops`` を渡さないと
+    # 記号だけの CIF と同じ扱いになり、精密化と書き出しの両方で原点を取り違える。
+    sg = to_topas_spacegroup(  # type: ignore[attr-defined]
+        structure.spacegroup_hm, structure.it_number, symops=structure.symops,  # type: ignore[attr-defined]
+    )
     return sg, ensure_symops(sg, structure.symops)  # type: ignore[attr-defined]
 
 
