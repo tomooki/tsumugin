@@ -122,6 +122,13 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "`autorietveld.engine.posthoc_shift_esd` (P0 §1.2) も ② に出さない — ③ の収束確認は既存の "
         "`convergence_verdict`・マルチスタートが担う。設計は `docs/design/fit-then-judge/p15-architecture.md`",
     ),
+    "TOPAS run_topas_rietveld(export_cif_dir=)": (
+        UNEXPOSED,
+        "**意図的な非露出** (#294): 精密化後の CIF は ② では常に成果物 (`project_path`) の中へ書かれ、"
+        "`exported_cifs` に載る (保存しない解析では書かない)。`export_cif_dir` は GSAS 経路と同じ名前の "
+        "① の書き出し先の上書きで、② は GSAS 経路でもこれを渡さない — 置き場所を ③ が選ぶ必要が無い "
+        "(成果物は `gpx_dir` で置き場所を選べる)",
+    ),
     "recipe axes (build_recipe の opt-in 軸)": (
         UNEXPOSED,
         "**意図的な非露出**: `build_recipe(profile_granularity=, background_escalation=)` は "
