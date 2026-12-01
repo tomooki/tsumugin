@@ -127,6 +127,27 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
 
 **TOPAS 経路の制約** (知らないと詰まる):
 
+- **`search` (レシピ探索) と `multistart` (収束確認) は TOPAS では回らない** (意図した制限)。
+  `backend: "topas"` と併用すると `error_type: "UnsupportedBackendCombination"` が返る — 探索・
+  収束確認は候補ごとに GSAS-II 駆動の runner を組むので、黙って通すと**頼んだのと違うエンジンで
+  回った結果**になるため。したがって TOPAS の値に `determined` は付かない。収束を確かめたいときは
+  **同じ spec を `backend: "gsasii"` + `multistart` で回し、TOPAS の単発と同じ解に落ちるかを見る**
+  (エンジン間の一致は初期値摂動より強い傍証、下記「TOPAS を選ぶのはこういうとき」)。
+- **異方性の `size_strain` (`"uniaxial"` / `"generalized"`) は TOPAS では回らない** (意図した制限)。
+  TOPAS 版は等方の `CS_L`/`Strain_L` だけで、異方型を指定した段は精密化の前に
+  `error_type: "UnsupportedStageFlagError"` で止まる。異方的な線幅が要るなら GSAS 経路で回す。
+- **実験室 X 線の偏光因子は装置ファイルの `Polariz.` から組む** (2026-12-02)。`Polariz.:0.5`
+  (モノクロメータ無し・Kβ フィルタのみ) → `LP_Factor(0)`、グラファイトモノクロメータ相当
+  (≈0.555) → 26.4°、`Polariz.:1` → Lorentz のみ。GSAS-II と同じ式になる。`Polariz.` が無い
+  装置ファイルは `TopasInputError` で止まる (GSAS-II もそのファイルでは精密化できない)。
+  ⚠ **それ以前の TOPAS 結果は装置に関係なく `LP_Factor(26.4)` で精密化していた** —
+  フィルタのみの装置で回した古い TOPAS 結果は回し直す (占有率・Uiso が強度の 2θ 依存を吸収する)。
+- **相集合の完全性 (`phase_set_completeness`) は単一 CW ヒストグラムなら TOPAS でも評価される**
+  (2026-12-02)。採用状態を `iters 0` で評価し直して残差・反射位置・幅を取り、その Rwp が報告値と
+  一致したときだけ使う (一致しなければ `validity.warnings` に「相集合の完全性の証人」の理由が出て
+  未評価のまま)。それ以前の TOPAS 結果は常に未評価で `publishable_values` が空だった。
+  joint・TOF は従来どおり未評価。
+
 - `.gpx` が存在しないので **MEM 系ツール (`mem_density` 等) は使えない**。結果の `gpx_path` は
   空文字になり、成果物は **`project_path`** (INP/.out/results.txt を入れたディレクトリ) に出る。
   **保存の既定・引数は GSAS と同じ** — `gpx_dir` / `save_gpx` がそのまま効き、既定で
@@ -328,6 +349,13 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
 2. **`auto_rietveld` を呼ぶ**。返る `specs` ハンドルを保持する。
 3. **結果を読む**: `final_rwp`/`final_gof`、`validity.passed` と項目別 `checks`、`stages[*].reverted`。
    目標に届いていれば **3′ の収束確認へ進む** (Rwp が良いことは収束したことではない)。
+   ⚠ **`validity.passed` は原子間距離を見ていない** — 見るのは格子の参照からのずれ・Uiso・占有率・
+   相分率の和・収束だけ。座標を解放した構造が C–N が 1 Å を切るような**化学的にあり得ない結合**に
+   なっていても `validity` は通る。結合距離・結合原子価和・電荷中性は `claims` の
+   `crystal_chemistry` (`short_contact` 等) が検査し、fail なら構造の値は `publishable_values` に
+   載らない。**構造を報告する前に `claims` の `checks.crystal_chemistry` を必ず見る**
+   (分けてある理由: 結晶化学は pymatgen と入力 CIF の対称操作を要し、M9/M10 の受理判定が使う
+   `validity` をそれに依存させない — `docs/design/fit-then-judge/p1-1a-architecture.md`)。
 3′. **収束を確認する** (`multistart`, 下記「収束を確認する」)。**手順を決めたあとに**、初期値を
    振って同じ解へ戻るかを見る。`convergence.structure_is_corroborated` が true なら解を採用してよい。
    割れたクラスの値 (`undetermined_by_initial_values`) は**報告するが出版しない**。
@@ -425,7 +453,7 @@ Rwp 停滞→構造/空間群を確認 (ReviseStructure 候補)、占有率発�
 | TOF 中性子/放射光の残差が高止まり (XND T4 型) | `{"tof_profile": true}` |
 | 選択配向が疑われる系統的 obs>calc | `{"preferred_orientation": 4}` (SH order) |
 | 試料吸収が強い (透過配置の弱吸収試料) | `{"absorption": true}` |
-| サイズ/微小歪みの型を変える (異方) | `{"size_strain": "uniaxial"}` / `"generalized"` (X 線限定) |
+| サイズ/微小歪みの型を変える (異方) | `{"size_strain": "uniaxial"}` / `"generalized"` (X 線限定・**GSAS 経路のみ** — TOPAS は等方だけ) |
 
 **追加段階も revert ガードが効く** — 悪化すれば当該段階だけ棄却され、他段階には影響しない
 (既定レシピと同じ安全網)。まず 1 段だけ足して試し、`stages[*].reverted` で効いたか確認する。
@@ -618,7 +646,7 @@ Rwp 差 0.361 なのに格子が 0.161% 違う — 精密化された esd より
 | キー | 既定 | 何のためか |
 |---|---|---|
 | `n_starts` | 5 | 開始点数。**奇数**にすると格子グリッドの中央が無摂動になり基準点が入る |
-| `lattice_frac` | 0.007 | 格子摂動の幅 (±0.7%) |
+| `lattice_frac` | 0.007 | 格子摂動の幅 (±0.7%)。⚠ これは ② の既定。① の `run_multistart_rietveld` を `config` なしで直接呼ぶと `PerturbationSpec` の既定 **±2%** (座標摂動 0) になる — ① で同じ確認を再現するなら値を明示する |
 | `coord_jitter_ang` | 0.05 | 座標摂動の振幅 (Å)。**0 にすると構造の局所解を試験しない** (格子軸だけの試験になる) |
 | `jitter_seed` | 0 | 摂動の種 (固定 = 再現する) |
 | `jobs` | 開始点数 | 並列度 |

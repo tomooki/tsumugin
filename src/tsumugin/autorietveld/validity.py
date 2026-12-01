@@ -33,6 +33,14 @@ def check_validity(
 ) -> ValidityReport:
     """精密化結果の物理的妥当性を判定する。
 
+    **原子間距離は見ない** (意図的, 2026-12-02 に明文化)。座標を解放した構造が化学的に
+    あり得ない結合長になっていても ``passed`` は True になりうる。結合距離・結合原子価和・
+    電荷中性は出版状態の層 (`claims.chemistry.crystal_chemistry`) が検査し、fail なら構造の値を
+    出版させない。ここへ入れないのは、結晶化学が pymatgen と入力 CIF の対称操作を要し、
+    このゲートを受理判定に使う M9/M10 (逐次・アンカー) をそれに依存させないため
+    (`docs/design/fit-then-judge/p1-1a-architecture.md`)。距離をゲートしたい呼び手は
+    `check_bond_validity` を別に呼ぶ。
+
     :param refined_cells: 相名 → 精密化後の格子 (a,b,c,α,β,γ)
     :param reference_cells: 相名 → 参照格子 (CIF 初期値/文献)
     :param uiso: 相名 → Uiso 値の列
