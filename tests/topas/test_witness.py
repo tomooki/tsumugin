@@ -1,0 +1,210 @@
+"""TOPAS 経路の相集合の完全性の証人の入力 (2026-12-02)。
+
+以前の TOPAS 経路は残差・反射位置・幅のどれも結果に載せず、``phase_set_completeness`` が
+常に ``unevaluated`` = **出版値が常に空**だった。採用状態を ``iters 0`` で評価し直す別の INP で
+点ごとの (x, Yobs, Ycalc, σ) と反射位置を書き出し、Rwp が報告値と一致したときだけ使う。
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tsumugin.claims.model import Check
+from tsumugin.claims.witness import residual_window_witness
+from tsumugin.topas.inp import (
+    WITNESS_FIT_FILE,
+    Param,
+    PhaseHistogramTerms,
+    TopasDocument,
+    TopasHistogram,
+    TopasPhase,
+    TopasSite,
+    witness_reflection_file,
+)
+from tsumugin.topas.witness import (
+    parse_witness_fit,
+    parse_witness_reflections,
+    tchz_fwhm_deg,
+    weighted_rwp,
+    witness_inputs_from_files,
+)
+
+_TCHZ = (
+    "TCHZ_Peak_Type(!pku0_A, 0.01, !pkv0_A, -0.005, !pkw0_A, 0.003, !pkz0_A, 0.0, "
+    "!pkx0_A, 0.02, !pky0_A, 0.01)"
+)
+
+
+def _phase(name: str = "A") -> TopasPhase:
+    return TopasPhase(
+        phase_name=name,
+        space_group="P_n_m_a",
+        cell={"a": Param(8.48), "b": Param(5.40), "c": Param(6.96)},
+        sites=(TopasSite("Pb", "Pb", Param(0.19), Param(0.25), Param(0.17), beq=Param(1.0)),),
+    )
+
+
+def _doc(phases=("A",), n_hist: int = 1, **kw) -> TopasDocument:
+    hist = TopasHistogram(
+        data_path="h.xye",
+        preamble=("LP_Factor(0)",),
+        background=Param(0.0, refine=True),
+        background_coeffs=3,
+        phase_terms={p: PhaseHistogramTerms(peak_type=_TCHZ.replace("_A", f"_{p}")) for p in phases},
+    )
+    return TopasDocument(
+        histograms=(hist,) * n_hist,
+        phases=tuple(_phase(p) for p in phases),
+        results_path="results.txt",
+        **kw,
+    )
+
+
+# ---------------- INP ----------------
+
+
+def test_stage_documents_carry_no_witness_output():
+    """**段の INP には何も足さない** — ``phase_out`` は以降の Out の書き先を奪う (実測)。"""
+    text = _doc().render()
+    assert "xdd_out" not in text and "phase_out" not in text
+
+
+def test_witness_dump_writes_points_and_reflections_for_the_first_histogram_only():
+    text = _doc(phases=("A", "B"), n_hist=2, witness_dump=True).render()
+    assert text.count("xdd_out") == 1 and WITNESS_FIT_FILE in text
+    assert text.count("phase_out") == 2
+    assert witness_reflection_file(0) in text and witness_reflection_file(1) in text
+    # phase_out は各 str の最後 (その相の Out を先に済ませる)
+    first_str = text.split("\n   str\n")[1]
+    assert first_str.rstrip().splitlines()[-1].strip().startswith("phase_out")
+    # 2 本目のヒストグラムには付けない
+    second_xdd = text.split('xdd "h.xye"')[2]
+    assert "xdd_out" not in second_xdd and "phase_out" not in second_xdd
+
+
+# ---------------- 読み取り ----------------
+
+
+def test_parsers_keep_only_tagged_rows():
+    """後続の ``Out(...)`` が同じファイルへ流れてきても印の無い行は拾わない。"""
+    fit = "fit\t10.0\t100\t90\t10\nwt_frac\tA\t100.0\t0.0\nfit\t10.02\t110\t100\t10.5\n"
+    x, yo, yc, s = parse_witness_fit(fit)
+    assert x.tolist() == [10.0, 10.02] and yc.tolist() == [90.0, 100.0]
+    assert parse_witness_reflections("refl\t12.5\nscale_val\tA\t1.0\t0.0\nrefl\t20.0\n") == [12.5, 20.0]
+
+
+def test_weighted_rwp_matches_the_definition():
+    yo, yc, s = np.array([100.0, 200.0]), np.array([90.0, 210.0]), np.array([10.0, 0.0])
+    # σ ≤ 0 の点は重み 0 (INP の重み式と同じ)
+    assert weighted_rwp(yo, yc, s) == pytest.approx(10.0)
+
+
+def test_tchz_fwhm_follows_topas_abs_of_the_gaussian_variance():
+    """TOPAS はガウス分散に ``Abs()`` を掛ける (GSAS の式は下限で切る — だから幅そのものを運ぶ)。"""
+    tchz = {"u": 0.0, "v": 0.0, "w": -0.04, "z": 0.0, "x": 0.0, "y": 0.0}
+    assert tchz_fwhm_deg(np.array([30.0]), tchz)[0] == pytest.approx(0.2)
+    lor = {"u": 0.0, "v": 0.0, "w": 0.0, "z": 0.0, "x": 0.0, "y": 0.1}
+    expected = 0.1 / math.cos(math.radians(15.0))
+    assert tchz_fwhm_deg(np.array([30.0]), lor)[0] == pytest.approx(expected)
+
+
+def _write_dump(work: Path, x, yo, yc, s, reflections=((25.0, 40.0),)) -> None:
+    rows = [f"fit\t{a}\t{b}\t{c}\t{d}" for a, b, c, d in zip(x, yo, yc, s)]
+    (work / WITNESS_FIT_FILE).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    for k, refl in enumerate(reflections):
+        (work / witness_reflection_file(k)).write_text(
+            "".join(f"refl\t{p}\n" for p in refl), encoding="utf-8"
+        )
+
+
+def test_inputs_are_dropped_when_the_evaluation_does_not_reproduce_the_reported_rwp(tmp_path):
+    """**別の状態の残差で判定しない** — Rwp が一致しなければ捨てて理由を返す。"""
+    x = np.linspace(20, 50, 31)
+    _write_dump(tmp_path, x, np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0))
+    out = witness_inputs_from_files(
+        tmp_path, _doc(), reported_rwp=5.0, two_theta_limits=None, excluded_regions=(),
+        lam1=1.5406, lam2=None,
+    )
+    assert out.residual == () and out.reflections is None and "Rwp" in out.warning
+
+
+def test_inputs_carry_residual_reflections_kalpha2_and_widths(tmp_path):
+    x = np.linspace(20, 50, 31)
+    yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
+    _write_dump(tmp_path, x, yo, yc, s)
+    out = witness_inputs_from_files(
+        tmp_path, _doc(), reported_rwp=weighted_rwp(yo, yc, s),
+        two_theta_limits=(21.0, 49.0), excluded_regions=((30.0, 31.0),),
+        lam1=1.540593, lam2=1.544414,
+    )
+    assert out.warning == ""
+    assert min(out.two_theta) >= 21.0 and max(out.two_theta) <= 49.0
+    assert out.residual[0] == pytest.approx(10.0)
+    excluded = [s for t, s in zip(out.two_theta, out.sigma) if 30.0 <= t <= 31.0]
+    assert excluded and all(math.isinf(v) for v in excluded)
+    # Kα1 の 25° と 40° に Kα2 が足される (範囲内のみ)
+    assert out.reflections is not None and len(out.reflections) == 4
+    assert len(out.fwhm) == len(out.two_theta) and all(f > 0 for f in out.fwhm)
+
+
+def test_the_claims_witness_uses_the_carried_widths():
+    """幅を運べば ``hist_profile`` (GSAS の U,V,W) が無くても評価できる。"""
+    tt = np.arange(10.0, 60.0, 0.02)
+    rng = np.random.default_rng(0)
+    resid = rng.normal(0.0, 1.0, tt.size)
+    sigma = np.ones(tt.size)
+    without, _ = residual_window_witness(tt, resid, sigma, (20.0, 35.0), {"Zero": 0.0})
+    assert without is Check.UNEVALUATED
+    with_fwhm, _ = residual_window_witness(
+        tt, resid, sigma, (20.0, 35.0), {"Zero": 0.0}, fwhm=np.full(tt.size, 0.1)
+    )
+    assert with_fwhm is Check.PASS
+    # 長さが合わない幅は使わない (黙って別の点に当てない)
+    mismatch, _ = residual_window_witness(
+        tt, resid, sigma, (20.0, 35.0), {"Zero": 0.0}, fwhm=np.full(5, 0.1)
+    )
+    assert mismatch is Check.UNEVALUATED
+
+
+# ---------------- 実 tc.exe ----------------
+
+_M7 = Path("docs/benchmark/testdata/m7/labdata")
+
+
+@pytest.mark.topas
+@pytest.mark.skipif(
+    not (_M7 / "FAP.XRA").is_file(), reason="M7 実データが無い (gitignore 対象)"
+)
+def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path):
+    """実 tc.exe で: 残差・反射・幅が埋まり、証人が ``unevaluated`` 以外を返す。
+
+    再評価の Rwp が報告値と一致しなければ engine は残差を捨てて警告するので、
+    残差が埋まっていること自体が「採用状態の残差である」ことの検算になっている。
+    段の INP に証人用の出力が混ざっていないことも保存したプロジェクトで確かめる。
+    """
+    from tsumugin.autorietveld.model import Geometry, HistogramSpec, PhaseSpec, Radiation
+    from tsumugin.claims.requests import _phase_set_witness
+    from tsumugin.topas import engine as eng
+
+    project = tmp_path / "proj"
+    result = eng.run_topas_rietveld(
+        [HistogramSpec(
+            data_path=str(_M7 / "FAP.XRA"), instrument_path=str(_M7 / "INST_XRY.PRM"),
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+        )],
+        [PhaseSpec(structure_path=str(_M7 / "FAP.cif"), phase_name="FAP")],
+        keep_project=str(project),
+    )
+    assert not any("証人" in w for w in result.validity.warnings), result.validity.warnings
+    assert len(result.residual_intensity) > 1000
+    assert len(result.residual_fwhm) == len(result.residual_two_theta)
+    assert result.reflection_two_theta
+    check, witness = _phase_set_witness(result)
+    assert check is not Check.UNEVALUATED, witness
+    for inp in Path(result.project_path).glob("stage*.inp"):
+        text = inp.read_text(encoding="utf-8")
+        assert "phase_out" not in text and "xdd_out" not in text, inp.name

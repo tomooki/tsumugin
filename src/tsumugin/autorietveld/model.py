@@ -1572,6 +1572,11 @@ class AutoRietveldResult:
     #   昇順)。相集合の完全性の証人 (反射から離れた窓の残差) の入力。None = 計測していない
     #   (反射リストが無い・TOPAS 経路)。空タプルは「範囲内に反射が無い」。観測のみ。
     reflection_two_theta: "tuple[float, ...] | None" = None
+    # 【残差の点ごとのピーク幅】 (2026-12-02): `residual_two_theta` の各点での FWHM [°2θ] を
+    #   **バックエンド自身のピーク形状の式**で出したもの。空なら証人は `hist_profile[0]` (GSAS の
+    #   U,V,W,X,Y) から幅を作る (GSAS 経路)。TOPAS の TCHZ はガウス分散に Abs() を掛け、
+    #   CS_L/Strain_L が別に幅を足すので、GSAS の式へ換算して通すと幅が変わる — だから幅そのものを運ぶ。
+    residual_fwhm: tuple[float, ...] = ()
     # 【系列で固定する量の値】(#249 受け入れ条件 3): 代表フレームで決めた値を、系列の全フレームの
     #   `PhaseSpec.fixed_preferred_orientation` / `fixed_crystallite_size_nm` へそのまま渡すための出力。
     #   レイアウトは `cell_strain` と同じ (相名 → ``"h<索引>"`` → 値)。**TOPAS 経路だけが埋める**

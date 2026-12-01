@@ -526,6 +526,11 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "② には加工後の `claims` (出自・決定性・止め) として出る。GSAS の変数名や反射位置の"
         "生の列を ③ に渡しても読む手順が無い (docs/design/fit-then-judge/p1-1a-architecture.md §3)",
     ),
+    "residual_fwhm": (
+        UNEXPOSED,
+        "意図的 (2026-12-02): 相集合の完全性の証人が窓幅に使う**入力**で、`reflection_two_theta` と"
+        "同じく ② には加工後の `claims` として出る。点ごとの配列は境界を跨がせない (§4.5)",
+    ),
     "exported_cifs": (
         UNEXPOSED,
         "意図的 (fit-then-judge P1a): `run_auto_rietveld(export_cif_dir=)` を ② はまだ渡さないので"
