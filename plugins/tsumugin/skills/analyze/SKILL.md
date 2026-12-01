@@ -144,7 +144,7 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   フィルタのみの装置で回した古い TOPAS 結果は回し直す (占有率・Uiso が強度の 2θ 依存を吸収する)。
 - **相集合の完全性 (`phase_set_completeness`) は単一 CW ヒストグラムなら TOPAS でも評価される**
   (2026-12-02)。採用状態を `iters 0` で評価し直して残差・反射位置・幅を取り、その Rwp が報告値と
-  一致したときだけ使う (一致しなければ `validity.warnings` に「相集合の完全性の証人」の理由が出て
+  相対 1% 以内で一致したときだけ使う (外れれば `validity.warnings` に「相集合の完全性の証人」の理由が出て
   未評価のまま)。それ以前の TOPAS 結果は常に未評価で `publishable_values` が空だった。
   joint・TOF は従来どおり未評価。
 

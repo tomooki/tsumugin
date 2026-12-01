@@ -132,6 +132,20 @@ def test_inputs_are_dropped_when_the_evaluation_does_not_reproduce_the_reported_
     assert out.residual == () and out.reflections is None and "Rwp" in out.warning
 
 
+def test_print_rounding_of_the_reported_rwp_is_tolerated(tmp_path):
+    """``.out`` は精密化値の桁を落として書くので完全一致はしない (T2 garnet で 0.17%)。
+    相対 1% 以内なら採用状態の残差として使い、それを超えれば捨てる。"""
+    x = np.linspace(20, 50, 31)
+    yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
+    _write_dump(tmp_path, x, yo, yc, s)
+    rwp = weighted_rwp(yo, yc, s)
+    kwargs = dict(two_theta_limits=None, excluded_regions=(), lam1=1.5406, lam2=None)
+    near = witness_inputs_from_files(tmp_path, _doc(), reported_rwp=rwp * 1.002, **kwargs)
+    assert near.warning == "" and near.residual
+    far = witness_inputs_from_files(tmp_path, _doc(), reported_rwp=rwp * 1.02, **kwargs)
+    assert far.residual == () and "Rwp" in far.warning
+
+
 def test_inputs_carry_residual_reflections_kalpha2_and_widths(tmp_path):
     x = np.linspace(20, 50, 31)
     yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
@@ -172,12 +186,14 @@ def test_the_claims_witness_uses_the_carried_widths():
 
 # ---------------- 実 tc.exe ----------------
 
-_M7 = Path("docs/benchmark/testdata/m7/labdata")
+#: hold-out 外の公開データ (T2 garnet, CW 中性子)。T1/T3 の実験室 X 線は fit-then-judge の
+#: (準) hold-out なので証人 (P1-1A の部品) のテストには使わない (`tests/test_holdout_guard.py`)。
+_GARNET = Path("docs/benchmark/testdata/m7/cwneutron")
 
 
 @pytest.mark.topas
 @pytest.mark.skipif(
-    not (_M7 / "FAP.XRA").is_file(), reason="M7 実データが無い (gitignore 対象)"
+    not (_GARNET / "garnet.raw").is_file(), reason="M7 実データが無い (gitignore 対象)"
 )
 def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path):
     """実 tc.exe で: 残差・反射・幅が埋まり、証人が ``unevaluated`` 以外を返す。
@@ -193,10 +209,13 @@ def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path):
     project = tmp_path / "proj"
     result = eng.run_topas_rietveld(
         [HistogramSpec(
-            data_path=str(_M7 / "FAP.XRA"), instrument_path=str(_M7 / "INST_XRY.PRM"),
-            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+            data_path=str(_GARNET / "garnet.raw"), instrument_path=str(_GARNET / "inst_d1a.prm"),
+            radiation=Radiation.NEUTRON_CW, geometry=Geometry.DEBYE_SCHERRER,
         )],
-        [PhaseSpec(structure_path=str(_M7 / "FAP.cif"), phase_name="FAP")],
+        [PhaseSpec(
+            structure_path=str(_GARNET / "garnet_YFeAlO.cif"), phase_name="garnet",
+            mixed_occupancy_groups=(("Fe1", "Al1"), ("Al2", "Fe2")),
+        )],
         keep_project=str(project),
     )
     assert not any("証人" in w for w in result.validity.warnings), result.validity.warnings

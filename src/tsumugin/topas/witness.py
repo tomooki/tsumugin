@@ -9,8 +9,8 @@ TOPAS 経路はこれを 1 つも埋めていなかったので ``phase_set_comp
   採用状態 (持ち越し済みの文書) を ``iters 0`` で**評価し直す別の INP** にだけ出力を付ける
   (`TopasDocument.witness_dump`)。段の Rwp・母数は構成的に変わらない。
 - **再評価が採用状態そのものであることを確かめる**: ダンプから再計算した Rwp が報告値と
-  一致しなければ (持ち越せていない値がある等) 残差を**捨てる** — 別の状態の残差で「欠落相なし」
-  と言わない。
+  相対 :data:`WITNESS_RWP_TOLERANCE` 以内で一致しなければ (持ち越せていない値がある等) 残差を
+  **捨てる** — 別の状態の残差で「欠落相なし」と言わない。
 - **幅は TOPAS 自身の式で点ごとに出す** (`residual_fwhm`)。TOPAS の TCHZ はガウス分散に
   ``Abs()`` を掛ける (GSAS は下限で切る) ので、U,V,W へ換算して GSAS の式に通すと幅が変わる。
   ``CS_L``/``Strain_L`` のローレンツ幅も足し、多相は点ごとに最も広い相を採る (除外域を広く取る側)。
@@ -43,8 +43,11 @@ __all__ = [
     "witness_inputs_from_files",
 ]
 
-#: 再評価の Rwp と報告値の許容差 (% ポイント)。ダンプは 8 桁で書くので丸めはこれより 2 桁以上小さい。
-WITNESS_RWP_TOLERANCE = 1e-3
+#: 再評価の Rwp と報告値の許容差 (**相対**)。完全一致にはならない (実測): ``.out`` は精密化値を
+#: 有効桁を落として書き (garnet の O1 x = −0.02955)、報告の ``r_wp`` は最後に評価したサイクルの
+#: 値なので、印字された状態をそのまま評価すると僅かに違う (T2 garnet: 5.5472 対 5.5567 = 0.17%)。
+#: 持ち越せていない値があれば Rwp はこれより桁で動く (背景 1 項・格子 1 軸でも数 %)。
+WITNESS_RWP_TOLERANCE = 0.01
 
 _TCHZ_CALL = re.compile(r"TCHZ_Peak_Type\((.*)\)")
 _TCHZ_KEYS = ("u", "v", "w", "z", "x", "y")
@@ -186,7 +189,10 @@ def witness_inputs_from_files(
     if x.size == 0:
         return WitnessInputs(warning="証人用の再評価の点ごとの出力が空です")
     dump_rwp = weighted_rwp(yobs, ycalc, sigma)
-    if not (math.isfinite(dump_rwp) and abs(dump_rwp - reported_rwp) <= WITNESS_RWP_TOLERANCE):
+    if not (
+        math.isfinite(dump_rwp)
+        and abs(dump_rwp - reported_rwp) <= WITNESS_RWP_TOLERANCE * abs(reported_rwp)
+    ):
         # 【別の状態の残差で判定しない】: 採用状態を再現できていない (持ち越せていない値がある等)。
         return WitnessInputs(
             warning=(
