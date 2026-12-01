@@ -165,6 +165,22 @@ def test_inputs_carry_residual_reflections_kalpha2_and_widths(tmp_path):
     assert len(out.fwhm) == len(out.two_theta) and all(f > 0 for f in out.fwhm)
 
 
+def test_reflections_are_shifted_by_the_zero_point(tmp_path):
+    """``Xo`` は素の Bragg 角 (実測) — 計算ピークは ``Xo + ze`` に立つので反射位置へ足す。
+    Kα2 は素の Bragg 角から計算してから同じだけずらす。"""
+    x = np.linspace(20, 50, 31)
+    yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
+    _write_dump(tmp_path, x, yo, yc, s, reflections=((25.0,),))
+    common = dict(
+        reported_rwp=weighted_rwp(yo, yc, s), two_theta_limits=None, excluded_regions=(),
+        lam1=1.540593, lam2=1.544414,
+    )
+    bare = witness_inputs_from_files(tmp_path, _doc(), **common)
+    shifted = witness_inputs_from_files(tmp_path, _doc(), zero_shift=0.05, **common)
+    assert bare.reflections is not None and shifted.reflections is not None
+    assert [b + 0.05 for b in bare.reflections] == pytest.approx(list(shifted.reflections))
+
+
 def test_the_claims_witness_uses_the_carried_widths():
     """幅を運べば ``hist_profile`` (GSAS の U,V,W) が無くても評価できる。"""
     tt = np.arange(10.0, 60.0, 0.02)
@@ -182,6 +198,27 @@ def test_the_claims_witness_uses_the_carried_widths():
         tt, resid, sigma, (20.0, 35.0), {"Zero": 0.0}, fwhm=np.full(5, 0.1)
     )
     assert mismatch is Check.UNEVALUATED
+
+
+def test_other_position_corrections_leave_the_witness_unevaluated(tmp_path, monkeypatch):
+    """ゼロ点以外の ``th2_offset`` (電池セル層の入射面変位など) は反射ごとの位置を再現できない
+    — tc.exe を回さずに理由付きで未評価にする。"""
+    from tsumugin.autorietveld.model import Geometry, HistogramSpec, Radiation
+    from tsumugin.topas import engine as eng
+
+    prm = tmp_path / "i.instprm"
+    prm.write_text("Type:PXC\nLam:1.5406\nPolariz.:0.5\n", encoding="utf-8")
+    spec = HistogramSpec(data_path="d.xye", instrument_path=str(prm),
+                         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO)
+    doc = _doc()
+    doc = doc.with_updates(histograms=(doc.histograms[0].with_updates(
+        preamble=("LP_Factor(0)", "th2_offset = ze0;"),
+        extras=("th2_offset = -2 (cl_h0_sd / 217.5) Cos(Th) Rad;",),
+    ),))
+    called = []
+    monkeypatch.setattr(eng, "run_tc", lambda *a, **k: called.append(1))
+    out = eng._witness_evaluation(doc, tmp_path, [spec], 5.0, timeout=10.0)
+    assert called == [] and out.residual == () and "th2_offset" in out.warning
 
 
 # ---------------- 実 tc.exe ----------------

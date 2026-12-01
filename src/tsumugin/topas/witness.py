@@ -46,7 +46,8 @@ __all__ = [
 #: 再評価の Rwp と報告値の許容差 (**相対**)。完全一致にはならない (実測): ``.out`` は精密化値を
 #: 有効桁を落として書き (garnet の O1 x = −0.02955)、報告の ``r_wp`` は最後に評価したサイクルの
 #: 値なので、印字された状態をそのまま評価すると僅かに違う (T2 garnet: 5.5472 対 5.5567 = 0.17%)。
-#: 持ち越せていない値があれば Rwp はこれより桁で動く (背景 1 項・格子 1 軸でも数 %)。
+#: 持ち越せていない値があれば Rwp はこれより大きく動く (同じ garnet の採用状態で実測: 最小の
+#: 背景係数 1 つを 0 → +2.2%、Fe/Al 占有率を 0.5 へ → +11%、軸発散を種の値へ → ×2.8)。
 WITNESS_RWP_TOLERANCE = 0.01
 
 _TCHZ_CALL = re.compile(r"TCHZ_Peak_Type\((.*)\)")
@@ -177,8 +178,16 @@ def witness_inputs_from_files(
     excluded_regions: Sequence[tuple[float, float]],
     lam1: float,
     lam2: "float | None",
+    zero_shift: float = 0.0,
 ) -> WitnessInputs:
-    """再評価 (`witness_dump`) が書いたファイルから証人の入力を組む。"""
+    """再評価 (`witness_dump`) が書いたファイルから証人の入力を組む。
+
+    :param zero_shift: ゼロ点 [°2θ] (``th2_offset``)。**``Xo`` はゼロ点を含まない素の Bragg 角**
+        (実測: 精密化した ze を入れても ``Xo`` は λ と d からの 2θ に 1e-4° で一致し、計算
+        ピークは ``Xo + ze`` に立つ)。足さないと、ゼロ点の大きい鋭いピークのデータで反射の
+        除外域がずれ、合っているピークの裾を「反射から離れた残差」と読む。Kα2 は素の Bragg 角
+        から計算してから同じだけずらす。
+    """
     from ..autorietveld.claim_variables import kalpha2_positions
 
     work = Path(workdir)
@@ -216,6 +225,7 @@ def witness_inputs_from_files(
             reflections.extend(parse_witness_reflections(path.read_text(encoding="utf-8", errors="replace")))
     if lam2 is not None and reflections:
         reflections.extend(kalpha2_positions(reflections, lam1, lam2))
+    reflections = [p + float(zero_shift) for p in reflections]
     lim = two_theta_limits
     refl = tuple(sorted(
         p for p in reflections if math.isfinite(p) and (lim is None or lim[0] <= p <= lim[1])

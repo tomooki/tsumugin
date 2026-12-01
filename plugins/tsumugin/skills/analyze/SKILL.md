@@ -145,8 +145,12 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
 - **相集合の完全性 (`phase_set_completeness`) は単一 CW ヒストグラムなら TOPAS でも評価される**
   (2026-12-02)。採用状態を `iters 0` で評価し直して残差・反射位置・幅を取り、その Rwp が報告値と
   相対 1% 以内で一致したときだけ使う (外れれば `validity.warnings` に「相集合の完全性の証人」の理由が出て
-  未評価のまま)。それ以前の TOPAS 結果は常に未評価で `publishable_values` が空だった。
-  joint・TOF は従来どおり未評価。
+  未評価のまま)。それ以前の TOPAS 結果は常に未評価だった。joint・TOF は従来どおり未評価。
+  ⚠ **それでも TOPAS の `publishable_values` は現状まだ空**である — TOPAS 経路は最終の共分散と
+  変数の対応を結果に載せないので、全値の `provenance` が空 (出自不明) で出版条件を満たさない。
+  TOPAS の値を報告するときは `claims` の `checks` (相集合の完全性・結晶化学) を添え、
+  「出自を検査できない経路の値」として書く。系列 (`sequential_rietveld` 等を TOPAS で回す) では
+  各フレームで評価し直しの tc.exe が 1 回増え、残差 S/N による新相トリガが TOPAS でも働く。
 
 - `.gpx` が存在しないので **MEM 系ツール (`mem_density` 等) は使えない**。結果の `gpx_path` は
   空文字になり、成果物は **`project_path`** (INP/.out/results.txt を入れたディレクトリ) に出る。

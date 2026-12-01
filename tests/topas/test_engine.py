@@ -1321,7 +1321,7 @@ def test_benchmark_t1_fluoroapatite():
         )],
         [PhaseSpec(structure_path=str(d / "FAP.cif"), phase_name="FAP")],
     )
-    assert result.final_rwp < 12.0, f"Rwp {result.final_rwp:.2f} (実測 10.45, GSAS 9.83)"
+    assert result.final_rwp < 12.0, f"Rwp {result.final_rwp:.2f} (実測 10.82 — Polariz. 0.7 から 2026-12-02; GSAS 9.83)"
     assert result.validity.passed, "Uiso/占有率が非物理 (Rwp だけで合格にしない)"
     _assert_n_params_is_topas_own_count(result)
 
@@ -1394,7 +1394,7 @@ def test_benchmark_t3_joint_reports_the_global_rwp():
     )
     assert len(result.histogram_rwp) == 2, "内訳が取れていない"
     assert result.final_rwp >= min(result.histogram_rwp) - 1e-9
-    assert result.final_rwp < 8.0, f"Rwp {result.final_rwp:.2f} (実測 7.14, GSAS 6.66)"
+    assert result.final_rwp < 8.0, f"Rwp {result.final_rwp:.2f} (実測 7.46 — Polariz. 0.7 から 2026-12-02; GSAS 6.66)"
     assert result.validity.passed
     # 【段が実際に走ったことを見る】: 温度差の段が落ちて revert されても総合 Rwp は
     #   8.29% で「基準の近く」に見えてしまう (実測: ε の箱が広すぎると tc.exe が

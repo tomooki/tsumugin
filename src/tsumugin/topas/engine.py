@@ -888,9 +888,27 @@ def _witness_evaluation(
     evaluation = doc.with_updates(
         max_iterations=0, do_errors=False, results_path=_WITNESS_RESULTS, witness_dump=True
     )
+    text = evaluation.render()
+    # 【位置の補正はゼロ点だけを足せる】: ``Xo`` は素の Bragg 角なので反射位置にゼロ点を足す。
+    #   それ以外の ``th2_offset`` (電池セル層の入射面変位など 2θ 依存の補正) は反射ごとの位置を
+    #   ここで再現できない — 除外域がずれて合っているピークを欠落相と読むより、未評価にする。
+    blocks = text.split("\nxdd ")
+    first_xdd = blocks[1] if len(blocks) > 1 else ""
+    other = [
+        line.strip() for line in first_xdd.splitlines()
+        if "th2_offset" in line
+        and not re.fullmatch(r"th2_offset = ze0;", line.strip())
+        and not _ZERO_CONST.match(line.strip())
+    ]
+    if other:
+        return WitnessInputs(
+            warning="ゼロ点以外の 2θ 位置補正 (th2_offset) があり反射位置を再現できないため評価しません: "
+            + "; ".join(other)[:160]
+        )
+    zero = float(_series_fixed_values(doc)[0][0].get("Zero", 0.0))
     try:
         run_tc(
-            evaluation.render(), workdir=work, basename="witness",
+            text, workdir=work, basename="witness",
             results_name=_WITNESS_RESULTS, timeout=timeout,
         )
     except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない (理由は警告へ)
@@ -904,6 +922,7 @@ def _witness_evaluation(
         excluded_regions=hist.excluded_regions,
         lam1=float(instrument.lam1),
         lam2=instrument.lam2,
+        zero_shift=zero,
     )
 
 
