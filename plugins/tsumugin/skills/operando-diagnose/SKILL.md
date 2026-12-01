@@ -215,6 +215,13 @@ repair_frames(result, frames, phases,
 起点の双方向精密化 + **相集合の違う区間を Rwp でなく bic で選定**するため、相数が抑制され偽相が
 全域に広がらない。`crossovers[].total_bic` で相数選定を検算できる。呼び方は `insitu` skill 手順 3′。
 
+**bic でも nm 級の幅広い「相」が背景の合わせ残しを吸って勝つ** (#290; 実系列 180 フレーム中 36)。疑うときは
+`anchor_config: {"admissibility": true}` (既定 OFF) で相ごとの admissibility を掛ける — 結晶子 ≥ 5 nm・格子が
+軸ごとに区間を挟むアンカーの値の範囲 ±5%・争点の相 (両アンカーに共通でない相) は > 1 wt% かつ > 3 esd
+(`min_weight_fraction` は **wt% 基準** — Scale 基準の `auto_freeze_minor_cells` とは座標系が違う)。
+`crossovers[].rejected` に不採用の理由、`frames[i].inadmissible` が非空のフレームは**「収束せず」** —
+相分率を結論に使わず、連続するブロックなら相集合/アンカーを見直す (J5/J6)。
+
 > ⚠ これは実際に起きた: per-frame 3 相固定 fit が **Rwp 8% のまま**、計量の近い tetragonal に
 > 残留 monoclinic の強度を肩代わりさせ「tetra が増減する」非物理描像を生成した。当時 M10 は
 > ② 未露出 (Issue #97) で使えず、③ はこれを「モデルの欠陥」と誤報告した。今は使える。

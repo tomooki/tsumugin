@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from ...autorietveld.model import PhaseSpec
 from ...gpxstore import GpxContext, gpx_context
 from ...store.ledger import Ledger
@@ -22,6 +24,7 @@ from ..model import (
     PhaseAppearance,
     SequentialRietveldResult,
 )
+from .admissibility import frame_inadmissibility
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
@@ -47,6 +50,7 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
         gpx_path=anchor.gpx_path,
         project_path=anchor.project_path,
         backend=anchor.backend,
+        crystallite_size_nm=dict(anchor.crystallite_size_nm),
     )
 
 
@@ -203,6 +207,25 @@ def _run_anchored_sequential(
 
     # frame_index → FrameRietveldResult (アンカー + 採用内側フレーム)
     assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
+    # #290 (admissibility ON): アンカーフレーム自身もサイズ (と opt-in の validity) を検める —
+    #   ゴーストがアンカーの相集合に入ると区間側の検査では見えない
+    if cfg.admissibility:
+        for a in anchors:
+            specs = {sp.phase_name: sp for sp in a.phase_specs}
+            reasons = frame_inadmissibility(
+                assembled[a.frame_index], {}, cfg, specs, anchor_frame=True
+            )
+            if not reasons:
+                continue
+            assembled[a.frame_index] = dataclasses.replace(
+                assembled[a.frame_index], inadmissible=reasons
+            )
+            ledger.append("m10_anchor_inadmissible", {"frame": a.frame_index, "reasons": list(reasons)})
+            warnings.append(
+                f"anchor@{a.frame_index}: admissibility (#290) — アンカーの fit が条件を満たしません"
+                f" ({', '.join(reasons)})。「収束せず」として印を付けました (frames[].inadmissible)。"
+                "アンカーの相集合は区間の出発値なので、anchor_table か相の同定を見直してください"
+            )
     onsets: dict[str, int] = {}  # 新相 → onset フレーム (crossover 由来)
 
     def run_pass(task: "tuple[object, str]") -> "tuple[dict, list[str]]":
@@ -227,7 +250,24 @@ def _run_anchored_sequential(
             "crossover_frame": choice.crossover_frame, "total_bic": choice.total_bic,
             "onset_frame": choice.onset_frame, "monotonic": choice.monotonic,
             "bond_gate": choice.bond_gate,
+            # #290 (ON のときだけ — OFF の台帳は旧版と同じ): 非許容だった候補フレームと理由
+            #   (採られなかった側を含む) と、採用経路に残った「収束せず」のフレーム
+            **({
+                "admissibility": choice.admissibility,
+                "rejected": [
+                    {"frame": r["frame"], "direction": r["direction"], "reasons": list(r["reasons"])}
+                    for r in choice.rejected
+                ],
+                "unconverged_frames": sorted(choice.unconverged),
+            } if cfg.admissibility else {}),
         })
+        if choice.unconverged:
+            warnings.append(
+                f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: admissibility (#290) —"
+                f" 採用経路のフレーム {sorted(choice.unconverged)} は条件を満たさず「収束せず」です"
+                " (frames[].inadmissible; 理由は crossovers[].rejected)。相集合・相分率を結論に使わず、"
+                "相集合/アンカーを見直してください"
+            )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い
         if choice.bond_gate == "moved":
             warnings.append(

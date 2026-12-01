@@ -417,6 +417,29 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 - 出力の `anchors` (確定アンカー) と `crossovers` (区間選定・onset・total_bic) を読み、相の出現/消失
   フレームと相数の変化が物理的に妥当かを確認する。以降の手順 4〜8 は前方パスと同じ結果 dict に適用できる。
 
+**bic は物理的にありえない相も採る → `anchor_config.admissibility: true` で相ごとの admissibility**
+(#290, **既定 OFF** — 実系列での検証を経て既定を決める)。BIC は残差を雑音と仮定するので、背景の合わせ
+残しを幅と位置が自由な追加相が吸うと大きな尤度利得が出る (罰則の調整では直らない — #210)。実系列
+(放射光 operando 180 フレーム) では 36 フレームで「結晶子 1–3 nm で 20–60 wt% の相」「格子が出発値から
+~10% 暴走した相」「2 wt% で有意でない相」を含むパスが BIC で勝った。ON にすると各候補フレームを比較の
+前に検め、非許容な経路は許容な経路がある限り勝てない (候補は (失敗の数, 非許容の数) → bic の順で選ぶ):
+
+| `anchor_config` のキー | 既定 | 意味 |
+|---|---|---|
+| `admissibility` | false | true で下の条件を掛ける。false は旧挙動とビット同一 |
+| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`fixed_crystallite_size_nm` で固定した相は判定しない)。真の 5 nm 未満のナノ相も落ちるので、その系は下限を下げ根拠を報告に書く |
+| `max_cell_drift` | 0.05 | 格子長 a,b,c が軸ごとに区間を挟むアンカーの値の範囲 ±5% に入る (**分率**で書く) |
+| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の争点の相 (両アンカーに共通でない相) が > 1 wt% かつ > 3·esd。`min_weight_fraction` は **wt% 基準 (Scale ではない)** で**分率**で書く (0.01 = 1 wt%) |
+| `require_frame_validity` | false | `validity_passed` も課す (#210) |
+
+- 不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`; `size:<相>=…` / `cell_drift:<相>.a=…` /
+  `insignificant:<相>=…` / `validity_failed`)。`crossovers[].admissibility` = `"kept"` / `"unconverged"`。
+- **`frames[i].inadmissible` が空でないフレームは「収束せず」** (採用経路で条件を満たさない fit; アンカー
+  フレーム自身も検める)。そのフレームの相集合・相分率を結論に使わない — `parametric_fit` の転移推定
+  (`fraction_series` / `cell_series`) はこのフレームを除く。連続して出るなら相集合/アンカーを見直す。
+- admissibility は経路の**選択と印**だけを変え、fit そのものは変えない。真の相でも発散した fit (サイズが
+  1 nm クランプ・mustrain 負) は非許容になる — 対処は閾値でなくレシピ/出発値。
+
 **bic でも偽相が残るときは結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは
 罰するが、**増えた相の構造が物理的に有り得るか**は見ない。転移域で新相のセルが崩壊したまま僅差で
 勝つ場合 (原子間距離が元素半径和を大きく割る) は `anchor_config` で結合妥当性を要求する:

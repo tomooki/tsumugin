@@ -307,6 +307,38 @@ def test_anchored_sequential_instrument_backend_reaches_topas(monkeypatch):
     assert {f["backend"] for f in out["frames"]} == {"topas"}
 
 
+def _ghost_runner(frame, phases, initial_cells):
+    """2 相の内側フレームでは cubic が 2 nm (#290 のゴースト) で BIC が良い。アンカー (frame 2) は健全。"""
+    import dataclasses
+
+    res = _stub_result(phases)
+    names = [p.phase_name for p in phases]
+    if len(names) == 1:
+        res = dataclasses.replace(res, final_gof=2.0, final_rwp=14.0)
+    ghost = len(names) == 2 and frame.axis_value != 2.0
+    return dataclasses.replace(res, crystallite_size_nm={
+        n: {"h0": 2.0 if (ghost and n == "cubic") else 80.0} for n in names
+    })
+
+
+def test_anchored_sequential_exposes_admissibility_when_enabled():
+    """★#290: anchor_config で ON にすると不採用理由 (crossovers[].rejected) が ③ に見える。既定 OFF は旧挙動。"""
+    frames = [_frame(i) for i in range(3)]
+    phases = [_phase("mono"), _phase("cubic")]
+    table = {"0": ["mono"], "2": ["mono", "cubic"]}
+    on = anchored_sequential(frames, phases, anchor_table=table, runner=_ghost_runner,
+                             anchor_config={"admissibility": True})
+    assert "error" not in on
+    (c,) = on["crossovers"]
+    assert c["admissibility"] == "kept" and c["unconverged_frames"] == []
+    assert any(r.startswith("size:cubic") for r in c["rejected"][0]["reasons"])
+    assert on["frames"][1]["phase_names"] == ["mono"] and on["frames"][1]["inadmissible"] == []
+    assert on["frames"][1]["crystallite_size_nm"] == {"mono": 80.0}
+    off = anchored_sequential(frames, phases, anchor_table=table, runner=_ghost_runner)
+    assert off["crossovers"][0]["admissibility"] == "" and off["crossovers"][0]["rejected"] == []
+    assert off["frames"][1]["phase_names"] == ["mono", "cubic"]
+
+
 # --- #289: 相の出入りする系列で cell_layers (電極層に系列の全相) ----------------------------------
 
 _SERIES_LAYERS = {

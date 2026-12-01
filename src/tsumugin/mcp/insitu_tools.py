@@ -254,6 +254,13 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   系列の途中でエンジンが混ざっていないかの検算に使う。
                 "project_path": str(f.project_path),
                 "backend": str(f.backend),
+                # 【#290 admissibility】: 相名→結晶子サイズ [nm] (M10 のみ) と、M10 で採用した fit が
+                #   満たさなかった条件。**inadmissible が非空 = 「収束せず」** — 相集合・相分率を結論に
+                #   使わない。admissibility OFF (既定) と M9 逐次では空 (キーは常に存在)。
+                "crystallite_size_nm": {
+                    k: finite_or_none(v) for k, v in f.crystallite_size_nm.items()
+                },
+                "inadmissible": list(f.inadmissible),
             }
             for f in result.frames
         ],
@@ -318,6 +325,13 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 },
                 phase_names=tuple(fd.get("phase_names", ())),
                 refine_failed=bool(fd.get("refine_failed", False)),
+                # #290: 「収束せず」を往復で落とさない — 落とすと parametric_fit がゴースト相の
+                #   分率から転移を出版値として導出する
+                inadmissible=tuple(str(r) for r in (fd.get("inadmissible") or ())),
+                crystallite_size_nm={
+                    k: float(v) for k, v in (fd.get("crystallite_size_nm") or {}).items()
+                    if v is not None
+                },
                 phase_weight_fractions={
                     k: float(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()
