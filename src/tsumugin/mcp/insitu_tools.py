@@ -254,6 +254,10 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   系列の途中でエンジンが混ざっていないかの検算に使う。
                 "project_path": str(f.project_path),
                 "backend": str(f.backend),
+                # 【精密化後の構造と計算パターン (#294)】: 相名 → CIF / ヒストグラム順の Ycalc
+                #   ファイル。空 = 書き出していない (GSAS・保存しない解析)。
+                "exported_cifs": dict(f.exported_cifs),
+                "fit_pattern_paths": list(f.fit_pattern_paths),
                 # 【#290 admissibility】: 相名→結晶子サイズ [nm] (M10 のみ) と、M10 で採用した fit が
                 #   満たさなかった条件。**inadmissible が非空 = 「収束せず」** — 相集合・相分率を結論に
                 #   使わない。admissibility OFF (既定) と M9 逐次では空 (キーは常に存在)。
@@ -340,6 +344,15 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 gpx_path=str(fd.get("gpx_path", "") or ""),
                 project_path=str(fd.get("project_path", "") or ""),
                 backend=str(fd.get("backend", "") or ""),
+                # 形の違う値 (手で編集した dict の [] や文字列) は空へ縮退する (隣の欄と同じ寛容さ)
+                exported_cifs=(
+                    {str(k): str(v) for k, v in fd["exported_cifs"].items()}
+                    if isinstance(fd.get("exported_cifs"), Mapping) else {}
+                ),
+                fit_pattern_paths=(
+                    tuple(str(p) for p in fd["fit_pattern_paths"])
+                    if isinstance(fd.get("fit_pattern_paths"), (list, tuple)) else ()
+                ),
             )
         )
     return SequentialRietveldResult(

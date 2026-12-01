@@ -50,6 +50,8 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
         gpx_path=anchor.gpx_path,
         project_path=anchor.project_path,
         backend=anchor.backend,
+        exported_cifs=dict(anchor.exported_cifs),
+        fit_pattern_paths=tuple(anchor.fit_pattern_paths),
         crystallite_size_nm=dict(anchor.crystallite_size_nm),
     )
 

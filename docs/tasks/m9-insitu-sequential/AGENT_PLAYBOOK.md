@@ -113,6 +113,10 @@ axes, bc = pseudo_variable_series(result, "phase", lambda c: c[1] / c[2])
   `成果物の保存先: <理由>` の行が出る (系列全体で 1 行; ② `sequential_rietveld` /
   `anchored_sequential` の `warnings` も同じ)。この行があったら成果物は %TEMP% の中で OS の掃除で
   消えうる — 報告に退避と理由を書き、残す成果物は書ける場所へ移す。
+- `result.frames[*].exported_cifs` / `.fit_pattern_paths` (TOPAS 系列, #294): フレームごとの
+  **精密化後の構造 (CIF)** と **計算パターン** (Ycalc と相ごとの寄与; 見出し付きタブ区切り)。
+  フレームの構造を下流へ CIF で渡す・fit の図を作るときはこれを使う (`.out` を自分で読まない)。
+  修復で置き換わったフレームは `repairs[*]` の同名欄。GSAS 系列は `.gpx` が持つので空。
 
 ## 6. 失敗時の対処
 

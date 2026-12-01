@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from ...autorietveld.model import PhaseSpec, coerce_cell_esd
 from ...gpxstore import child_context, gpx_context
-from ..engine import _artifact_of
+from ..engine import _artifact_of, _exports_of
 from .._warmstart import call_runner, seed_fractions
 from ..charge import alkali_fields
 from .admissibility import crystallite_sizes_nm
@@ -99,6 +99,7 @@ def _frame_result(
         crystallite_size_nm=crystallite_sizes_nm(res, phase_names),
         **alkali,  # type: ignore[arg-type]
         **_artifact_of(res),  # type: ignore[arg-type]
+        **_exports_of(res),  # type: ignore[arg-type]
     )
 
 

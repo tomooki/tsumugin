@@ -707,6 +707,9 @@ def repair_frames(
                 #   `result["frames"][i]["gpx_path"]` (修復前) ではなくこちらを見る。"" = 未保存。
                 "gpx_path": str(r.gpx_path),
                 "project_path": str(r.project_path),  # TOPAS で修復したとき (#249)
+                # 修復後の fit の構造と計算パターン (#294) — フレームの同名欄は修復前の fit
+                "exported_cifs": dict(r.exported_cifs),
+                "fit_pattern_paths": list(r.fit_pattern_paths),
             }
             for r in report.repairs
         ],

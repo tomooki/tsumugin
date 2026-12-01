@@ -122,6 +122,13 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "`autorietveld.engine.posthoc_shift_esd` (P0 §1.2) も ② に出さない — ③ の収束確認は既存の "
         "`convergence_verdict`・マルチスタートが担う。設計は `docs/design/fit-then-judge/p15-architecture.md`",
     ),
+    "TOPAS run_topas_rietveld(export_cif_dir=)": (
+        UNEXPOSED,
+        "**意図的な非露出** (#294): 精密化後の CIF は ② では常に成果物 (`project_path`) の中へ書かれ、"
+        "`exported_cifs` に載る (保存しない解析では書かない)。`export_cif_dir` は GSAS 経路と同じ名前の "
+        "① の書き出し先の上書きで、② は GSAS 経路でもこれを渡さない — 置き場所を ③ が選ぶ必要が無い "
+        "(成果物は `gpx_dir` で置き場所を選べる)",
+    ),
     "recipe axes (build_recipe の opt-in 軸)": (
         UNEXPOSED,
         "**意図的な非露出**: `build_recipe(profile_granularity=, background_escalation=)` は "
@@ -531,11 +538,20 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "生の列を ③ に渡しても読む手順が無い (docs/design/fit-then-judge/p1-1a-architecture.md §3)",
     ),
     "exported_cifs": (
-        UNEXPOSED,
-        "意図的 (fit-then-judge P1a): `run_auto_rietveld(export_cif_dir=)` を ② はまだ渡さないので"
-        "常に空。P1-1A の結晶化学検査器は書き出した CIF を使わず、入力 CIF に精密化後の値を"
-        "差し込んで組む (`claims.chemistry`) ので、③ が単独で呼ぶ用途はまだ無い"
-        "(docs/design/fit-then-judge/p1-1a-architecture.md §5)",
+        "exported_cifs",
+        "精密化後の構造 (相名 → CIF パス, #294)。TOPAS 経路は成果物 (`project_path`) の中へ常に書く"
+        " — 系列の各フレームの構造を CIF で受け取る唯一の経路。GSAS 経路は `export_cif_dir` を "
+        "② が渡さないので空 (P1-1A の結晶化学検査器は入力 CIF に精密化値を差し込んで組む)",
+    ),
+    "phase_profile": (
+        "phase_profile",
+        "相ごとの装置プロファイル U,V,W,X,Y (GSAS の語彙と単位, #294, TOPAS のみ)。TOPAS は TCHZ を"
+        "相ごとに持つので、相で値が違うときは `hist_profile` に U..Y が載らずここにしか無い",
+    ),
+    "fit_pattern_paths": (
+        "fit_pattern_paths",
+        "計算パターン (Ycalc と相ごとの寄与) のファイル (ヒストグラム順, #294, TOPAS のみ)。fit の図"
+        "(観測・計算・差・相ごとの分解) を ③ が .out の再評価なしに作るためのハンドル",
     ),
     "phase_integrated_intensity": (
         "phase_integrated_intensity",
@@ -856,6 +872,15 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "backend",
         "このフレームを実際に精密化したエンジン (#249)。系列の途中でエンジンが混ざっていないか "
         "(混ざると Rwp/BIC を比べられない) を ③ が検算する",
+    ),
+    "exported_cifs": (
+        "exported_cifs",
+        "このフレームの精密化後の構造 (相名 → CIF パス, #294)。下流は CIF を期待する — 系列の"
+        "各フレームの構造を受け取る経路",
+    ),
+    "fit_pattern_paths": (
+        "fit_pattern_paths",
+        "このフレームの計算パターン (Ycalc と相ごとの寄与, #294)。フレームの fit の図を作る",
     ),
     "crystallite_size_nm": (
         "crystallite_size_nm",

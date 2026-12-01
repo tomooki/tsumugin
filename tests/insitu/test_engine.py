@@ -1573,6 +1573,37 @@ def test_frames_carry_the_engine_and_the_topas_project(monkeypatch):
     assert [f.gpx_path for f in result.frames] == ["", ""]
 
 
+def test_frames_carry_the_refined_cifs_and_fit_patterns_and_reach_the_mcp_dict():
+    """各フレームの精密化後 CIF と Ycalc ファイル (#294) がフレームと ② の系列出力に載る。"""
+    from dataclasses import replace
+
+    from tsumugin.mcp.insitu_tools import _result_from_dict, seq_result_to_dict
+
+    alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
+    cifs = {"alpha": "runs/frame-topas/refined_alpha.cif"}
+    fits = ("runs/frame-topas/fit_h0.txt",)
+
+    def runner(frame, phases, initial_cells):
+        return replace(_topas_result(), exported_cifs=cifs, fit_pattern_paths=fits)
+
+    result = run_sequential_rietveld(_frames(2), [alpha], runner=runner)
+    assert [dict(f.exported_cifs) for f in result.frames] == [cifs, cifs]
+    assert [f.fit_pattern_paths for f in result.frames] == [fits, fits]
+
+    payload = seq_result_to_dict(result)
+    assert payload["frames"][0]["exported_cifs"] == cifs
+    assert payload["frames"][0]["fit_pattern_paths"] == list(fits)
+    back = _result_from_dict(payload)
+    assert dict(back.frames[1].exported_cifs) == cifs
+    assert back.frames[1].fit_pattern_paths == fits
+    # 形の違う値 (手で編集した dict) は空へ縮退し、系列の読み込み全体を落とさない
+    payload["frames"][0]["exported_cifs"] = []
+    payload["frames"][0]["fit_pattern_paths"] = "fit_h0.txt"
+    odd = _result_from_dict(payload)
+    assert dict(odd.frames[0].exported_cifs) == {}
+    assert odd.frames[0].fit_pattern_paths == ()
+
+
 def test_gsas_frames_report_the_gsas_engine():
     alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
 

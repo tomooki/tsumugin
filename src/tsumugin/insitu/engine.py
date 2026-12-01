@@ -112,6 +112,18 @@ def _artifact_of(result: object) -> dict[str, str]:
     }
 
 
+def _exports_of(result: object) -> dict[str, object]:
+    """精密化後の構造 (CIF) と計算パターンのパスをフレーム構築 kwargs へ写す (#294)。
+
+    `_artifact_of` (成果物ハンドル) と分けてあるのは、そちらが台帳行と M10 のフレームにも
+    展開されるため (文字列だけの dict の形を変えない)。属性を持たない注入スタブは空。
+    """
+    return {
+        "exported_cifs": dict(getattr(result, "exported_cifs", None) or {}),
+        "fit_pattern_paths": tuple(getattr(result, "fit_pattern_paths", None) or ()),
+    }
+
+
 def _publication_of(result: AutoRietveldResult) -> dict[str, object]:
     """精密化結果の**出版値** (重量分率 ± esd・格子 esd) をフレーム構築 kwargs へ写す。
 
@@ -460,6 +472,7 @@ def _run_sequential_rietveld(
                 **_alkali_of(frame, config.charge_constraint, active_names, result, warnings),  # type: ignore[arg-type]
                 # 【このフレームの成果物】: 保存は下流が済ませている (規定 2026-08-20)。
                 **_artifact_of(result),  # type: ignore[arg-type]
+                **_exports_of(result),  # type: ignore[arg-type]
             )
         )
         ledger.append(
@@ -559,6 +572,7 @@ def _rebuild_frame(
         # 再精密化で置き換わったフレームは**その fit** の成果物を指す (古い方を指すと、
         # 報告している数値と開ける gpx が食い違う)。
         **_artifact_of(res),  # type: ignore[arg-type]
+        **_exports_of(res),  # type: ignore[arg-type]
     )
 
 

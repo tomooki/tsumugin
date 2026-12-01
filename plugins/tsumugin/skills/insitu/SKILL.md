@@ -211,6 +211,10 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 **成果物**: TOPAS のフレームは `.gpx` ではなく**ディレクトリ** (INP/.out/results.txt) が
 **`frames[].project_path`** に残る (`gpx_path` は `""`)。MEM (`mem_density` 等) は `.gpx` を要求するので
 TOPAS のフレームには掛けられない — 掛けるなら同じフレームを GSAS-II で回す。
+**フレームごとの精密化後の構造と fit の図**は **`frames[].exported_cifs[相]`** (CIF) と
+**`frames[].fit_pattern_paths[i]`** (Ycalc と相ごとの寄与; 見出し付きタブ区切り) で受け取る (#294)。
+修復 (`repair_frames`) で置き換わったフレームは `repairs[].exported_cifs` / `repairs[].fit_pattern_paths`
+の方を見る (`frames[]` の同名欄は修復前の fit)。
 
 ### 1″. 系列で固定する量 (TOPAS 専用, #249)
 

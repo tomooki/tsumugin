@@ -1337,6 +1337,12 @@ def coerce_coord_esd(values: object) -> CoordEsd:
     return out  # type: ignore[return-value]
 
 
+#: `AutoRietveldResult.hist_profile` の軸発散のキー (TOPAS 経路, #294)。TOPAS の
+#: ``Simple_Axial_Model`` = **フィラメント長 [mm]** で、GSAS の ``SH/L`` (無次元) とは別の量 —
+#: 単位を読む側 (`claims`) と書く側 (`topas.result_export`) が同じ名前を参照する。
+AXIAL_PROFILE_KEY = "Simple_Axial_Model"
+
+
 @dataclass(frozen=True)
 class AutoRietveldResult:
     """自動 Rietveld 解析の総合結果。
@@ -1545,7 +1551,9 @@ class AutoRietveldResult:
     #   (例: TOPAS 経路 — 空と混同させない)。観測のみ。
     coordinate_freedom_mismatches: "Mapping[str, tuple[tuple[str, str, str], ...]] | None" = None
     # 【書き出した精密化後の構造】(fit-then-judge P1a): 相名 → CIF パス。
-    #   `run_auto_rietveld(export_cif_dir=)` を指定したときだけ埋まる。空 = 書き出していない。
+    #   GSAS 経路は `run_auto_rietveld(export_cif_dir=)` を指定したときだけ埋まる。TOPAS 経路
+    #   (#294) は ``export_cif_dir`` があればそこへ、無ければ成果物 (`project_path`) の中へ書く
+    #   (結果に載せた格子・座標・占有率・Uiso の値)。空 = 書き出していない。
     exported_cifs: Mapping[str, str] = field(default_factory=dict)
     # 【成果物の退避理由】: 頼まれた根 (`gpx_dir` / env / データ隣接) に run ディレクトリを
     #   作れず、成果物 (`gpx_path` / `project_path`) を**一時領域へ退避して保存した**ときの理由
@@ -1600,3 +1608,14 @@ class AutoRietveldResult:
     # 層ごとに解いた µ [1/cm] と出どころ (ヒストグラム → 層 → (層名, µ, 出どころ))。µ は入力から
     #   導かれる量だが相の構造と波長にも依存するので監査のために残す。
     hist_cell_layer_mu: tuple[tuple[tuple[str, float, str], ...], ...] = ()
+    # 【相ごとの装置プロファイル】(#294, TOPAS 経路だけが埋める): 相名 → ``"h<索引>"`` →
+    #   {U,V,W,X,Y} (**GSAS の語彙と単位**; `topas.instrument.tchz_to_gsas_cw_profile`)。TOPAS は
+    #   ``TCHZ_Peak_Type`` を相ごとに持つ (GSAS はヒストグラムに 1 つ)。全相で値が一致するときだけ
+    #   `hist_profile` にも U..Y を載せる — 相で違う値のどれかを黙ってヒストグラムの値と名乗らない。
+    phase_profile: Mapping[str, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
+    # 【計算パターン】(#294, TOPAS 経路だけが埋める): ヒストグラム順のファイルパス。タブ区切りで
+    #   先頭行が見出し ``#x yobs ycalc ydiff weight ycalc_nonphase ycalc[<相名>]…``。最後に受理した
+    #   段の tc.exe が書いた値 (``xdd_out`` / ``phase_out_X``)。``ycalc_nonphase`` = Ycalc − Σ相
+    #   (背景など相以外の寄与)。成果物 (`project_path`) の中に置くので、成果物を保存しなかった
+    #   解析・受理した段が無い解析は空。GSAS 経路は ``gpx_path`` の .gpx が Ycalc を持つので空。
+    fit_pattern_paths: tuple[str, ...] = ()

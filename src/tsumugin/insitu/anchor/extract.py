@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Callable
 from ...autorietveld.model import AutoRietveldResult, PhaseSpec, coerce_cell_esd
 from ...gpxstore import child_context, gpx_context
 from ..model import Cell, ChargeConstraintConfig, FrameSpec
-from ..engine import _artifact_of
+from ..engine import _artifact_of, _exports_of
 from .admissibility import crystallite_sizes_nm
 from .model import Anchor, AnchorConfig
 
@@ -150,6 +150,7 @@ def _refine_anchor(
         n_obs=int(getattr(res, "n_obs", 0)), fallback=fallback,
         phase_weight_fractions=wfracs, phase_weight_fraction_esd=wfrac_esd, cell_esd=cesd,
         alkali=alkali, ab_check=ab_check, **_artifact_of(res),  # type: ignore[arg-type]
+        **_exports_of(res),  # type: ignore[arg-type]
         crystallite_size_nm=crystallite_sizes_nm(res, (s.phase_name for s in specs)),
     )
 
