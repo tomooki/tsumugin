@@ -91,16 +91,17 @@ def test_witness_dump_writes_points_and_reflections_for_the_first_histogram_only
 
 def test_parsers_keep_only_tagged_rows():
     """後続の ``Out(...)`` が同じファイルへ流れてきても印の無い行は拾わない。"""
-    fit = "fit\t10.0\t100\t90\t10\nwt_frac\tA\t100.0\t0.0\nfit\t10.02\t110\t100\t10.5\n"
-    x, yo, yc, s = parse_witness_fit(fit)
+    fit = "fit\t10.0\t100\t90\t10\t0.01\nwt_frac\tA\t100.0\t0.0\nfit\t10.02\t110\t100\t10.5\t0\n"
+    x, yo, yc, s, w = parse_witness_fit(fit)
     assert x.tolist() == [10.0, 10.02] and yc.tolist() == [90.0, 100.0]
+    assert w.tolist() == [0.01, 0.0]
     assert parse_witness_reflections("refl\t12.5\nscale_val\tA\t1.0\t0.0\nrefl\t20.0\n") == [12.5, 20.0]
 
 
 def test_weighted_rwp_matches_the_definition():
-    yo, yc, s = np.array([100.0, 200.0]), np.array([90.0, 210.0]), np.array([10.0, 0.0])
-    # σ ≤ 0 の点は重み 0 (INP の重み式と同じ)
-    assert weighted_rwp(yo, yc, s) == pytest.approx(10.0)
+    """重みは TOPAS が書いた ``Get(weighting)`` そのもの (重み 0 の点 = 除外点は効かない)。"""
+    yo, yc, w = np.array([100.0, 200.0]), np.array([90.0, 0.0]), np.array([0.01, 0.0])
+    assert weighted_rwp(yo, yc, w) == pytest.approx(10.0)
 
 
 def test_tchz_fwhm_follows_topas_abs_of_the_gaussian_variance():
@@ -112,8 +113,9 @@ def test_tchz_fwhm_follows_topas_abs_of_the_gaussian_variance():
     assert tchz_fwhm_deg(np.array([30.0]), lor)[0] == pytest.approx(expected)
 
 
-def _write_dump(work: Path, x, yo, yc, s, reflections=((25.0, 40.0),)) -> None:
-    rows = [f"fit\t{a}\t{b}\t{c}\t{d}" for a, b, c, d in zip(x, yo, yc, s)]
+def _write_dump(work: Path, x, yo, yc, s, reflections=((25.0, 40.0),), w=None) -> None:
+    weights = [1.0 / v**2 for v in s] if w is None else w
+    rows = [f"fit\t{a}\t{b}\t{c}\t{d}\t{e}" for a, b, c, d, e in zip(x, yo, yc, s, weights)]
     (work / WITNESS_FIT_FILE).write_text("\n".join(rows) + "\n", encoding="utf-8")
     for k, refl in enumerate(reflections):
         (work / witness_reflection_file(k)).write_text(
@@ -138,7 +140,7 @@ def test_print_rounding_of_the_reported_rwp_is_tolerated(tmp_path):
     x = np.linspace(20, 50, 31)
     yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
     _write_dump(tmp_path, x, yo, yc, s)
-    rwp = weighted_rwp(yo, yc, s)
+    rwp = weighted_rwp(yo, yc, 1.0 / s**2)
     kwargs = dict(two_theta_limits=None, excluded_regions=(), lam1=1.5406, lam2=None)
     near = witness_inputs_from_files(tmp_path, _doc(), reported_rwp=rwp * 1.002, **kwargs)
     assert near.warning == "" and near.residual
@@ -146,12 +148,44 @@ def test_print_rounding_of_the_reported_rwp_is_tolerated(tmp_path):
     assert far.residual == () and "Rwp" in far.warning
 
 
+def test_points_topas_weighted_zero_are_neither_in_the_rwp_nor_in_the_residual(tmp_path):
+    """``exclude`` の点も ``xdd_out`` に書かれる (Ycalc = 0)。**TOPAS の除外は指定より半ステップ
+    広い** (実測: ``exclude 60 62`` で 59.95 と 62.05 も重み 0) ので、指定範囲で切ると端の点が
+    Ycalc = 0 のまま Rwp に入り報告値と一致しなくなる (garnet で 5.19 対 4.57)。TOPAS が書いた
+    重みをそのまま使う。"""
+    x = np.round(np.arange(20.0, 50.0001, 0.05), 4)
+    yo = np.full(x.size, 100.0)
+    yc = np.full(x.size, 95.0)
+    s = np.full(x.size, 10.0)
+    w = 1.0 / s**2
+    topas_excluded = (x >= 29.95) & (x <= 31.05)  # 指定 (30, 31) より半ステップ広い
+    yc[topas_excluded] = 0.0
+    w[topas_excluded] = 0.0
+    _write_dump(tmp_path, x, yo, yc, s, w=w)
+    reported = weighted_rwp(yo[~topas_excluded], yc[~topas_excluded], w[~topas_excluded])
+    out = witness_inputs_from_files(
+        tmp_path, _doc(), reported_rwp=reported, two_theta_limits=None,
+        excluded_regions=((30.0, 31.0),), lam1=1.5406, lam2=None,
+    )
+    assert out.warning == "" and out.residual
+    weightless = [s for t, s in zip(out.two_theta, out.sigma) if 29.94 <= t <= 31.06]
+    assert weightless and all(math.isinf(v) for v in weightless)
+    assert all(math.isfinite(v) for t, v in zip(out.two_theta, out.sigma) if t < 29.94)
+
+
+def test_witness_dump_writes_topas_own_weights():
+    """重みは TOPAS 自身の ``Get(weighting)`` — 除外の境界を Python 側で再現しない。"""
+    text = _doc(witness_dump=True).render()
+    dump = next(line for line in text.splitlines() if "xdd_out" in line)
+    assert "Get(weighting)" in dump and "SigmaYobs" in dump
+
+
 def test_inputs_carry_residual_reflections_kalpha2_and_widths(tmp_path):
     x = np.linspace(20, 50, 31)
     yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
     _write_dump(tmp_path, x, yo, yc, s)
     out = witness_inputs_from_files(
-        tmp_path, _doc(), reported_rwp=weighted_rwp(yo, yc, s),
+        tmp_path, _doc(), reported_rwp=weighted_rwp(yo, yc, 1.0 / s**2),
         two_theta_limits=(21.0, 49.0), excluded_regions=((30.0, 31.0),),
         lam1=1.540593, lam2=1.544414,
     )
@@ -165,6 +199,32 @@ def test_inputs_carry_residual_reflections_kalpha2_and_widths(tmp_path):
     assert len(out.fwhm) == len(out.two_theta) and all(f > 0 for f in out.fwhm)
 
 
+def test_widths_are_read_through_the_gaussian_floor_expressions(tmp_path):
+    """#291 以降 ``w`` には ``min = …; max = …`` の式 (カンマを含む) が付く。素朴にカンマで
+    分けると引数が 12 個にならず幅が丸ごと空になっていた (実 tc.exe の garnet で検出)。"""
+    floor = (
+        "pkw0_A, 0.25 min = Max(Max(-1, Val-.1), (Max(-(pku0_A Tan(1)^2), 0) - pkz0_A)); "
+        "max = Max(Min(2, Val+.1), 1); del 1.0e-4"
+    )
+    peak = (
+        f"TCHZ_Peak_Type(pku0_A, 0.1, pkv0_A, -0.2, {floor}, "
+        "!pkz0_A, 0.0, !pkx0_A, 0.0, !pky0_A, 0.03)"
+    )
+    hist = _doc().histograms[0]
+    doc = _doc().with_updates(histograms=(hist.with_updates(
+        phase_terms={"A": PhaseHistogramTerms(peak_type=peak)}
+    ),))
+    x = np.linspace(20, 50, 31)
+    yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
+    _write_dump(tmp_path, x, yo, yc, s)
+    out = witness_inputs_from_files(
+        tmp_path, doc, reported_rwp=weighted_rwp(yo, yc, 1.0 / s**2), two_theta_limits=None,
+        excluded_regions=(), lam1=1.5406, lam2=None,
+    )
+    tchz = {"u": 0.1, "v": -0.2, "w": 0.25, "z": 0.0, "x": 0.0, "y": 0.03}
+    assert list(out.fwhm) == pytest.approx(list(tchz_fwhm_deg(x, tchz)))
+
+
 def test_reflections_are_shifted_by_the_zero_point(tmp_path):
     """``Xo`` は素の Bragg 角 (実測) — 計算ピークは ``Xo + ze`` に立つので反射位置へ足す。
     Kα2 は素の Bragg 角から計算してから同じだけずらす。"""
@@ -172,7 +232,7 @@ def test_reflections_are_shifted_by_the_zero_point(tmp_path):
     yo, yc, s = np.full(31, 100.0), np.full(31, 90.0), np.full(31, 10.0)
     _write_dump(tmp_path, x, yo, yc, s, reflections=((25.0,),))
     common = dict(
-        reported_rwp=weighted_rwp(yo, yc, s), two_theta_limits=None, excluded_regions=(),
+        reported_rwp=weighted_rwp(yo, yc, 1.0 / s**2), two_theta_limits=None, excluded_regions=(),
         lam1=1.540593, lam2=1.544414,
     )
     bare = witness_inputs_from_files(tmp_path, _doc(), **common)
@@ -232,8 +292,17 @@ _GARNET = Path("docs/benchmark/testdata/m7/cwneutron")
 @pytest.mark.skipif(
     not (_GARNET / "garnet.raw").is_file(), reason="M7 実データが無い (gitignore 対象)"
 )
-def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path):
+@pytest.mark.parametrize(
+    ("limits", "excluded"),
+    [(None, ()), ((30.0, 140.0), ((60.0, 62.0),))],
+    ids=["full-range", "limits-and-exclusion"],
+)
+def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path, limits, excluded):
     """実 tc.exe で: 残差・反射・幅が埋まり、証人が ``unevaluated`` 以外を返す。
+
+    ``limits-and-exclusion``: ``exclude`` の点も ``xdd_out`` に Ycalc = 0 で書かれ、除外は
+    指定より半ステップ広い (実測)。重みを TOPAS から取らないと Rwp が一致せず (5.19 対 4.57)
+    残差が捨てられていた。
 
     再評価の Rwp が報告値と一致しなければ engine は残差を捨てて警告するので、
     残差が埋まっていること自体が「採用状態の残差である」ことの検算になっている。
@@ -248,6 +317,7 @@ def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path):
         [HistogramSpec(
             data_path=str(_GARNET / "garnet.raw"), instrument_path=str(_GARNET / "inst_d1a.prm"),
             radiation=Radiation.NEUTRON_CW, geometry=Geometry.DEBYE_SCHERRER,
+            two_theta_limits=limits, excluded_regions=excluded,
         )],
         [PhaseSpec(
             structure_path=str(_GARNET / "garnet_YFeAlO.cif"), phase_name="garnet",
@@ -259,8 +329,17 @@ def test_topas_result_lets_the_phase_set_witness_evaluate(tmp_path):
     assert len(result.residual_intensity) > 1000
     assert len(result.residual_fwhm) == len(result.residual_two_theta)
     assert result.reflection_two_theta
+    if limits is not None:
+        tt = result.residual_two_theta
+        assert limits[0] <= min(tt) and max(tt) <= limits[1]
+    for low, high in excluded:
+        inside = [
+            s for t, s in zip(result.residual_two_theta, result.residual_sigma) if low <= t <= high
+        ]
+        assert inside and all(math.isinf(s) for s in inside)
     check, witness = _phase_set_witness(result)
     assert check is not Check.UNEVALUATED, witness
     for inp in Path(result.project_path).glob("stage*.inp"):
         text = inp.read_text(encoding="utf-8")
-        assert "phase_out" not in text and "xdd_out" not in text, inp.name
+        # 段の計算パターン出力 (``phase_out_X``, main #305) は別物 — 証人の書き先だけを見る
+        assert WITNESS_FIT_FILE not in text and "witness_refl_" not in text, inp.name

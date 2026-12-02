@@ -1206,11 +1206,13 @@ class TopasDocument:
         lines.extend(f"{_INDENT_HIST}{extra}" for extra in hist.extras)
         lines.extend(self._results_block(index))
         if self.witness_dump and index == 0:
-            # 点ごとの (x, Yobs, Ycalc, σ)。印 ``fit`` の行だけを読む (後続の Out が混ざりうる)。
+            # 点ごとの (x, Yobs, Ycalc, σ, 重み)。印 ``fit`` の行だけを読む (後続の Out が混ざりうる)。
+            # 重みは TOPAS 自身の ``Get(weighting)``: ``exclude`` の点も Ycalc = 0 で書かれ、
+            # 除外は指定より半ステップ広い (実測) ので、Python 側で境界を再現せずこれで切る。
             lines.append(
                 f'{_INDENT_HIST}xdd_out "{WITNESS_FIT_FILE}" load out_record out_fmt out_eqn '
                 f'{{ "{WITNESS_FIT_TAG}\\t%.6f" = X; "\\t%.8g" = Yobs; "\\t%.8g" = Ycalc; '
-                f'"\\t%.8g\\n" = SigmaYobs; }}'
+                f'"\\t%.8g" = SigmaYobs; "\\t%.10g\\n" = Get(weighting); }}'
             )
         for phase in self.phases:
             lines.append("")

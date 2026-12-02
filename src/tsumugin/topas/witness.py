@@ -19,13 +19,13 @@ TOPAS 経路はこれを 1 つも埋めていなかったので ``phase_set_comp
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
 import numpy as np
 
+from .instrument import tchz_values
 from .inp import (
     WITNESS_FIT_FILE,
     WITNESS_FIT_TAG,
@@ -50,7 +50,6 @@ __all__ = [
 #: 背景係数 1 つを 0 → +2.2%、Fe/Al 占有率を 0.5 へ → +11%、軸発散を種の値へ → ×2.8)。
 WITNESS_RWP_TOLERANCE = 0.01
 
-_TCHZ_CALL = re.compile(r"TCHZ_Peak_Type\((.*)\)")
 _TCHZ_KEYS = ("u", "v", "w", "z", "x", "y")
 
 
@@ -83,11 +82,16 @@ def _tagged_rows(text: str, tag: str) -> list[list[float]]:
     return rows
 
 
-def parse_witness_fit(text: str) -> "tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]":
-    """``fit`` 印の行を (x, Yobs, Ycalc, σ) の配列で返す (4 列でない行は捨てる)。"""
-    rows = [r for r in _tagged_rows(text, WITNESS_FIT_TAG) if len(r) == 4]
-    data = np.asarray(rows, dtype=float).reshape(-1, 4)
-    return data[:, 0], data[:, 1], data[:, 2], data[:, 3]
+def parse_witness_fit(
+    text: str,
+) -> "tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]":
+    """``fit`` 印の行を (x, Yobs, Ycalc, σ, 重み) の配列で返す (5 列でない行は捨てる)。
+
+    重みは TOPAS 自身の ``Get(weighting)`` — ``exclude`` の点はここが 0 になる。
+    """
+    rows = [r for r in _tagged_rows(text, WITNESS_FIT_TAG) if len(r) == 5]
+    data = np.asarray(rows, dtype=float).reshape(-1, 5)
+    return data[:, 0], data[:, 1], data[:, 2], data[:, 3], data[:, 4]
 
 
 def parse_witness_reflections(text: str) -> list[float]:
@@ -95,28 +99,12 @@ def parse_witness_reflections(text: str) -> list[float]:
     return [r[0] for r in _tagged_rows(text, WITNESS_REFLECTION_TAG) if len(r) == 1]
 
 
-def weighted_rwp(yobs: np.ndarray, ycalc: np.ndarray, sigma: np.ndarray) -> float:
-    """``100·sqrt(Σw(yo−yc)²/Σw·yo²)``、w = 1/σ² (σ ≤ 0 の点は重み 0 — INP の重み式と同じ)。"""
-    w = np.where(sigma > 0.0, 1.0 / np.where(sigma > 0.0, sigma, 1.0) ** 2, 0.0)
+def weighted_rwp(yobs: np.ndarray, ycalc: np.ndarray, weight: np.ndarray) -> float:
+    """``100·sqrt(Σw(yo−yc)²/Σw·yo²)``。``weight`` は TOPAS が書いた点ごとの重み
+    (除外点・σ ≤ 0 の点は 0)。負や非有限の重みは 0 とみなす。"""
+    w = np.where(np.isfinite(weight) & (weight > 0.0), weight, 0.0)
     denom = float(np.sum(w * yobs**2))
     return 100.0 * math.sqrt(float(np.sum(w * (yobs - ycalc) ** 2)) / denom) if denom > 0 else math.inf
-
-
-def _tchz_values(line: str, carried: Mapping[str, float]) -> "dict[str, float] | None":
-    match = _TCHZ_CALL.search(line)
-    if not match:
-        return None
-    args = [a.strip() for a in match.group(1).split(",")]
-    if len(args) != 2 * len(_TCHZ_KEYS):
-        return None
-    out: dict[str, float] = {}
-    for key, name, literal in zip(_TCHZ_KEYS, args[0::2], args[1::2]):
-        bare = name.lstrip("!")
-        try:
-            out[key] = float(carried.get(bare, float(literal)))
-        except ValueError:
-            return None
-    return out
 
 
 def tchz_fwhm_deg(
@@ -150,8 +138,9 @@ def _witness_fwhm(doc: TopasDocument, two_theta: np.ndarray, lam1: float) -> "np
         terms = hist.phase_terms.get(phase.phase_name)
         if terms is None or not terms.peak_type:
             continue
-        tchz = _tchz_values(terms.peak_type, carried)
-        if tchz is None:
+        # 宣言の読みは段の種付け・検査と同じ実装 (#291 の ``min``/``max`` 式を含む行も読める)
+        tchz = tchz_values(terms.peak_type, carried)
+        if tchz is None or any(key not in tchz for key in _TCHZ_KEYS):
             return None  # TCHZ でない形状 (TOF 等) の相があれば幅を作らない
         extra = np.zeros_like(two_theta)
         if terms.size_lorentzian is not None:
@@ -194,10 +183,12 @@ def witness_inputs_from_files(
     fit_path = work / WITNESS_FIT_FILE
     if not fit_path.is_file():
         return WitnessInputs(warning="証人用の再評価が点ごとの出力を書きませんでした")
-    x, yobs, ycalc, sigma = parse_witness_fit(fit_path.read_text(encoding="utf-8", errors="replace"))
+    x, yobs, ycalc, sigma, weight = parse_witness_fit(
+        fit_path.read_text(encoding="utf-8", errors="replace")
+    )
     if x.size == 0:
         return WitnessInputs(warning="証人用の再評価の点ごとの出力が空です")
-    dump_rwp = weighted_rwp(yobs, ycalc, sigma)
+    dump_rwp = weighted_rwp(yobs, ycalc, weight)
     if not (
         math.isfinite(dump_rwp)
         and abs(dump_rwp - reported_rwp) <= WITNESS_RWP_TOLERANCE * abs(reported_rwp)
@@ -212,7 +203,8 @@ def witness_inputs_from_files(
     keep = np.ones(x.size, dtype=bool)
     if two_theta_limits is not None:
         keep &= (x >= two_theta_limits[0]) & (x <= two_theta_limits[1])
-    sig = np.where(sigma > 0.0, sigma, np.inf)
+    # TOPAS が重み 0 にした点 (``exclude``: 指定より半ステップ広い) は残差に効かせない。
+    sig = np.where((sigma > 0.0) & np.isfinite(weight) & (weight > 0.0), sigma, np.inf)
     for low, high in excluded_regions:
         sig = np.where((x >= low) & (x <= high), np.inf, sig)  # 除外点は重み 0 (GSAS と同じ扱い)
 
