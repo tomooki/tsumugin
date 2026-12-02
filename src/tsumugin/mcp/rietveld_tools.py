@@ -200,6 +200,21 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             phase: {hkey: finite_or_none(v) for hkey, v in per_hist.items()}
             for phase, per_hist in (result.crystallite_size_nm or {}).items()
         },
+        # 【相ごとの装置プロファイル (#294, TOPAS)】: TOPAS は TCHZ を相ごとに持つ。全相で同じ値の
+        #   ときだけ ``hist_profile`` にも U,V,W,X,Y (GSAS の語彙と単位) が並ぶ。軸発散は
+        #   ``hist_profile[i].Simple_Axial_Model`` [mm] (GSAS の SH/L とは別の量)。
+        "phase_profile": {
+            phase: {
+                hkey: {k: finite_or_none(float(v)) for k, v in values.items()}
+                for hkey, values in per_hist.items()
+            }
+            for phase, per_hist in (result.phase_profile or {}).items()
+        },
+        # 【精密化後の構造と計算パターン (#294)】: 相名 → CIF パス / ヒストグラム順の Ycalc ファイル
+        #   (見出し付きタブ区切り: x, yobs, ycalc, ydiff, weight, ycalc_nonphase, ycalc[相]…)。
+        #   ① にあっても ② に無ければ ③ は受け取れない。空 = 書き出していない (保存しない解析等)。
+        "exported_cifs": dict(result.exported_cifs or {}),
+        "fit_pattern_paths": list(result.fit_pattern_paths),
         # 【電池セルの層補正 (cell_layers, TOPAS 専用)】: 入射面の変位 s₀ [mm] (ヒストグラム順; 層の
         #   無いヒストグラムは null) は系列の固定値 (``cell_layers.entry_displacement_mm`` +
         #   ``refine_displacement: false``) へ、層ごとの µ [1/cm] は ``layers[].mu_cm`` へそのまま渡せる。
@@ -755,7 +770,8 @@ def auto_rietveld(
         **電池セルの層補正 (TOPAS 専用)**: ``histograms[]`` の ``cell_layers`` (`CellLayerStack.to_dict`
         形: ``layers`` [{name, thickness_mm, phases, areal_loading_mg_cm2 | packing_fraction | material |
         mu_cm, pore_fill, additives}] をビーム入射側から順に・``radius_mm`` (必須)・``incidence_deg``・
-        ``entry_displacement_mm``・``refine_displacement``・``terms``)。**全相をどれか 1 つの層に置く**。
+        ``entry_displacement_mm`` [透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す) / 反射 ±2 mm]・``refine_displacement``・``terms``)。
+        **全相をどれか 1 つの層に置く**。
         既定レシピに ``cell_displacement`` 段 (入射面の変位 s₀) が入る。既知格子の集電体 1 相を
         ``refine_cell: false`` にして内部標準にすること (s₀ は全相共通の格子のずれと縮退する)。返り値の
         ``hist_cell_displacement_mm`` / ``hist_cell_layer_mu`` を系列の固定値に使う。雛形は skills/insitu。

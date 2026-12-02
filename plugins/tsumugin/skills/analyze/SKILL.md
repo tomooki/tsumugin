@@ -158,6 +158,16 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   `<data_dir>/tsumugin_gpx/run-<日時>/<データ名>/` に残って `manifest.jsonl` にも
   `backend: "topas"` の行が入る (2026-08-20 規定)。**見るキーだけが `gpx_path` → `project_path`
   に変わる**ので、報告や引き継ぎで取り違えないこと。
+- **精密化後の構造・装置プロファイル・計算パターンは結果のキーで受け取る** (#294。`.out` を
+  自分で読んだり `iters 0` で再評価したりしない):
+  - **構造を CIF で渡す・報告する**とき → **`exported_cifs[相]`** (成果物の中の `refined_<相>.cif`。
+    結果に載せた格子・座標・占有率・Uiso そのもの)。保存しない解析 (`save_gpx: false`) では空
+  - **標準試料で決めた装置プロファイルを次へ渡す**とき → **`hist_profile[i]`** の `U,V,W,X,Y`
+    (**GSAS の語彙と単位** — TOPAS の x/y は換算時に X/Y へ入れ替え済み)・`Zero`・
+    `Simple_Axial_Model` (軸発散のフィラメント長 [mm]。GSAS の `SH/L` とは別の量 — SH/L へ写さない)。
+    多相で相ごとの値が違うと `hist_profile` に U..Y は無く、**`phase_profile[相]["h<i>"]`** にある
+  - **fit の図 (観測・計算・差・相ごとの分解) を作る**とき → **`fit_pattern_paths[i]`** (タブ区切り、
+    見出し `#x yobs ycalc ydiff weight ycalc_nonphase ycalc[相]…`。`ycalc_nonphase` = 背景など相以外)
 - **相の指定 (`phases[]`) は GSAS と同じ意味で効く**: `refine_cell` (副相の格子固定) /
   `frozen_coord_labels` / `free_uiso_labels` / `frozen_uiso_labels` (少数相の ADP 凍結) /
   `mixed_occupancy_groups` / `free_occupancy_labels` / `occupancy_equiv_groups` /
@@ -251,6 +261,17 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   絞る GSAS 経路のフラグ (テンプレートの部品)。TOPAS では未翻訳で、指定すると段が明示的に失敗する。
 - `preferred_orientation` (球面調和) と `absorption` は**既定レシピに入っていない** opt-in 段。
   残差にまだ系統的なピーク強度ズレが残るときだけ `stages` に足す。
+  **TOPAS の球面調和は 8 次まで** (#292: tc.exe は 10 次以上で異常終了する — 立方晶に限らない)。
+  10 以上を渡すと精密化の前に呼び出し全体が `UnsupportedStageFlagError` の error dict で返る。
+- **失敗 (tc.exe の異常終了・有限でない Rwp) で revert した段は `validity.warnings` に出る**
+  (`段 '…' は失敗 (error) したため revert しました` / `(non_finite)`)。出たらその段の解放は結果に入っていない — 「効かなかった」と
+  読まない。例外の型 (`TopasRunError` 等) は文の末尾にある。
+- **`validity.checks` の `TCHZ ガウス幅² ≥ 0`** (#291): TOPAS の TCHZ は幅を `Sqrt(Abs(…))` で
+  計算するので、幅² が負の U,V,W でも当てはまってしまう。`profile` 段は w に「測定範囲で幅² ≥ 0」
+  の下限を張る。装置ファイルの種が負なら精密化の前に直し、`validity.warnings` に
+  `種付けした TCHZ のガウス幅² が … で負です` と出る (装置ファイルを確かめる)。検査が落ちるのは
+  **w を固定したまま u/v を動かした段** (`profile: ["U"]` 等) — w も解放する。⛔ 落ちた結果を
+  標準試料からの装置プロファイル決定 (#170) に使わない。
 - **段は直前に受理した段の精密化値から始まる** (GSAS 経路で gpx が値を持ち越すのと同じ)。
   ⚠ **2026-10-09 (#218) より前の TOPAS 結果は毎段 CIF の出発値から解き直していた**ので、
   同じ入力でも Rwp が違う (T4 既定 67.6% → 33.0%)。**古い manifest の TOPAS 値と新しい値を
@@ -346,6 +367,18 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
      非対称単位の CIF (空間群付き) を取り直す — 改名して P1 のまま回すとセル 6 変数と全原子が
      独立に解放され、擬高対称の構造では精密化が壊れる。**別サイトがたまたま同名**なら、原本を
      上書きせず別ファイルに書き出して一意に改名し (例 `O1` → `O1a`/`O1b`)、改名の対応を報告する。
+   - **原点の選択が 2 通りある空間群** (Fd-3m・Fd-3・Pn-3m・I41/amd・P4/nmm・Fddd 等 24 群) は
+     設定で構造が変わる (#293)。TOPAS は記号だけなら原点 1、GSAS は原点 2 と読むので、**TOPAS 経路は**
+     設定記号 (`:1`/`:2`、ICSD の末尾 `S`/`Z`) も反転を含む対称操作ループも無い CIF を**精密化の前に
+     `error_type: "OriginChoiceError"`** で止める。**GSAS 経路は GSAS が別の構造を作ると実測で
+     確かめた書き方だけ**止める: 原点 1 と明示 (`:1`/`S`) したのにループが無い・Pn-3 の原点 1・番号の
+     無い `F d -3 m S` + ループ・番号の無い詰めた記号に印 (`Fd-3m:2` → GSAS は黙って P 1)。直し方:
+     CIF の出典 (DB の設定欄・原論文) で原点を確かめ、H-M 記号の末尾に ` :1`/` :2` を空白区切りの
+     綴りで付けるか (`F d -3 m :2`)、反転を含む完全な対称操作ループを足す — 原点 2 へ変換するのが確実。
+     ⛔ 座標を見て推測で付けない — 原点 1 の 8a と原点 2 の 16c のように **どちらの設定でも
+     成り立つ別の構造**がある。⚠ 2026-11-21 より前に TOPAS で Fd-3m 等を設定記号なしで回した
+     結果は、原点 2 の CIF なら別の構造だった。**組み込みの分解能標準 Si** (`standard="Si"`) も
+     GSAS では Si を 16c として計算していた (強度だけが違う) — どちらも回し直す。
    - **相数が事前に分からない未知試料**は `identify_pattern` (M11 統一同定) を使う。1 相受理する
      ごとに残差からその寄与を減算し、**残差 S/N < 5σ になるまで**積み上げる (単相なら 1 相で停止、
      多相なら複数相)。`accepted[]` の各相の CIF/formula を `PhaseSpec` に配線して精密化へ進む

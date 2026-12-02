@@ -29,7 +29,7 @@ from .._json import finite_or_none
 from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
 from ..gpxstore import read_manifest
 from ..gpxstore import record_artifact as _record_artifact
-from ..gpxstore import sanitize_label as _sanitize_label
+from ..gpxstore import unique_path as _unique_path  # TOPAS の CIF の書き出しと共有する名前の付け方
 from ..store import Ledger
 from .absorption import apply_absorption_correction
 from .atomrows import (
@@ -4079,21 +4079,6 @@ def _coordinate_freedom_mismatches(
         if found:
             out[ph.name] = tuple(found)
     return out
-
-
-def _unique_path(directory, stem: str, suffix: str) -> Path:
-    """``directory/<stem><suffix>`` を返す。既にあれば ``-1``, ``-2``… を付ける (上書きしない)。
-
-    ``stem`` は相名など任意の文字列なので `gpxstore.sanitize_label` でパス安全にする。
-    """
-    base = Path(directory)
-    safe = _sanitize_label(stem)
-    candidate = base / f"{safe}{suffix}"
-    n = 1
-    while candidate.exists():
-        candidate = base / f"{safe}-{n}{suffix}"
-        n += 1
-    return candidate
 
 
 def _export_refined_cifs(g2phases, directory: str, ledger) -> dict[str, str]:

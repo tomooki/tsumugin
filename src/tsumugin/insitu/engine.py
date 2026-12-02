@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Callable, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld.model import AutoRietveldResult, PhaseSpec
-from ..errors import DuplicateAtomLabelError
+from ..errors import DuplicateAtomLabelError, OriginChoiceError
 from ..gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 
 if TYPE_CHECKING:
@@ -109,6 +109,18 @@ def _artifact_of(result: object) -> dict[str, str]:
         "gpx_path": str(getattr(result, "gpx_path", "") or ""),
         "project_path": str(getattr(result, "project_path", "") or ""),
         "backend": str(getattr(result, "backend", "") or ""),
+    }
+
+
+def _exports_of(result: object) -> dict[str, object]:
+    """精密化後の構造 (CIF) と計算パターンのパスをフレーム構築 kwargs へ写す (#294)。
+
+    `_artifact_of` (成果物ハンドル) と分けてあるのは、そちらが台帳行と M10 のフレームにも
+    展開されるため (文字列だけの dict の形を変えない)。属性を持たない注入スタブは空。
+    """
+    return {
+        "exported_cifs": dict(getattr(result, "exported_cifs", None) or {}),
+        "fit_pattern_paths": tuple(getattr(result, "fit_pattern_paths", None) or ()),
     }
 
 
@@ -248,6 +260,7 @@ def run_sequential_rietveld(
     """
 
     config = config or SequentialConfig()
+    check_phase_id_with_cell_layers(config.phase_id, runner)
     ledger = ledger if ledger is not None else Ledger()
     # 【系列で run ディレクトリを 1 つ共有する】: 文脈は「置き場所と名前」だけを運ぶ側路で、
     #   物理には影響しない (`gpxstore` の説明を参照)。無効化時も文脈は張る (enabled=False) —
@@ -459,6 +472,7 @@ def _run_sequential_rietveld(
                 **_alkali_of(frame, config.charge_constraint, active_names, result, warnings),  # type: ignore[arg-type]
                 # 【このフレームの成果物】: 保存は下流が済ませている (規定 2026-08-20)。
                 **_artifact_of(result),  # type: ignore[arg-type]
+                **_exports_of(result),  # type: ignore[arg-type]
             )
         )
         ledger.append(
@@ -558,6 +572,7 @@ def _rebuild_frame(
         # 再精密化で置き換わったフレームは**その fit** の成果物を指す (古い方を指すと、
         # 報告している数値と開ける gpx が食い違う)。
         **_artifact_of(res),  # type: ignore[arg-type]
+        **_exports_of(res),  # type: ignore[arg-type]
     )
 
 
@@ -790,10 +805,11 @@ def _try_add_phase(
         try:
             with gpx_context(trial_ctx):
                 trial = runner(frame, trial_phases, base_cells)
-        except DuplicateAtomLabelError as exc:
+        except (DuplicateAtomLabelError, OriginChoiceError) as exc:
             # 【候補の構造の誤りは、その候補の棄却】: 現行相は同じフレームの base 精密化を通って
             #   いるので、ここで出る重複は候補の CIF のもの。系列ごと止めると、それまでの全フレームの
             #   結果が ② で error dict に化ける。相同定の失敗 (`m9_phaseid_error`) と同じく候補だけ外す。
+            #   原点の設定を決められない候補 CIF (#293) も同じ — 物質化 CIF の誤りであって系列の誤りでない。
             ledger.append(
                 "m9_phaseid_trial_refused",
                 {
@@ -1051,6 +1067,67 @@ def check_series_cell_layers(cell_layers: "CellLayerStack | None") -> None:
         )
 
 
+def check_series_layer_phases(
+    cell_layers: "CellLayerStack | None", series_phase_names: "Sequence[str] | None",
+    layered_phase_names: "Sequence[str] | None" = None,
+) -> None:
+    """系列の層の相を系列全体の相名に対して検める (#289)。
+
+    系列ではフレームごとに層をそのフレームの相集合へ絞る (`CellLayerStack.restricted_to`) ため、
+    層に書いた相がフレームにいないことは誤りではなくなる。その代わり綴り違いがフレームごとには
+    見えなくなるので、系列で使いうる全相名に対して 1 度だけ検める (無言の no-op を作らない)。
+    逆向き (系列の相がどの層にも属さない) も同じ時点で止める — フレームの中で初めて見つかると、
+    それまでに回したアンカー/区間の精密化が無駄になる。規則そのものは単発の入口と共有する
+    (`topas.cell_layers.layer_phase_problems`)。
+
+    ``layered_phase_names`` は「層に属していなければならない相」(既定 = ``series_phase_names`` 全部)。
+    既存の系列の修復 (`repair_frames`) では、層に書いてよい相 (入力の全相) と実際に精密化される相
+    (系列で使われた相) が違うので分けて渡す。
+
+    :raises ValueError: ``cell_layers`` があるのに ``series_phase_names`` が無い / 裸の文字列
+    :raises TopasInputError: 層の相が ``series_phase_names`` に無い / ``layered_phase_names`` の相が
+        どの層にも属さない
+    """
+    if cell_layers is None:
+        return
+    if series_phase_names is None:
+        raise ValueError(
+            "cell_layers を系列に配るときは series_phase_names (系列で使いうる全相名のリスト) が必要です — "
+            "層の相はフレームの相集合へ絞って使うので、綴り違いを系列全体の相名に対してしか検出できません"
+        )
+    from ..autorietveld.cell_layers import check_phase_names
+    from ..errors import TopasInputError
+    from ..topas.cell_layers import layer_phase_problems
+
+    # 相名のリストの検査は層の phases と同じもの (裸の文字列・非文字列の要素を拒否)
+    allowed = check_phase_names("series_phase_names", series_phase_names)
+    required = None if layered_phase_names is None else check_phase_names(
+        "layered_phase_names", layered_phase_names
+    )
+    problems = layer_phase_problems(cell_layers, allowed, required)
+    if problems:
+        raise TopasInputError(
+            "cell_layers の指定を受け付けられません (系列の全相に対する検査) — " + "; ".join(problems)
+        )
+
+
+def check_phase_id_with_cell_layers(phase_id: "PhaseIdConfig | None", runner: object) -> None:
+    """新相の自動同定 (``phase_id``) と電池セルの層補正 (``cell_layers``) の併用を回す前に止める (#289)。
+
+    自動同定で入る相 (MP 由来の名前) は事前に層へ書けないので、併用すると系列の途中で相を試した瞬間に
+    `check_cell_layer_specs` が止まり、それまでのフレームの精密化が失われる (main でも同じ)。runner は
+    `make_runner` が ``_cell_layers`` を自己申告する (``_backend`` / ``_parallel_safe`` と同じ慣行)。
+
+    :raises ValueError: ``phase_id`` が有効で runner が ``cell_layers`` を持つ
+    """
+    if phase_id is None or not phase_id.enabled or getattr(runner, "_cell_layers", None) is None:
+        return
+    raise ValueError(
+        "phase_id (新相の自動同定) と cell_layers は併用できません — 自動で入る相はどの層にも属さず、"
+        "試行の時点で系列が止まります。出る相が分かっているなら初期相と層に書き、phase_id を外してください"
+    )
+
+
 def make_runner(
     *,
     backend: "str | None" = None,
@@ -1066,6 +1143,8 @@ def make_runner(
     background_peaks: "Sequence[BackgroundPeak]" = (),
     fixed_zero_deg: "float | None" = None,
     cell_layers: "CellLayerStack | None" = None,
+    series_phase_names: "Sequence[str] | None" = None,
+    layered_phase_names: "Sequence[str] | None" = None,
 ) -> Runner:
     """精密化エンジンを選べる runner ファクトリ (#249)。引数は `make_gsas_runner` と同じ + 系列で固定する量。
 
@@ -1088,11 +1167,18 @@ def make_runner(
       相の固定値 (選択配向・結晶子サイズ) は ``phases`` の `PhaseSpec` が運ぶ。**GSAS は未実装**なので
       ``backend="gsasii"`` で非空を渡すと**作る時点で拒否する** (フレームごとに止まらせない)
     - 電池セルの層 (``cell_layers``) も系列で固定する量: s₀ と µ をアンカーで決めた固定値にしたスタック
-      だけを受ける (`check_series_cell_layers`)。GSAS は未実装なので同じく作る時点で拒否する
+      だけを受ける (`check_series_cell_layers`)。GSAS は未実装なので同じく作る時点で拒否する。
+      **相の出入りする系列** (#289): 電極層には系列の全相を書いてよく、各フレームではそのフレームの
+      相集合にいる相だけを層に残す (`CellLayerStack.restricted_to`)。層の相の綴り違いはフレームごとには
+      検出できない (「このフレームにいないだけ」と区別できない) ので、``series_phase_names`` (系列で
+      使いうる全相名) に対して**作る時点で**検める。``cell_layers`` を渡すときは必須。
+      ``layered_phase_names`` (既定 = 全部) は層に属していなければならない相 (`check_series_layer_phases`)
 
     :raises UnknownBackendError: 未知のエンジン名 (既定へ黙って落とさない)
     :raises UnsupportedHistogramSpecError: GSAS で ``background_peaks`` / ``fixed_zero_deg`` を渡したとき
-    :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など)
+    :raises TypeError / ValueError: ``auto_freeze_minor_cells`` が閾値として不正 (真偽値など) /
+        ``cell_layers`` があるのに ``series_phase_names`` が無い
+    :raises TopasInputError: 層の相が ``series_phase_names`` に無い (綴り違い)
     """
     from ..autorietveld.backends import normalize_backend, resolve_backend, resolve_recipe_builder
     from ..autorietveld.stagepolicy import check_freeze_threshold
@@ -1121,7 +1207,22 @@ def make_runner(
         )
     run = resolve_backend(key)  # 未知名はここで UnknownBackendError
     build = resolve_recipe_builder(key)
+    # 光学系と放射源を 1 度だけ正規化する: 入口の箱の検査とフレームの HistogramSpec (下流は enum の同一性・
+    # 属性で透過/反射や TOF を判定する) が同じ値を見るように (文字列のまま渡ると前者は反射・後者は透過と読み、
+    # 放射源は `.is_tof` で落ちる)。
+    from ..autorietveld.model import Geometry, Radiation
+
+    geometry, radiation = Geometry(geometry), Radiation(radiation)
     check_series_cell_layers(cell_layers)
+    check_series_layer_phases(cell_layers, series_phase_names, layered_phase_names)
+    if cell_layers is not None:
+        # 光学系ごとの箱 (#295) も回す前に (反射の ±2 mm は光学系を知るここでしか掛けられない)。
+        from ..errors import TopasInputError
+        from ..topas.cell_layers import displacement_box_problem
+
+        box_problem = displacement_box_problem(cell_layers, geometry)
+        if box_problem:
+            raise TopasInputError(f"系列に配る cell_layers の {box_problem}")
 
     import tempfile
 
@@ -1132,8 +1233,11 @@ def make_runner(
         initial_fractions: "dict[str, float] | None" = None,
     ) -> AutoRietveldResult:
         with tempfile.TemporaryDirectory(prefix="m9-frame-") as tmp:
+            frame_fixed = fixed if cell_layers is None else {
+                **fixed, "cell_layers": cell_layers.restricted_to(p.phase_name for p in phases),
+            }
             hist = _frame_histogram(
-                frame, tmp, instrument_path, radiation, geometry, two_theta_limits, **fixed
+                frame, tmp, instrument_path, radiation, geometry, two_theta_limits, **frame_fixed
             )
             recipe_ = (
                 recipe
@@ -1151,6 +1255,8 @@ def make_runner(
     # 照合用の自己申告 (`make_gsas_runner` と同じ): 拘束は消費しない (無効な設定か None のみ)。
     runner._fr318_charge_constraint = charge_constraint  # type: ignore[attr-defined]
     runner._backend = key  # type: ignore[attr-defined]
+    # 自動同定との併用検査 (`check_phase_id_with_cell_layers`) が読む自己申告。
+    runner._cell_layers = cell_layers  # type: ignore[attr-defined]
     # 【フレーム並列してよい】 (#249): フレームごとに別の作業ディレクトリ (TemporaryDirectory) と
     #   別の tc.exe プロセスで回るので、独立な精密化を並列にしてよい (`insitu._parallel`)。
     runner._parallel_safe = True  # type: ignore[attr-defined]

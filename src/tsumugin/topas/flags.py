@@ -37,11 +37,13 @@ from dataclasses import replace
 from typing import Mapping, Sequence
 
 from ..autorietveld.model import (
+    PREFERRED_ORIENTATION_MAX_ORDER,
     SPHERICAL_HARMONIC_ORIGINS,
     RefinementStage,
     element_rank_labels,
 )
 from ..errors import TsumuginError
+from .instrument import toggle_tchz_declarations
 from .inp import (
     DEFAULT_SCALE,
     Param,
@@ -135,6 +137,7 @@ _TOF_WIDTH_NAMES = ("tofw1", "tofw2")
 
 #: 球面調和の既定次数 (GSAS 側 `engine._apply_stage` の `Pref.Ori.` 既定と揃える)。
 _PO_DEFAULT_ORDER = 4
+
 
 _PROFILE_NAMES = {"profile": ("u", "v", "w"), "profile_lorentzian": ("x", "y")}
 
@@ -330,19 +333,18 @@ def _toggle_profile_names(hist: TopasHistogram, keys: tuple[str, ...], enable: b
 
     ピーク形状の行は **``str`` ブロック内** = `PhaseHistogramTerms.peak_type` にある
     (xdd 直下だと TOPAS が解決できないため)。
+
+    **宣言 (マクロ引数の ``名前,``) だけを書き換える** (#291): ``w`` の値には幅² ≥ 0 の下限式
+    (`topas.instrument._tchz_gaussian_floor`) が付き、その式は u, v, z を名前で参照する。行の
+    全出現を置換すると式中の参照が ``!pku…`` に化けて INP が壊れる。
     """
     terms = dict(hist.phase_terms)
     for phase_name, term in terms.items():
         if not term.peak_type:
             continue
-        line = term.peak_type
-        for key in keys:
-            marker = f"pk{key}"
-            if enable:
-                line = line.replace(f"!{marker}", marker)
-            elif f"!{marker}" not in line:
-                line = line.replace(marker, f"!{marker}")
-        terms[phase_name] = term.with_updates(peak_type=line)
+        terms[phase_name] = term.with_updates(
+            peak_type=toggle_tchz_declarations(term.peak_type, keys, enable)
+        )
     return hist.with_updates(phase_terms=terms)
 
 
@@ -505,6 +507,14 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
             else:
                 bad(name, "true か 'isotropic' だけを読めます (GSAS は語彙外を黙って等方にします)")
         elif name == "preferred_orientation":
+            if _is_int(value) and value > PREFERRED_ORIENTATION_MAX_ORDER and value % 2 == 0:
+                bad(
+                    name,
+                    f"球面調和の次数 {value} は tc.exe が受け付けません (次数は {PREFERRED_ORIENTATION_MAX_ORDER} まで)。"
+                    " TOPAS 7 は 10 以上で異常終了します (実測: m-3m・m-3・4/mmm・6/mmm・-1 の"
+                    f" いずれも)。{PREFERRED_ORIENTATION_MAX_ORDER} 以下の偶数を指定してください",
+                )
+                continue
             if value is True or (_is_int(value) and value >= 2 and value % 2 == 0):
                 continue
             if value == 1 and _is_int(value):

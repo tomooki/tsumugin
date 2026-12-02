@@ -211,6 +211,10 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 **成果物**: TOPAS のフレームは `.gpx` ではなく**ディレクトリ** (INP/.out/results.txt) が
 **`frames[].project_path`** に残る (`gpx_path` は `""`)。MEM (`mem_density` 等) は `.gpx` を要求するので
 TOPAS のフレームには掛けられない — 掛けるなら同じフレームを GSAS-II で回す。
+**フレームごとの精密化後の構造と fit の図**は **`frames[].exported_cifs[相]`** (CIF) と
+**`frames[].fit_pattern_paths[i]`** (Ycalc と相ごとの寄与; 見出し付きタブ区切り) で受け取る (#294)。
+修復 (`repair_frames`) で置き換わったフレームは `repairs[].exported_cifs` / `repairs[].fit_pattern_paths`
+の方を見る (`frames[]` の同名欄は修復前の fit)。
 
 ### 1″. 系列で固定する量 (TOPAS 専用, #249)
 
@@ -301,6 +305,21 @@ LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm"
    (目付量・充填率・プリセット・`pore_fill`・`additives` は外す)
 3. そのスタックを `instrument.cell_layers` に入れて系列を回す。s₀ や µ をフレームごとに解き直す指定は
    error で止まる (変位は格子と、µ は相分率の変化と区別できなくなる)
+4. **相の出入りする系列** (#289, `anchored_sequential` で回す — `sequential_rietveld` は全フレームで
+   `initial_phases` を精密化するので相集合は変わらない): 電極層の `phases` には**系列に出てくる全相**を書く (例
+   `["mono", "cubic", "tetra"]`)。各フレームではそのフレームの相集合にいる相だけに補正が掛かる
+   (相集合ごとに `cell_layers` を書き分けない)。層に書いてよいのは `phases` ∪ `base_phases`
+   (`anchored_sequential`) / `initial_phases` (`sequential_rietveld`) の相、層に**必須**なのは実際に精密化される
+   相 (`anchor_table` が参照する相と `base_phases` / `initial_phases` の全相。`base_phases` を省くと catalog
+   全体が既定相集合 = 全相が必須)。綴り違い・置き忘れはどちらも回す前に error。**手順 1 の代表フレームの
+   `auto_rietveld` は単発なので層の相とフレームの相の完全一致を要求する** — そこではそのフレームの相だけを
+   層に書き、系列に配るスタックで全相に広げる (s₀・µ は層の相の書き方に依らないのでそのまま移せる)。相が抜けたフレームで層が空になっても µ は手順 2 の直接指定なので補正は変わらない。
+   **`phase_id` (新相の自動同定) とは併用できない** — 自動で入る相は層に書けない。出る相が分かっているなら
+   `initial_phases` と層に書いておく
+5. **変位の箱** (#295): `entry_displacement_mm` は透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す)、
+   反射で ±2 mm。窓の箔が回折計中心から
+   数 mm 上流にある透過セルは、**窓を最上流の層として書く** (窓を外して電極から書くと窓・電解液スペースの
+   吸収が積み重ねに入らない)
 
 ### 2. 新相自動同定を設定する
 
@@ -401,6 +420,29 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 - `anchor_table` を省略すると M9 単一アンカー fallback = 前方単一パス相当に縮退する。
 - 出力の `anchors` (確定アンカー) と `crossovers` (区間選定・onset・total_bic) を読み、相の出現/消失
   フレームと相数の変化が物理的に妥当かを確認する。以降の手順 4〜8 は前方パスと同じ結果 dict に適用できる。
+
+**bic は物理的にありえない相も採る → `anchor_config.admissibility: true` で相ごとの admissibility**
+(#290, **既定 OFF** — 実系列での検証を経て既定を決める)。BIC は残差を雑音と仮定するので、背景の合わせ
+残しを幅と位置が自由な追加相が吸うと大きな尤度利得が出る (罰則の調整では直らない — #210)。実系列
+(放射光 operando 180 フレーム) では 36 フレームで「結晶子 1–3 nm で 20–60 wt% の相」「格子が出発値から
+~10% 暴走した相」「2 wt% で有意でない相」を含むパスが BIC で勝った。ON にすると各候補フレームを比較の
+前に検め、非許容な経路は許容な経路がある限り勝てない (候補は (失敗の数, 非許容の数) → bic の順で選ぶ):
+
+| `anchor_config` のキー | 既定 | 意味 |
+|---|---|---|
+| `admissibility` | false | true で下の条件を掛ける。false は旧挙動とビット同一 |
+| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`fixed_crystallite_size_nm` で固定した相は判定しない)。真の 5 nm 未満のナノ相も落ちるので、その系は下限を下げ根拠を報告に書く |
+| `max_cell_drift` | 0.05 | 格子長 a,b,c が軸ごとに区間を挟むアンカーの値の範囲 ±5% に入る (**分率**で書く) |
+| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の争点の相 (両アンカーに共通でない相) が > 1 wt% かつ > 3·esd。`min_weight_fraction` は **wt% 基準 (Scale ではない)** で**分率**で書く (0.01 = 1 wt%) |
+| `require_frame_validity` | false | `validity_passed` も課す (#210) |
+
+- 不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`; `size:<相>=…` / `cell_drift:<相>.a=…` /
+  `insignificant:<相>=…` / `validity_failed`)。`crossovers[].admissibility` = `"kept"` / `"unconverged"`。
+- **`frames[i].inadmissible` が空でないフレームは「収束せず」** (採用経路で条件を満たさない fit; アンカー
+  フレーム自身も検める)。そのフレームの相集合・相分率を結論に使わない — `parametric_fit` の転移推定
+  (`fraction_series` / `cell_series`) はこのフレームを除く。連続して出るなら相集合/アンカーを見直す。
+- admissibility は経路の**選択と印**だけを変え、fit そのものは変えない。真の相でも発散した fit (サイズが
+  1 nm クランプ・mustrain 負) は非許容になる — 対処は閾値でなくレシピ/出発値。
 
 **bic でも偽相が残るときは結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは
 罰するが、**増えた相の構造が物理的に有り得るか**は見ない。転移域で新相のセルが崩壊したまま僅差で

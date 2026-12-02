@@ -60,6 +60,50 @@ def test_nonstandard_setting_is_preserved():
     assert to_topas_spacegroup("P 21/n", 14) == "P21/n"
 
 
+# ---------------- 原点の選択が 2 通りある空間群 (#293) ----------------
+# TOPAS は記号だけなら原点 1、``:2`` で原点 2 と読む。``:1`` は tc.exe が異常終了する (24 群で実測)。
+
+_FD3M_ORIGIN2_OPS = ("x, y, z", "-x, -y, -z")
+_FD3M_ORIGIN1_OPS = ("x, y, z", "-x+1/4, -y+1/4, -z+1/4")
+
+
+@pytest.mark.parametrize(
+    ("hm", "it", "symops", "expected"),
+    [
+        ("F d -3 m :1", 227, (), "Fd-3m"),  # :1 は TOPAS の既定 (原点 1) — 接尾辞を落とす
+        ("F d -3 m :2", 227, (), "Fd-3m:2"),
+        ("F d -3 m Z", 227, (), "Fd-3m:2"),  # ICSD の原点 2
+        ("F d -3 m", 227, _FD3M_ORIGIN2_OPS, "Fd-3m:2"),  # ループが原点 2 → 明示する
+        ("F d -3 m", 227, _FD3M_ORIGIN1_OPS, "Fd-3m"),
+        ("C c c e :1", 68, (), "Ccca"),  # TOPAS は Ccce を受け付けない (実測)
+        ("C c c a :2", 68, (), "Ccca:2"),
+        (None, 227, _FD3M_ORIGIN2_OPS, "227:2"),
+    ],
+)
+def test_origin_choice_is_made_explicit_for_topas(hm, it, symops, expected):
+    assert to_topas_spacegroup(hm, it, symops=symops) == expected
+
+
+def test_origin_choice_without_setting_or_symops_is_refused():
+    """★#293 (a): 原点 2 の座標を TOPAS が原点 1 として読み、禁制 222 が計算に出ていた — 止める。"""
+    from tsumugin.errors import OriginChoiceError
+
+    with pytest.raises(OriginChoiceError):
+        to_topas_spacegroup("F d -3 m", 227, symops=())
+    with pytest.raises(OriginChoiceError):
+        to_topas_spacegroup("F d -3 m", 227)  # 対称操作を渡さない呼び手も同じ (既定は「無い」)
+
+
+def test_phase_carries_the_explicit_origin_choice():
+    """`structure_to_topas_phase` の ``space_group`` も同じ判定を通る (CIF のループから)。"""
+    si = _structure(
+        a=5.431, b=5.431, c=5.431, spacegroup_hm="F d -3 m", it_number=227,
+        atoms=(Atom(label="Si", type_symbol="Si", x=0.125, y=0.125, z=0.125, occ=1.0, uiso=0.005),),
+        symops=_FD3M_ORIGIN2_OPS,
+    )
+    assert structure_to_topas_phase(si, "Si").space_group == "Fd-3m:2"
+
+
 # ---------------- 元素/散乱種 ----------------
 
 
@@ -577,3 +621,19 @@ def test_position_groups_refuse_members_tied_differently():
     assert build("A", "B").position_groups == (("A", "B"),)
     with pytest.raises(InvalidPhaseSpecError, match="結束"):
         build("A", "C")
+
+
+def test_builtin_si_standard_is_written_in_origin_2():
+    """分解能標準 Si の参照 CIF (#293): TOPAS には ``Fd-3m:2`` を渡す (原点 2 の座標)。"""
+    import tempfile
+    from pathlib import Path
+
+    from tsumugin.autorietveld.cif_normalize import read_structure_cif
+    from tsumugin.autorietveld.resolution import standard_reference_cif
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "Si.cif"
+        path.write_text(standard_reference_cif("Si"), encoding="utf-8")
+        st = read_structure_cif(path)
+    assert to_topas_spacegroup(st.spacegroup_hm, st.it_number, symops=st.symops) == "Fd-3m:2"
+    assert (st.atoms[0].x, st.atoms[0].y, st.atoms[0].z) == (0.125, 0.125, 0.125)

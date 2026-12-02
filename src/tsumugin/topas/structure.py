@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NoReturn, Sequence
 
 from .inp import Param, TopasPhase, TopasSite, _group_prm_plan
 from .symmetry import site_coord_classes, snap_to_special_position
@@ -44,7 +44,9 @@ _ANGLE_KEYS = ("al", "be", "ga")
 _CIF_ION = re.compile(r"^([A-Za-z]{1,2})(\d*)([+-])$")
 
 
-def to_topas_spacegroup(hm_symbol: "str | None", it_number: "int | None") -> str:
+def to_topas_spacegroup(
+    hm_symbol: "str | None", it_number: "int | None", *, symops: "Sequence[str]" = ()
+) -> str:
     """空間群を TOPAS の ``space_group`` 値へ写像する。
 
     TOPAS は**空白を除いた H-M 記号** (``Pnma`` / ``Fm-3m`` / ``P21/n``) と **IT 番号**
@@ -52,9 +54,23 @@ def to_topas_spacegroup(hm_symbol: "str | None", it_number: "int | None") -> str
     **非標準セッティングを保つ**ため — 番号だけを渡すと ``P21/n`` が標準の ``P21/c`` として
     生成され、原子座標と対称操作が食い違って消滅則が崩れる (M9 Jana→CIF の教訓と同型)。
 
+    **原点の選択が 2 通りある群 (Fd-3m 等) は設定を必ず明示する** (#293): TOPAS は記号だけなら
+    原点 1 と読むので、原点 2 の座標が**警告なしに別の構造**になっていた (Si で禁制 222 が計算に
+    出て Rwp 10.67 → 19.96%)。原点 1 は接尾辞なし (TOPAS は ``:1`` で異常終了する, 実測)、
+    原点 2 は ``:2`` を書く。設定は `origin_choice.resolve_origin_choice` が記号の接尾辞か
+    CIF の対称操作ループから決める。
+
+    :param symops: **CIF 自身の**対称操作 (``Sg/`` から補完したものではない)。既定は「無い」。
     :raises ValueError: 記号も番号も無いとき。**黙って P1 に落とさない** — 対称性の
         取り違えは Rwp に現れないまま構造を壊すため、ここで気づかせる。
+    :raises OriginChoiceError: 原点が 2 通りの群で設定を決められないとき (``ValueError`` の子)
     """
+    from ..origin_choice import resolve_origin_choice
+
+    if (hm_symbol and hm_symbol.strip()) or it_number is not None:
+        origin = resolve_origin_choice(hm_symbol, it_number, symops)
+        if origin.choice is not None:
+            return origin.base + (":2" if origin.choice == 2 else "")
     if hm_symbol:
         collapsed = re.sub(r"\s+", "", hm_symbol).strip()
         if collapsed:
@@ -518,6 +534,7 @@ def structure_to_topas_phase(
     spec: "PhaseSpec | None" = None,
     ionic_scattering: bool = False,
     symops: "tuple[str, ...] | None" = None,
+    space_group: "str | None" = None,
 ) -> TopasPhase:
     """`Structure` を `TopasPhase` へ写像する。
 
@@ -529,6 +546,9 @@ def structure_to_topas_phase(
     :param symops: 対称操作の上書き。CIF が対称操作を持たないとき、呼び出し側 (engine) が
         TOPAS の ``Sg/`` から補完したものを渡す。**本関数自体は純粋なまま**にするため、
         tc.exe を起動する補完はここでは行わない (`topas.symmetry.ensure_symops` の責務)。
+    :param space_group: TOPAS の ``space_group`` 値。``symops`` を補完した呼び手 (engine) は
+        **その補完に使った値**を渡す — INP の空間群と ``Sg/`` の対称操作を 1 つの判定から取る (#293)。
+        省略時は CIF から `to_topas_spacegroup` で決める。
     :raises DuplicateAtomLabelError: 原子ラベルが重複しているとき。共有 ``prm`` 名が衝突して
         **別サイトが黙って結合される**ため、ここで弾く。GSAS 経路と同じ検査・同じ例外
         (`autorietveld.model.check_unique_atom_labels`; `InvalidPhaseSpecError` の子)。
@@ -570,7 +590,11 @@ def structure_to_topas_phase(
 
     phase = TopasPhase(
         phase_name=phase_name,
-        space_group=to_topas_spacegroup(structure.spacegroup_hm, structure.it_number),
+        space_group=space_group
+        if space_group is not None
+        else to_topas_spacegroup(
+            structure.spacegroup_hm, structure.it_number, symops=structure.symops
+        ),
         cell=cell,
         sites=sites,
         free_cell_keys=free_cell_keys,

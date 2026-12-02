@@ -108,6 +108,13 @@ def simulate_pattern(
     refine_prm.write_text(_instprm_text(spec, sh_l=spec["sh_l"], ka2_ratio=spec["ka2_ratio"], zero=0.0),
                           encoding="utf-8")
 
+    # 原点の選択が 2 通りの群で GSAS が黙って別の構造を作る CIF は止める (#293)。真値の模様が
+    # 精密化側 (`snap_for_gsas` が同じ検査) と別の構造から作られるのを防ぐ。GSAS の project を
+    # 作る前に検める (止めたときに半端な .sim.gpx を残さない)。
+    from ..autorietveld.special_positions import check_gsas_cif
+
+    for p in phases:
+        check_gsas_cif(p.cif_path)
     gpx = G2sc.G2Project(newgpx=str(out / f"{stem}.sim.gpx"))
     g2phases = [gpx.add_phase(p.cif_path, phasename=p.phase_name, fmthint="CIF") for p in phases]
     start, stop, step = spec["tth"]

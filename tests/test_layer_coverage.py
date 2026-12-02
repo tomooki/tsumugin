@@ -122,6 +122,13 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "`autorietveld.engine.posthoc_shift_esd` (P0 §1.2) も ② に出さない — ③ の収束確認は既存の "
         "`convergence_verdict`・マルチスタートが担う。設計は `docs/design/fit-then-judge/p15-architecture.md`",
     ),
+    "TOPAS run_topas_rietveld(export_cif_dir=)": (
+        UNEXPOSED,
+        "**意図的な非露出** (#294): 精密化後の CIF は ② では常に成果物 (`project_path`) の中へ書かれ、"
+        "`exported_cifs` に載る (保存しない解析では書かない)。`export_cif_dir` は GSAS 経路と同じ名前の "
+        "① の書き出し先の上書きで、② は GSAS 経路でもこれを渡さない — 置き場所を ③ が選ぶ必要が無い "
+        "(成果物は `gpx_dir` で置き場所を選べる)",
+    ),
     "recipe axes (build_recipe の opt-in 軸)": (
         UNEXPOSED,
         "**意図的な非露出**: `build_recipe(profile_granularity=, background_escalation=)` は "
@@ -362,6 +369,10 @@ PACKAGE_COVERAGE: dict[str, str] = {
         FOUNDATIONAL,
         "サイト対称の射影・自由軸判定 (純 numpy)。GSAS/TOPAS の両経路が CIF を読む前に内部適用",
     ),
+    "origin_choice": (
+        FOUNDATIONAL,
+        "原点の選択が 2 通りある空間群の設定判定 (#293)。GSAS/TOPAS の両経路が CIF を読む前に内部適用",
+    ),
 }
 
 
@@ -532,11 +543,20 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "同じく ② には加工後の `claims` として出る。点ごとの配列は境界を跨がせない (§4.5)",
     ),
     "exported_cifs": (
-        UNEXPOSED,
-        "意図的 (fit-then-judge P1a): `run_auto_rietveld(export_cif_dir=)` を ② はまだ渡さないので"
-        "常に空。P1-1A の結晶化学検査器は書き出した CIF を使わず、入力 CIF に精密化後の値を"
-        "差し込んで組む (`claims.chemistry`) ので、③ が単独で呼ぶ用途はまだ無い"
-        "(docs/design/fit-then-judge/p1-1a-architecture.md §5)",
+        "exported_cifs",
+        "精密化後の構造 (相名 → CIF パス, #294)。TOPAS 経路は成果物 (`project_path`) の中へ常に書く"
+        " — 系列の各フレームの構造を CIF で受け取る唯一の経路。GSAS 経路は `export_cif_dir` を "
+        "② が渡さないので空 (P1-1A の結晶化学検査器は入力 CIF に精密化値を差し込んで組む)",
+    ),
+    "phase_profile": (
+        "phase_profile",
+        "相ごとの装置プロファイル U,V,W,X,Y (GSAS の語彙と単位, #294, TOPAS のみ)。TOPAS は TCHZ を"
+        "相ごとに持つので、相で値が違うときは `hist_profile` に U..Y が載らずここにしか無い",
+    ),
+    "fit_pattern_paths": (
+        "fit_pattern_paths",
+        "計算パターン (Ycalc と相ごとの寄与) のファイル (ヒストグラム順, #294, TOPAS のみ)。fit の図"
+        "(観測・計算・差・相ごとの分解) を ③ が .out の再評価なしに作るためのハンドル",
     ),
     "phase_integrated_intensity": (
         "phase_integrated_intensity",
@@ -857,6 +877,25 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "backend",
         "このフレームを実際に精密化したエンジン (#249)。系列の途中でエンジンが混ざっていないか "
         "(混ざると Rwp/BIC を比べられない) を ③ が検算する",
+    ),
+    "exported_cifs": (
+        "exported_cifs",
+        "このフレームの精密化後の構造 (相名 → CIF パス, #294)。下流は CIF を期待する — 系列の"
+        "各フレームの構造を受け取る経路",
+    ),
+    "fit_pattern_paths": (
+        "fit_pattern_paths",
+        "このフレームの計算パターン (Ycalc と相ごとの寄与, #294)。フレームの fit の図を作る",
+    ),
+    "crystallite_size_nm": (
+        "crystallite_size_nm",
+        "相名→結晶子サイズ [nm] (#290; M10 のみ)。admissibility のサイズ下限の入力 — ③ が「なぜ非許容か」を "
+        "数値で検算する",
+    ),
+    "inadmissible": (
+        "inadmissible",
+        "M10 admissibility (#290) で満たさなかった条件。**非空 = 「収束せず」** — ③ はそのフレームの "
+        "相集合・相分率を結論に使わない (既定 OFF と M9 逐次では常に空)",
     ),
     # --- 未露出 (宣言することで「忘れた」ではなく「既知の穴」であることを示す) ---
     "n_obs": (
@@ -1779,7 +1818,31 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
     "anchor_config.max_workers": (
         BASIS_FREE, "独立な精密化を並列に回す本数 (int, #249; TOPAS の runner だけ)。相分率ではない"
     ),
+    "anchor_config.admissibility": (
+        BASIS_FREE, "相ごとの admissibility を掛けるか (bool, #290; 既定 OFF)。スイッチであり相分率ではない"
+    ),
+    "anchor_config.min_crystallite_size_nm": (
+        BASIS_FREE, "結晶子サイズの下限 [nm] (#290)。長さであり相分率と比較しない"
+    ),
+    "anchor_config.max_cell_drift": (
+        BASIS_FREE, "格子長の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの上限 (#290)。格子の比"
+    ),
+    "anchor_config.min_weight_fraction": (
+        "weight",
+        "① `insitu.anchor.admissibility.frame_inadmissibility` が `phase_weight_fractions` (**wt%**) "
+        "と比較する争点の相の下限 (#290)。Scale ではない — 問いは「その相が試料に有意な量あるか」で、"
+        "Issue #290 の基準も wt% で書かれている。重量分率を持たない相は判定しない",
+    ),
+    "anchor_config.significance_sigma": (
+        BASIS_FREE, "争点の相に要する wt > k·esd の k (#290)。esd の倍数であり閾値の分率ではない"
+    ),
+    "anchor_config.require_frame_validity": (
+        BASIS_FREE, "フレームの validity_passed を admissibility に含めるか (bool, #210)。相分率ではない"
+    ),
 }
+
+#: 宣言した basis → ② docstring / ③ 文書で basis を名乗るときの語 (同じ行に現れること)。
+_BASIS_LABEL = {"scale": "Scale", "weight": "wt%"}
 
 #: spec 名 → (spec dict を受ける変数名, その dict からキーを**読む** ② 関数群)。手組み spec 用の
 #: AST 発見網 (`instrument` は dataclass ではなく ② が個別に `.get` するキーの集合)。
@@ -1929,9 +1992,10 @@ def test_basis_dependent_spec_inputs_are_labelled_in_the_layer2_docstring(key):
         f"{key}: ② の docstring ({sorted(docs)}) がこのキーを説明していない — "
         f"③ は ② の docstring しか仕様書を持たない"
     )
-    labelled = [n for n, d in describing.items() if "Scale" in d]
+    label = _BASIS_LABEL[SPEC_INPUT_BASIS[key][0]]
+    labelled = [n for n, d in describing.items() if label in d]
     assert labelled, (
-        f"{key}: {sorted(describing)} の docstring が basis (Scale) を label していない — "
+        f"{key}: {sorted(describing)} の docstring が basis ({label}) を label していない — "
         f"③ は wt% だと思って閾値を決める (出版値は wt% だと ① の model.py と ③ skill が教える)"
     )
 
@@ -1954,9 +2018,10 @@ def test_basis_dependent_spec_inputs_are_labelled_in_every_layer3_doc(key, doc):
     _spec, name = key.split(".", 1)
     text = doc.read_text(encoding="utf-8")
     assert name in text, f"{doc}: {name} に言及していない (③ はこのツマミを知らない)"
-    hits = [line for line in text.splitlines() if name in line and "Scale" in line]
+    label = _BASIS_LABEL[SPEC_INPUT_BASIS[key][0]]
+    hits = [line for line in text.splitlines() if name in line and label in line]
     assert hits, (
-        f"{doc}: {name} の basis (Scale) を label している行が無い。"
+        f"{doc}: {name} の basis ({label}) を label している行が無い。"
         f"③ は同じ文書で「出版値は wt%」と教わっているため、label が無い閾値は wt% だと解釈する "
         f"— 実測 Scale{{tetra .25}} = wt%{{tetra .135}} で 0.15 という指定は**答えが割れる**"
     )

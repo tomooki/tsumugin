@@ -629,10 +629,17 @@ def repair_frames(
         if runner is not None:
             run = runner
         elif instrument is not None:
-            run = _runner_from_instrument(instrument, frame_specs, limits)
+            run = _runner_from_instrument(
+                instrument, frame_specs, limits,
+                # 層に書いてよい相 = 入力の全相 (anchored_sequential と同じ層の書き方を受ける)、
+                # 層に必須の相 = 系列で実際に精密化される相 (未使用の候補相で修復を止めない; #289)
+                series_phase_names=sorted(known), layered_phase_names=sorted(used),
+            )
         else:
             run = _default_gsas_runner(SequentialConfig(two_theta_limits=limits))
-    except (ValueError, TypeError, KeyError, IndexError) as exc:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        # AttributeError も (sequential_rietveld / anchored_sequential と同じ F-final-1 安全網): instrument の
+        # 入れ子のゴミは `.get`/`.items` で AttributeError になる — ② は例外を送出しない。
         return {"error": str(exc), "error_type": type(exc).__name__}
     # 【系列と同じエンジンで修復する (#249)】: 採否は rwp_before (系列のエンジン) と rwp_after
     #   (runner のエンジン) の比較なので、エンジンが違うと判断が無効になる。GSAS を起こす前に止める。
@@ -700,6 +707,9 @@ def repair_frames(
                 #   `result["frames"][i]["gpx_path"]` (修復前) ではなくこちらを見る。"" = 未保存。
                 "gpx_path": str(r.gpx_path),
                 "project_path": str(r.project_path),  # TOPAS で修復したとき (#249)
+                # 修復後の fit の構造と計算パターン (#294) — フレームの同名欄は修復前の fit
+                "exported_cifs": dict(r.exported_cifs),
+                "fit_pattern_paths": list(r.fit_pattern_paths),
             }
             for r in report.repairs
         ],
