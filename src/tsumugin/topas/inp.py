@@ -51,6 +51,17 @@ _INDENT_PHASE = "      "
 DEFAULT_SCALE = 1e-4
 
 
+#: 証人用の再評価 (`TopasDocument.witness_dump`) が書く点ごとのファイルと、その行の印。
+WITNESS_FIT_FILE = "witness_fit_h0.txt"
+WITNESS_FIT_TAG = "fit"
+WITNESS_REFLECTION_TAG = "refl"
+
+
+def witness_reflection_file(phase_index: int) -> str:
+    """証人用の再評価で ``phase_index`` 番目の相の反射位置を書くファイル名。"""
+    return f"witness_refl_{int(phase_index)}.txt"
+
+
 def scale_param_name(phase_name: str, index: int) -> str:
     """相 ``phase_name`` × ヒストグラム ``index`` の ``scale`` のパラメータ名。
 
@@ -752,6 +763,12 @@ class TopasDocument:
     fixed_cell_displacements: frozenset[str] = frozenset()
     """``cell_displacement`` 段でも解放しない入射面の変位 s₀ の名前 (``refine_displacement=False`` =
     系列で固定する量, `topas.cell_layers.apply_cell_layers`)。"""
+    witness_dump: bool = False
+    """設定時、**先頭ヒストグラム**の点ごとの (x, Yobs, Ycalc, σ) を :data:`WITNESS_FIT_FILE` へ、
+    各相の計算反射の位置 ``Xo`` を :func:`witness_reflection_file` へ書き出す
+    (`engine._witness_evaluation`: 相集合の完全性の証人の入力)。**段の INP には付けない** —
+    ``phase_out`` は以降の ``Out`` の書き先を奪うので、採用状態を ``iters 0`` で評価し直す
+    別の INP にだけ付ける。"""
     carried_values: Mapping[str, float] = field(default_factory=dict)
     """**直前に受理した段までの精密化値** (TOPAS のパラメータ名 → 値, #218)。
 
@@ -1002,6 +1019,15 @@ class TopasDocument:
                 lines.extend(self._structure_out_lines(phase, shared))
         lines.extend(f"{_INDENT_PHASE}{extra}" for extra in terms.extras)
         lines.extend(f"{_INDENT_PHASE}{extra}" for extra in phase.extras)
+        if self.witness_dump and index == 0:
+            # 【str の最後に置く】: ``phase_out`` は以降の ``Out(...)`` の書き先も切り替える
+            #   (実測: 後続の wt_frac 等が反射ファイルへ流れた)。この相の Out を先に済ませ、
+            #   後続の相の Out が混ざっても拾わないよう、レコードに ``refl`` の印を付ける。
+            k = self.phases.index(phase)
+            lines.append(
+                f'{_INDENT_PHASE}phase_out "{witness_reflection_file(k)}" load out_record '
+                f'out_fmt out_eqn {{ "{WITNESS_REFLECTION_TAG}\\t%.6f\\n" = Xo; }}'
+            )
         return lines
 
     def _structure_out_lines(
@@ -1179,6 +1205,15 @@ class TopasDocument:
             lines.append(f"{_INDENT_HIST}bkg {prefix}{coeffs}")
         lines.extend(f"{_INDENT_HIST}{extra}" for extra in hist.extras)
         lines.extend(self._results_block(index))
+        if self.witness_dump and index == 0:
+            # 点ごとの (x, Yobs, Ycalc, σ, 重み)。印 ``fit`` の行だけを読む (後続の Out が混ざりうる)。
+            # 重みは TOPAS 自身の ``Get(weighting)``: ``exclude`` の点も Ycalc = 0 で書かれ、
+            # 除外は指定より半ステップ広い (実測) ので、Python 側で境界を再現せずこれで切る。
+            lines.append(
+                f'{_INDENT_HIST}xdd_out "{WITNESS_FIT_FILE}" load out_record out_fmt out_eqn '
+                f'{{ "{WITNESS_FIT_TAG}\\t%.6f" = X; "\\t%.8g" = Yobs; "\\t%.8g" = Ycalc; '
+                f'"\\t%.8g" = SigmaYobs; "\\t%.10g\\n" = Get(weighting); }}'
+            )
         for phase in self.phases:
             lines.append("")
             terms = hist.phase_terms.get(phase.phase_name, PhaseHistogramTerms())

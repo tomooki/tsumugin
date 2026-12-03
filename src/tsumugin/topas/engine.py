@@ -84,6 +84,7 @@ from .inp import (
 from .instrument import (
     check_histogram_specs_supported,
     histogram_to_topas,
+    read_instrument,
     tchz_gaussian_width_sq_min,
     tchz_values,
     tchz_width_sq_tolerance,
@@ -99,6 +100,7 @@ from .result_export import (
     collect_pattern_outputs,
     discard_pattern_outputs,
     export_refined_cifs,
+    is_fixed_zero_line,
     is_own_output,
     profile_maps,
     source_symops,
@@ -109,6 +111,7 @@ from .structure import (
     check_phase_spec_supported,
     structure_to_topas_phase,
 )
+from .witness import WitnessInputs, witness_inputs_from_files
 
 __all__ = ["run_topas_rietveld"]
 
@@ -802,6 +805,23 @@ def run_topas_rietveld(
         final_gof = next(
             (s.gof for s in reversed(stage_results) if not s.reverted), float("inf")
         )
+        # 【相集合の完全性の証人の入力】 (2026-12-02): 以前は残差・反射・幅のどれも埋めず、
+        #   ``phase_set_completeness`` が常に unevaluated = 出版値が常に空だった。
+        #   成果物の保存より前に回す (再評価の INP/出力もプロジェクトに残す)。
+        witness = _witness_evaluation(doc, work, histograms, final_rwp, timeout=timeout)
+        if witness.warning:
+            unsupported_warnings.append(f"相集合の完全性の証人: {witness.warning}")
+        if ledger is not None and (witness.warning or witness.two_theta):
+            ledger.append(
+                "m12_topas_witness",
+                {
+                    "n_points": len(witness.two_theta),
+                    "n_reflections": None if witness.reflections is None else len(witness.reflections),
+                    "has_fwhm": bool(witness.fwhm),
+                    "warning": witness.warning,
+                    "backend": _BACKEND,
+                },
+            )
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
@@ -895,6 +915,11 @@ def run_topas_rietveld(
                 extra_checks=_gaussian_width_checks(doc),
             ),
             n_obs=_count_observations(histograms, work),
+            residual_two_theta=witness.two_theta,
+            residual_intensity=witness.residual,
+            residual_sigma=witness.sigma,
+            residual_fwhm=witness.fwhm,
+            reflection_two_theta=witness.reflections,
             phase_fractions=phase_fractions,
             phase_weight_fractions=weight_fractions,
             phase_weight_fraction_esd=weight_fraction_esd,
@@ -1009,6 +1034,73 @@ def _drop_stale_exports(project: str, *, keep: "set[str]") -> None:
 _PO_EXPANDED_LINE = re.compile(
     r"PO_Spherical_Harmonics\(\s*\w+\s*,\s*(\d+)\s+load\s+sh_Cij_prm\s*\{(.*?)\}\s*\)"
 )
+
+
+#: 証人用の再評価が書く結果ファイル (段の ``results.txt`` を上書きしない)。
+_WITNESS_RESULTS = "witness_results.txt"
+
+
+def _witness_evaluation(
+    doc: TopasDocument,
+    work: Path,
+    histograms: Sequence[HistogramSpec],
+    final_rwp: float,
+    *,
+    timeout: float,
+) -> WitnessInputs:
+    """採用状態を ``iters 0`` で評価し直し、相集合の完全性の証人の入力を作る (`topas.witness`)。
+
+    **段の INP には何も足さない** — ``phase_out`` は以降の ``Out`` の書き先を奪う (実測) ので、
+    段の Rwp・母数は構成的に変わらない。証人は単一ヒストグラムの 2θ (CW) だけを見る
+    (`claims.requests._phase_set_witness` は joint を ``multiple_histograms`` で未評価にする)
+    ので、joint・TOF・全段失敗では回さない (空の入力 = 従来どおり未評価)。
+    """
+    if len(histograms) != 1 or not doc.histograms or doc.histograms[0].is_tof:
+        return WitnessInputs()
+    if not math.isfinite(final_rwp):
+        return WitnessInputs()
+    instrument = read_instrument(histograms[0].instrument_path)
+    if instrument.lam1 is None:
+        return WitnessInputs()
+    evaluation = doc.with_updates(
+        max_iterations=0, do_errors=False, results_path=_WITNESS_RESULTS, witness_dump=True
+    )
+    text = evaluation.render()
+    # 【位置の補正はゼロ点だけを足せる】: ``Xo`` は素の Bragg 角なので反射位置にゼロ点を足す。
+    #   それ以外の ``th2_offset`` (電池セル層の入射面変位など 2θ 依存の補正) は反射ごとの位置を
+    #   ここで再現できない — 除外域がずれて合っているピークを欠落相と読むより、未評価にする。
+    blocks = text.split("\nxdd ")
+    first_xdd = blocks[1] if len(blocks) > 1 else ""
+    other = [
+        line.strip() for line in first_xdd.splitlines()
+        if "th2_offset" in line
+        and not re.fullmatch(r"th2_offset = ze0;", line.strip())
+        and not is_fixed_zero_line(line)
+    ]
+    if other:
+        return WitnessInputs(
+            warning="ゼロ点以外の 2θ 位置補正 (th2_offset) があり反射位置を再現できないため評価しません: "
+            + "; ".join(other)[:160]
+        )
+    zero = float(profile_maps(doc, "")[0][0].get("Zero", 0.0))
+    try:
+        run_tc(
+            text, workdir=work, basename="witness",
+            results_name=_WITNESS_RESULTS, timeout=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない (理由は警告へ)
+        return WitnessInputs(warning=f"証人用の再評価に失敗しました: {type(exc).__name__}: {exc}"[:240])
+    hist = doc.histograms[0]
+    return witness_inputs_from_files(
+        work,
+        doc,
+        reported_rwp=final_rwp,
+        two_theta_limits=hist.two_theta_limits,
+        excluded_regions=hist.excluded_regions,
+        lam1=float(instrument.lam1),
+        lam2=instrument.lam2,
+        zero_shift=zero,
+    )
 
 
 def _series_fixed_values(doc: TopasDocument) -> "tuple[dict, dict]":

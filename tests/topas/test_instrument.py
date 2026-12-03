@@ -15,6 +15,7 @@ import pytest
 
 from tsumugin.topas import instrument as inst
 from tsumugin.autorietveld.model import Geometry, HistogramSpec, Radiation
+from tsumugin.errors import TopasInputError
 from tsumugin.topas.instrument import (
     histogram_to_topas,
     read_instrument,
@@ -25,7 +26,7 @@ from tsumugin.topas.instrument import (
 _INSTPRM_XRAY = (
     "#GSAS-II instrument parameter file\n"
     "Type:PXC\nBank:1.0\nLam1:1.540500\nLam2:1.544300\nI(L2)/I(L1):0.5\n"
-    "Zero:0.0125\nU:2.0\nV:-2.0\nW:5.0\nX:0.0\nY:0.5\n"
+    "Zero:0.0125\nPolariz.:0.7\nAzimuth:0.0\nU:2.0\nV:-2.0\nW:5.0\nX:0.0\nY:0.5\n"
 )
 _INSTPRM_TOF = (
     "#GSAS-II instrument parameter file\n"
@@ -474,15 +475,136 @@ def test_cw_neutron_gets_the_lorentz_factor(tmp_path):
     assert "LP_Factor(" not in joined  # X 線の偏光項は入れない
 
 
-def test_xray_keeps_the_polarised_lp_factor(tmp_path):
-    prm = tmp_path / "i.instprm"
-    prm.write_text(_INSTPRM_XRAY, encoding="utf-8")
-    spec = HistogramSpec(
+def _lab_spec(tmp_path, body: str, name: str = "i.instprm") -> HistogramSpec:
+    prm = tmp_path / name
+    prm.write_text(body, encoding="utf-8")
+    return HistogramSpec(
         data_path=str(_xye_source(tmp_path)), instrument_path=str(prm),
         radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
     )
-    joined = "\n".join(histogram_to_topas(spec, workdir=tmp_path, seed_profile=False).preamble)
-    assert "LP_Factor(26.4)" in joined and "Lorentz_Factor" not in joined
+
+
+def _lab_instprm(polariz: "float | None", azimuth: "float | None" = None) -> str:
+    lines = ["#GSAS-II instrument parameter file", "Type:PXC", "Bank:1.0",
+             "Lam1:1.540500", "Lam2:1.544300", "I(L2)/I(L1):0.5", "Zero:0.0"]
+    if polariz is not None:
+        lines.append(f"Polariz.:{polariz!r}")
+    if azimuth is not None:
+        lines.append(f"Azimuth:{azimuth!r}")
+    lines += ["U:2.0", "V:-2.0", "W:5.0", "X:0.0", "Y:0.5"]
+    return "\n".join(lines) + "\n"
+
+
+def _lp_angle(preamble: "tuple[str, ...]") -> float:
+    found = [re.fullmatch(r"LP_Factor\(([-0-9.eE]+)\)", line.strip()) for line in preamble]
+    angles = [float(m.group(1)) for m in found if m]
+    assert len(angles) == 1, f"LP_Factor が 1 行でない: {preamble}"
+    return angles[0]
+
+
+def _gsas_polarization(polariz: float, two_theta: float, azimuth: float = 0.0) -> float:
+    """GSAS-II ``GSASIIpwd.Polarization`` の式 (strMath が強度に掛けるもの) をそのまま写す。"""
+    cazm = math.cos(math.radians(azimuth)) ** 2
+    sazm = math.sin(math.radians(azimuth)) ** 2
+    c2t = math.cos(math.radians(two_theta)) ** 2
+    return ((1 - polariz) * cazm + polariz * sazm) * c2t + (1 - polariz) * sazm + polariz * cazm
+
+
+@pytest.mark.parametrize(
+    ("polariz", "azimuth"),
+    [(0.5, None), (0.7, None), (0.64, 0.0), (0.95, None), (1.0, None), (0.7, 20.0)],
+)
+def test_lab_xray_lp_factor_reproduces_the_gsas_polarization(tmp_path, polariz, azimuth):
+    """**同じ装置ファイルは両エンジンで同じ偏光因子になる** (2026-12-02)。
+
+    以前は ``Polariz.`` を読まず一律 ``LP_Factor(26.4)`` (グラファイトモノクロメータ) を
+    書いていたので、フィルタのみ (モノクロメータ無し, ``Polariz.:0.5``) の実験室データでは
+    GSAS-II と違う強度の 2θ 依存で精密化していた。TOPAS の ``LP_Factor(c)`` の偏光部分
+    ``1 + cos²c·cos²2θ`` が GSAS の ``a·cos²2θ + b`` と**定数倍を除いて一致する**ことを
+    2θ の全域で確かめる (定数倍は scale が吸収する)。値は書かれた**字面**から読み戻す
+    (整形の桁落ちまで縛る)。
+    """
+    hist = histogram_to_topas(
+        _lab_spec(tmp_path, _lab_instprm(polariz, azimuth)), workdir=tmp_path, seed_profile=False
+    )
+    c = math.radians(_lp_angle(hist.preamble))
+    ratios = [
+        (1 + math.cos(c) ** 2 * math.cos(math.radians(tt)) ** 2)
+        / _gsas_polarization(polariz, tt, azimuth or 0.0)
+        for tt in (5.0, 30.0, 60.0, 90.0, 120.0, 150.0)
+    ]
+    assert max(ratios) == pytest.approx(min(ratios), rel=1e-6), ratios
+    assert "Lorentz_Factor" not in "\n".join(hist.preamble)
+
+
+@pytest.mark.parametrize(
+    ("polariz", "angle"),
+    [(0.5, 0.0), (1.0, 90.0), (1.0 / (1.0 + math.cos(math.radians(26.4)) ** 2), 26.4)],
+)
+def test_lab_xray_lp_factor_angle_landmarks(tmp_path, polariz, angle):
+    """無偏光 (モノクロメータ無し) = 0°、完全偏光 = 90° (Lorentz のみ)、グラファイト = 26.4°。"""
+    hist = histogram_to_topas(
+        _lab_spec(tmp_path, _lab_instprm(polariz)), workdir=tmp_path, seed_profile=False
+    )
+    assert _lp_angle(hist.preamble) == pytest.approx(angle, abs=1e-3)
+
+
+def test_lab_xray_without_polarization_is_refused(tmp_path):
+    """``Polariz.`` が無い実験室 X 線の装置ファイルは**推測で埋めない**。
+
+    モノクロメータの有無は装置ファイルからしか分からない。26.4° (グラファイト) で埋めると
+    フィルタのみの装置で黙って違う強度補正になる (以前の挙動)。
+    """
+    spec = _lab_spec(tmp_path, _lab_instprm(None))
+    with pytest.raises(TopasInputError, match="Polariz"):
+        histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+
+
+@pytest.mark.parametrize(("polariz", "azimuth"), [(0.3, None), (0.7, 90.0)])
+def test_lab_xray_polarization_outside_lp_factor_is_refused(tmp_path, polariz, azimuth):
+    """``LP_Factor`` で表せない偏光 (cos²c > 1 になる側) は**近い値に丸めず止める**。"""
+    spec = _lab_spec(tmp_path, _lab_instprm(polariz, azimuth))
+    with pytest.raises(TopasInputError, match="Polariz"):
+        histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+
+
+def test_prm_polarization_is_read_from_its_fixed_columns(tmp_path):
+    """旧 ``.PRM`` の偏光は ``ICONS`` 値の 41-50 桁 (GSAS-II ``GSASIIfiles`` と同じ固定桁)。
+
+    空白分割では空欄の桁があると番号がずれる: M7 の ``INST_XRY.PRM`` では 5 番目だが、
+    11-BM の ``.prm`` (``INS  1 ICONS 0.4139090    0.0000    0.0000               0.990 …``)
+    では 4 番目になる。
+    """
+    path = tmp_path / "i.PRM"
+    path.write_text(_PRM_XRAY, encoding="utf-8")
+    assert read_instrument(path).polarization == pytest.approx(0.7)
+    synch = tmp_path / "s.prm"
+    synch.write_text(
+        "INS   HTYPE   PXCR\n"
+        "INS  1 ICONS 0.4139090    0.0000    0.0000               0.990    0     0.500   \n",
+        encoding="utf-8",
+    )
+    assert read_instrument(synch).polarization == pytest.approx(0.99)
+
+
+def test_prm_lab_xray_gets_the_polarization_of_the_file(tmp_path):
+    """M7 の ``INST_XRY.PRM`` (偏光 0.7) は cos²c = 0.3/0.7 の角度になる (26.4 ではない)。"""
+    hist = histogram_to_topas(
+        _lab_spec(tmp_path, _PRM_XRAY, name="i.PRM"), workdir=tmp_path, seed_profile=False
+    )
+    expected = math.degrees(math.acos(math.sqrt(0.3 / 0.7)))
+    assert _lp_angle(hist.preamble) == pytest.approx(expected, abs=1e-3)
+
+
+def test_non_lab_radiation_needs_no_polarization(tmp_path):
+    """放射光・中性子は偏光項を書かないので ``Polariz.`` が無くても止めない。"""
+    spec = _lab_spec(tmp_path, _lab_instprm(None))
+    synch = HistogramSpec(
+        data_path=spec.data_path, instrument_path=spec.instrument_path,
+        radiation=Radiation.XRAY_SYNCHROTRON, geometry=Geometry.DEBYE_SCHERRER, data_format="XYE",
+    )
+    joined = "\n".join(histogram_to_topas(synch, workdir=tmp_path, seed_profile=False).preamble)
+    assert "Lorentz_Factor" in joined and "LP_Factor(" not in joined
 
 
 # ---------------- TOF (#174) ----------------
