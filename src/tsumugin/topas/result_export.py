@@ -39,6 +39,7 @@ __all__ = [
     "collect_pattern_outputs",
     "discard_pattern_outputs",
     "export_refined_cifs",
+    "is_fixed_zero_line",
     "profile_maps",
     "source_symops",
     "with_pattern_outputs",
@@ -218,6 +219,12 @@ _TCHZ_ARG = re.compile(rf"(!?)(pk([uvwzxy])\d+\w*)\s*,\s*({_NUM})")
 _AXIAL = re.compile(rf"Simple_Axial_Model\(\s*(!?)(\w+)\s*,\s*({_NUM})\s*\)")
 _ZERO_DECL = re.compile(rf"^prm (!?)(ze(\d+)) ({_NUM})")
 _ZERO_CONST = re.compile(rf"^th2_offset = ({_NUM});$")
+
+
+def is_fixed_zero_line(line: str) -> bool:
+    """``line`` が固定ゼロ点の行 (``th2_offset = <定数>;``, `HistogramSpec.fixed_zero_deg`) か。"""
+    return _ZERO_CONST.match(line.strip()) is not None
+
 
 def _tchz_entries(
     peak_type: str, carried: "Mapping[str, float]", esds: "Mapping[str, float | None]"

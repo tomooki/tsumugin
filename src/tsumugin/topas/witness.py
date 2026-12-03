@@ -205,8 +205,11 @@ def witness_inputs_from_files(
         keep &= (x >= two_theta_limits[0]) & (x <= two_theta_limits[1])
     # TOPAS が重み 0 にした点 (``exclude``: 指定より半ステップ広い) は残差に効かせない。
     sig = np.where((sigma > 0.0) & np.isfinite(weight) & (weight > 0.0), sigma, np.inf)
+    # 指定された除外域も重ねて切る。実 tc.exe では上の重み 0 がこれを (半ステップ広く) 包含するので
+    # 通常は何も変えない — 除外を決めているのは TOPAS の重みの方で、こちらは重みの列が除外を
+    # 反映していない入力 (手で書いたダンプ等) への保険。
     for low, high in excluded_regions:
-        sig = np.where((x >= low) & (x <= high), np.inf, sig)  # 除外点は重み 0 (GSAS と同じ扱い)
+        sig = np.where((x >= low) & (x <= high), np.inf, sig)
 
     reflections: list[float] = []
     seen = False

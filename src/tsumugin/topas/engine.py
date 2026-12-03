@@ -97,10 +97,10 @@ from .parse import (
     refined_values_from_out,
 )
 from .result_export import (
-    _ZERO_CONST,
     collect_pattern_outputs,
     discard_pattern_outputs,
     export_refined_cifs,
+    is_fixed_zero_line,
     is_own_output,
     profile_maps,
     source_symops,
@@ -1075,7 +1075,7 @@ def _witness_evaluation(
         line.strip() for line in first_xdd.splitlines()
         if "th2_offset" in line
         and not re.fullmatch(r"th2_offset = ze0;", line.strip())
-        and not _ZERO_CONST.match(line.strip())
+        and not is_fixed_zero_line(line)
     ]
     if other:
         return WitnessInputs(
