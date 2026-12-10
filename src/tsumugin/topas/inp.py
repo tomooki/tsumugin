@@ -51,6 +51,17 @@ _INDENT_PHASE = "      "
 DEFAULT_SCALE = 1e-4
 
 
+#: 証人用の再評価 (`TopasDocument.witness_dump`) が書く点ごとのファイルと、その行の印。
+WITNESS_FIT_FILE = "witness_fit_h0.txt"
+WITNESS_FIT_TAG = "fit"
+WITNESS_REFLECTION_TAG = "refl"
+
+
+def witness_reflection_file(phase_index: int) -> str:
+    """証人用の再評価で ``phase_index`` 番目の相の反射位置を書くファイル名。"""
+    return f"witness_refl_{int(phase_index)}.txt"
+
+
 def scale_param_name(phase_name: str, index: int) -> str:
     """相 ``phase_name`` × ヒストグラム ``index`` の ``scale`` のパラメータ名。
 
@@ -404,9 +415,18 @@ class TopasHistogram:
 
     装置ファイルの Caglioti 係数を `instrument.gsas_cw_profile_to_tchz` で換算したもの。
     """
+    seed_notes: tuple[str, ...] = ()
+    """種付けで直した値の説明 (#291: 幅² が測定範囲で負の種)。engine が validity の警告へ載せる。"""
+    two_theta_span: "tuple[float, float] | None" = None
+    """測定範囲 (CW の 2θ 両端, 度; レンジ制限で切ったもの)。TOPAS の ``X1``/``X2`` と同じ範囲
+    (``start_X``/``finish_X`` に従うことを実測)。種の修復とガウス幅² の検査 (#291) が使う。"""
     phase_terms: Mapping[str, PhaseHistogramTerms] = field(default_factory=dict)
     """相名 → HAP 項。"""
     extras: tuple[str, ...] = ()
+    result_lines: tuple[str, ...] = ()
+    """``results.txt`` へ書く追加の ``Out`` 行 (``hist_rwp`` の直後 = ``out`` の宣言より後に置く)。
+    ``extras`` は ``out`` の宣言より前に描かれるので、そこに書いた ``Out`` は先頭ヒストグラムでは
+    行き先が無い。"""
 
     def with_updates(self, **kw: object) -> "TopasHistogram":
         return replace(self, **kw)  # type: ignore[arg-type]
@@ -740,6 +760,15 @@ class TopasDocument:
     Vᵢ は MVW の名前付き ``cell_volume`` (``vol_<相>_h<索引>``) で参照するので格子が動いても追従する。
     **最後の相の scale を式にする** (``scale 名前 =式;`` — 解放されず、``Out`` は名前で値を出す)。
     空なら張らない。"""
+    fixed_cell_displacements: frozenset[str] = frozenset()
+    """``cell_displacement`` 段でも解放しない入射面の変位 s₀ の名前 (``refine_displacement=False`` =
+    系列で固定する量, `topas.cell_layers.apply_cell_layers`)。"""
+    witness_dump: bool = False
+    """設定時、**先頭ヒストグラム**の点ごとの (x, Yobs, Ycalc, σ) を :data:`WITNESS_FIT_FILE` へ、
+    各相の計算反射の位置 ``Xo`` を :func:`witness_reflection_file` へ書き出す
+    (`engine._witness_evaluation`: 相集合の完全性の証人の入力)。**段の INP には付けない** —
+    ``phase_out`` は以降の ``Out`` の書き先を奪うので、採用状態を ``iters 0`` で評価し直す
+    別の INP にだけ付ける。"""
     carried_values: Mapping[str, float] = field(default_factory=dict)
     """**直前に受理した段までの精密化値** (TOPAS のパラメータ名 → 値, #218)。
 
@@ -791,6 +820,7 @@ class TopasDocument:
         out.append(
             f'{_INDENT_HIST}Out(Get(r_wp), "hist_rwp\\th{index}\\t%.8f\\n")'
         )
+        out.extend(f"{_INDENT_HIST}{line}" for line in self.histograms[index].result_lines)
         return out
 
     def _site_line(
@@ -989,6 +1019,15 @@ class TopasDocument:
                 lines.extend(self._structure_out_lines(phase, shared))
         lines.extend(f"{_INDENT_PHASE}{extra}" for extra in terms.extras)
         lines.extend(f"{_INDENT_PHASE}{extra}" for extra in phase.extras)
+        if self.witness_dump and index == 0:
+            # 【str の最後に置く】: ``phase_out`` は以降の ``Out(...)`` の書き先も切り替える
+            #   (実測: 後続の wt_frac 等が反射ファイルへ流れた)。この相の Out を先に済ませ、
+            #   後続の相の Out が混ざっても拾わないよう、レコードに ``refl`` の印を付ける。
+            k = self.phases.index(phase)
+            lines.append(
+                f'{_INDENT_PHASE}phase_out "{witness_reflection_file(k)}" load out_record '
+                f'out_fmt out_eqn {{ "{WITNESS_REFLECTION_TAG}\\t%.6f\\n" = Xo; }}'
+            )
         return lines
 
     def _structure_out_lines(
@@ -1166,6 +1205,15 @@ class TopasDocument:
             lines.append(f"{_INDENT_HIST}bkg {prefix}{coeffs}")
         lines.extend(f"{_INDENT_HIST}{extra}" for extra in hist.extras)
         lines.extend(self._results_block(index))
+        if self.witness_dump and index == 0:
+            # 点ごとの (x, Yobs, Ycalc, σ, 重み)。印 ``fit`` の行だけを読む (後続の Out が混ざりうる)。
+            # 重みは TOPAS 自身の ``Get(weighting)``: ``exclude`` の点も Ycalc = 0 で書かれ、
+            # 除外は指定より半ステップ広い (実測) ので、Python 側で境界を再現せずこれで切る。
+            lines.append(
+                f'{_INDENT_HIST}xdd_out "{WITNESS_FIT_FILE}" load out_record out_fmt out_eqn '
+                f'{{ "{WITNESS_FIT_TAG}\\t%.6f" = X; "\\t%.8g" = Yobs; "\\t%.8g" = Ycalc; '
+                f'"\\t%.8g" = SigmaYobs; "\\t%.10g\\n" = Get(weighting); }}'
+            )
         for phase in self.phases:
             lines.append("")
             terms = hist.phase_terms.get(phase.phase_name, PhaseHistogramTerms())
@@ -1195,7 +1243,11 @@ class TopasDocument:
         shared_lines, shared = _shared_prm_plan(self.phases, share=share)
         group_lines, group_map = _group_prm_plan(self.phases)
         shared = {**shared, **group_map}
-        own_lines = [f"prm {render_param(p)}" for p in self.shared_params]
+        # 名前付きの式 (従属 prm ``prm name = expr;``) は名前も書く (`render_param` は参照の式だけを返す)。
+        own_lines = [
+            f"prm {p.name} {render_param(p)}" if p.is_reference and p.name else f"prm {render_param(p)}"
+            for p in self.shared_params
+        ]
         lines = self._header()
         if shared_lines or group_lines or own_lines:
             lines.append("")

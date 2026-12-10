@@ -38,7 +38,7 @@ from ..autorietveld.model import AutoRietveldResult, CellEsd, PhaseSpec
 from ..store.ledger import Ledger
 from ._warmstart import call_runner, seed_fractions
 from ..gpxstore import GpxContext, gpx_context, group_context
-from .engine import Runner, _artifact_of, _publication_of
+from .engine import Runner, _artifact_of, _exports_of, _publication_of
 from .model import Cell, FrameRietveldResult, FrameSpec, SequentialRietveldResult
 
 
@@ -87,6 +87,9 @@ class FrameRepair:
         置き換える**ので、③ が修復後のフレームを MEM/再プロットに掛けるにはこちらを見る
         (2026-08-20 規定「全解析で保存する」)
     :param project_path: 同じく TOPAS の成果物ディレクトリ (#249; GSAS なら "")
+    :param exported_cifs: 採用した修復 fit の精密化後の構造 (相名 → CIF パス, #294)。修復は元の
+        系列結果を置き換えるので、修復後のフレームの構造はフレームの ``exported_cifs`` でなくこちら
+    :param fit_pattern_paths: 同じく修復 fit の計算パターン (ヒストグラム順, #294)
     """
 
     frame_index: int
@@ -99,6 +102,8 @@ class FrameRepair:
     cell_esd: Mapping[str, CellEsd] = field(default_factory=dict)
     gpx_path: str = ""
     project_path: str = ""
+    exported_cifs: Mapping[str, str] = field(default_factory=dict)
+    fit_pattern_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -505,6 +510,7 @@ def repair_isolated(
                     **_publication_of(trial),  # type: ignore[arg-type]
                     gpx_path=trial_gpx,
                     project_path=trial_project,
+                    **_exports_of(trial),  # type: ignore[arg-type]
                 )
             )
             if ledger is not None:

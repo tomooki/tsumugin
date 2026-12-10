@@ -47,8 +47,8 @@ __all__ = ["stage_from_dict", "stage_to_dict", "stages_from_dicts"]
 #: ``scale``/``background`` は `_freeze_all` が元々凍結しない (常時解放) ので、残す名前として
 #: 渡しても無害 — 既存の受け入れを壊さないよう語彙に含める。
 FREEZE_KEEP_NAMES = frozenset(
-    {"cell", "displacement", "profile", "size_strain", "atoms", "zero_offset", "scale",
-     "background"}
+    {"cell", "displacement", "cell_displacement", "profile", "size_strain", "atoms", "zero_offset",
+     "scale", "background"}
 )
 
 #: RefinementStage の JSON 表現が許す最上位キー。それ以外はタイポ/誤用として拒否する。
@@ -64,6 +64,8 @@ KNOWN_STAGE_FLAGS = frozenset(
         "cell",
         # 格子/選択配向を解放する相を絞る (fit-then-judge P1-1B のテンプレートが使う)。値は相名の列。
         "cell_phases",
+        # 電池セルの入射面の変位 s₀ (`HistogramSpec.cell_layers`; TOPAS 経路だけ — GSAS は拒否する)。
+        "cell_displacement",
         "coords",
         "displacement",
         # 段の適用前に既存の解放を落とす (`engine._apply_stage` の `flags.get("freeze_others")`)。

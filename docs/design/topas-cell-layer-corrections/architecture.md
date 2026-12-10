@@ -149,6 +149,7 @@ class CellLayer:
 class CellLayerStack:
     # 光学系 (透過/反射) は持たない — `HistogramSpec.geometry` をそのまま使う (二重の真実源を作らない)
     layers: tuple[CellLayer, ...]   # ビーム入射側 (透過) / 表面側 (反射) から順に
+    radius_mm: float                # 回折計の半径 R (必須・既定値なし; §5.3 の実装時の決定)
     incidence_deg: float = 90.0     # ω。透過のみ。Bruker 参照構成は 90
     entry_displacement_mm: float = 0.0   # 先頭層の入射面の変位 s₀ の出発値
     refine_displacement: bool = True     # False = この値で固定 (系列で固定する量)
@@ -262,8 +263,19 @@ prm cl_h0_sd_cathode = cl_h0_sd_anode - cl_h0_t_anode - cl_h0_t_separator;
 ```
 
 - **全部に名前を付ける** — 無名の `@` は `topas.carry` が次段へ値を持ち越せない (#218)。
-- 箱は ±2 mm に決定 (Rowles マクロの箱。Bruker は ±5)。2 mm を超えるずれは「変位」ではなくセルの
-  取り付けか層構成の誤り — `ZERO_POINT_LIMIT_DEG` と同じ論法 🟡 (T7 の実データで binding するか見る)。
+- 箱は当初 ±2 mm (Rowles マクロの箱。Bruker は ±5) だったが、**#295 で透過は |s₀| ≤ max((10/280)·R·sinω, 2) mm (R = 280 で ω = 90° なら ±10 mm; 精密化は旧 ±2 mm と出発値 ±2 mm の包絡) / 反射 ±2 mm に
+  分けた**。
+  透過 operando セルでは窓の箔が回折計中心から数 mm 上流にあるのが普通で (窓と電極の間に電解液の
+  スペースがある)、最上流の層から積み重ねを書けなかった。透過のずれは正弦定理で厳密に
+  sinΔ = (s/R)·sin2θ/sinω なので、1 次式との差は x³/6 (x = s/(R sinω))。
+  誤差は比 s/(R sinω) だけで決まるので s₀ の箱を ±max((10/280)·R·sinω, 2) mm にする (5e-4° 未満をテストで
+  ω = 15–90°・R = 140/280/500 mm について固定。2 mm の床が効く斜入射・小半径は除く)。**s₀ だけに掛ける** —
+  積み重ねの位置 (相のある層の面) で測る案も試したが、フレームの相集合や代表フレームの層の書き方で箱が
+  変わり、同じ固定 s₀ がフレームによって通ったり弾かれたりした。下流の層は層厚の和だけ離れるが誤差は x³ で
+  効くので、箱を 1 割越えても 1.33 倍 (7e-4° 未満; R = 280 mm・ω = 90° の 1 割 = 1 mm)。反射は #295 以前と同じく s₀ に ±2 mm。
+  **精密化は旧 ±2 mm と出発値 ±2 mm の包絡に絞る** (`DISPLACEMENT_REFINE_WINDOW_MM`): s₀ は全相共通の格子の
+  ずれとほぼ縮退するので、箱を広げたことで自由精密化の s₀ が ±10 mm まで漂って格子誤差を吸わないように
+  (出発値 0 なら旧 ±2 mm と同一・反射の範囲も #295 以前と同一)。
 
 ### 5.2 各相の `str` (`PhaseHistogramTerms.extras`, `_phase_extras` で 1 行ずつ冪等に)
 
@@ -286,14 +298,74 @@ user_defined_convolution = Exp(...); min = <−(t/R)·sin2θ/sinω を Rad で>;
   が 0 に近い (低角・対称に近い) とき 0/0 になるので `If(Abs(x) < 1e-6, 極限, 一般形)` で書く 🟡。
 - ω は固定値なので数値で埋め込む (prm にしない)。精密化対象にするなら別 Issue。
 
-### 5.3 T0 で実測して確定すること (tc.exe) 🟡
+### 5.3 T0 の実測 (tc.exe, 2026-11-03) 🔵
 
-1. `str` 内の `th2_offset` が xdd 直下の `th2_offset = ze0;` (ゼロ点) と**加算**される。
-2. 同じ `str` 内の複数の `scale_pks` (PO の球面調和を含む) が**乗算**される。
-3. `Th` 依存の `min` を持つ `user_defined_convolution` が `str` 内で通る。
-4. 展開形が共有 prm の参照 (`=name;` を介さない式中の名前) で通る (`Cylindrical` の失敗と違う形であること)。
-5. 符号の規約 (§2.2): 合成データで s を ± に振り、ピークの動く向きを確かめる。
-6. 参照の `multi start.INP` に `#include` で `layermacros.inc` を足すと tc.exe が通る (§7.1 の参照実装用)。
+Cu (Fm-3m)・Mo Kα1 の合成 INP を計算のみ (`iters 0`) で回し、`Out_X_Ycalc` のピーク重心・面積を比べた。
+
+1. `str` 内の `th2_offset` は xdd 直下の `th2_offset = ze0;` と**加算**される (ze 0.1 → +0.100°、str 0.05 →
+   +0.050°、両方 → +0.150°)。
+2. 同じ `str` 内の複数の `scale_pks` は**乗算**される (0.5 × 0.5 → 面積 0.25 倍、`Cos(Th)` × 0.5 も積)。
+   選択配向の `PO_Spherical_Harmonics` も中身は `scale_pks = sh;` なので同じ規則に乗る。
+3. `Th` 依存の `min` を持つ `user_defined_convolution` は `str` 内で通る (重心が低角へ 0.008° 動く)。
+4. 式中の共有 prm の名前参照は通る (`prm cl_h0_sd_k = cl_h0_sd - 0.25;` を `th2_offset` の式から参照して
+   +0.0505°、式 39 の予測 +0.0514°)。従属 prm は `.out` に**値なし**で書き戻されるので、持ち越し
+   (`topas.carry`) にも解放パラメータ数 (`n_params`) にも入らない (背景 6 + scale + s₀ = 8 を実測)。
+5. 正の `th2_offset` はピークを高角へ動かす。透過の s > 0 (線源側) → 高角で、Rowles 式 39 の規約どおり。
+6. 参照の `multi start.INP` は GUI プロジェクトの断片 (xdd 行が無い) で単独では回せないので、代わりに同じ合成
+   INP で `#include "layermacros.inc"` + マクロ呼び出し (変位・プロファイル・後置層) と本機能の展開形を比べ、
+   **ycalc が完全一致** (最大相対差 0.0) することを確かめた。
+
+**半径 R は `Rs` ではなく数値で埋める** (実装時の決定): `Rs` は `Simple_Axial_Model` (`axial_conv`) も使うので、
+書き換えると層補正と無関係な非対称の意味まで変わる。そのため `CellLayerStack.radius_mm` (必須・既定値なし)
+を足した — 半径を誤ると変位がそのまま格子へ流れるので、黙った既定 (TOPAS の Rs = 217.5) を使わない。
+
+---
+
+## 5.4 実装で確定・変更したこと (2026-11-03, T1–T5) 🔵
+
+設計から変えた点と、実装で初めて決まった点。
+
+- **µ は全減衰** (光電吸収 + 干渉性 + 非干渉性散乱; `atomic_cross_section_cm2`)。既存の
+  `mu_from_composition` (f'' だけ) は Mo Kα の Al で 9.5%・NMC で 10% 過小で、§7.1-4 の 5% を満たさない。
+  散乱を足すと Cu 442.6 (Bruker 438 / TOPAS 443.8)・Al 13.51 (13.7 / 14.2)・黒鉛 1.30 (1.3)・Be 0.50 (0.46)。
+  干渉性は Waasmaier–Kirfel の f₀ を角度積分、非干渉性は Klein–Nishina × S ≈ Z − f₀²/Z (粗い近似)。
+- **NMC は Bruker の固定値 135 ではなく TOPAS の `Phase_LAC_1_on_cm` 130.0 と比べる**。135 は同じプロジェクトで
+  TOPAS が構造から計算した値より 4% 大きく、構造から出せない (丸めか別の出典)。本実装は 124.3 (−4.4%)。
+- **強度係数の規格化**: θ に依らない定数で割り、透過の自層は層内の平均減衰 (µ → 0・t → 0 で 1)、反射の自層は
+  式 6 を 2µt で割ったもの (µ → 0 で薄膜の照射体積 1/sinθ)。§7.1-1 の「t → 0 で 0」は式 6・24 の規格化での話で、
+  定数倍は scale と縮退するので当てはまりは同じ。規格化を揃えると相の scale が「面積あたりの相の量」になり、
+  相分率と FR-318 の入力が層の厚みで偏らない。式 24 との一致は照射面積 1/sinω を掛けて定数 2µt で確かめた。
+- **値の検査は構築時の `ValueError`** (§4.3 の表のうち相の一覧に依らないもの): 層名・厚み・µ の基底の排他・
+  充填率・添加物・未知のプリセット・層名の重複・相の 2 層所属・項の名前・ω・s₀ の箱。往復 spec の
+  `from_dict` も同じ検査を通る。相の一覧・光学系・放射源に依る検査は `topas.cell_layers.check_cell_layer_specs`
+  (`TopasInputError`)。
+- 追加で拒否するもの: `pore_fill` を目付量・充填率なしで指定 (固体が緻密と読まれ充填物が効かない無言 no-op) /
+  相のある層に `material` / 充填率・直接指定の層に `additives` (使われない) / 中性子で µ の直接指定が無い層
+  (X 線の断面積で解くため) / `cell_layers` の無い解析の `cell_displacement` 段 / GSAS 経路の
+  `cell_displacement` 段。
+- 添加物のキーはプリセット名か化学式。プリセットに `carbon_black` (C, 1.9)・`pvdf` (C2H2F2, 1.78) を足した
+  (空隙率 φ に添加物の密度が要るため。密度の分からない化学式の添加物と `pore_fill` の組は拒否)。
+- **multistart は s₀ を振らない** — Phase B は格子と座標しか振らず ze も振らないので、「ze と同じ扱い」= 振らない。
+- **系列は固定した形だけを受ける** (`insitu.engine.check_series_cell_layers`): `refine_displacement=False` かつ
+  全層 `mu_cm` 直接指定。§6.3 の手順 (アンカーで決めて配る) を入口で強制する。`CellLayerStack.with_fixed` が
+  アンカーの結果からその形を作る。
+- **相の出入りする系列** (#289): 系列の runner はフレームごとに層の相をそのフレームの相集合へ絞る
+  (`CellLayerStack.restricted_to`)。旧実装は層の相と精密化の相の完全一致を要求したため、相集合の変わる
+  operando では電極層をどう書いても全フレームが止まった。綴り違いはフレームごとには「いないだけ」と区別
+  できないので、系列で使いうる全相名 (`make_runner(series_phase_names=)`; ② は受け取った `phases` /
+  `initial_phases` の名前) に対して作る時点で検める (`insitu.engine.check_series_layer_phases`)。
+  逆向き (系列の相がどの層にも属さない) も同じ時点で止める。`restricted_to` は相の減る層の µ が直接指定で
+  なければ止める (残った相から µ を解き直すと相集合で強度補正が動く)。M9 の自動同定 (`phase_id`) は
+  入る相を事前に層へ書けないので `cell_layers` との併用を拒否する (① `run_sequential_rietveld` の入口で ValueError、② はそれを error dict に縮退)。
+- §7.1-2 の許容は 1e-8 でなく**相対 1e-4**: ピーク頂点には隣の反射の裾 (別の係数が掛かる) が相対 1e-5 ほど重なる
+  (scale を 1e4 倍しても同じ値 = 丸めではない)。符号・µ・厚みの取り違えは桁で外れる (変異実証済み)。
+- §7.2 の証人の**合成版**を tc.exe で回した (`tests/topas/test_cell_layers_tc.py`): Cu 箔の格子を固定して s₀ を
+  解くと、0.31 mm 下流の Al 箔の格子が真値 4.0495 Å へ 2e-4 Å 以内で戻り、s₀ も真値 0.8 mm へ戻る。補正なしでは
+  外れる。真のパターンは被検コードを通さず手で与えた位置で作る — 被検コードで作ると累積の符号を反転しても
+  自己整合で通ってしまう (変異実証で確認)。
+- **既定の項は光学系ごと** (`terms=None`): 透過は 5 項、反射は `profile` を除く 4 項。1 つの既定 (5 項) だと反射は
+  既定のままで必ず拒否される (`/code-review` の指摘)。
+- 実データ (T6 `.brml` リーダ・T7 Bruker 参照データの受け入れ) は本 PR に含めない (別タスク)。
 
 ---
 
@@ -370,12 +442,25 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 
 ### 7.2 実データ (Bruker 参照データ)
 
+**正しさの主証拠は §7.1 の合成データの証人** (T5: 被検コードを通さず手で与えた位置から作った真のパターンで、
+Cu 固定 → s₀ と Al の格子が真値へ戻る; 補正なしでは外れる)。実データでは真値が分からないので、
+実データの受け入れ条件は「実データでも補正が期待どおりに振る舞う」ことの確認に置く (T7 で改訂, 2026-11-03):
+
 | データ | 受け入れ条件 |
 |---|---|
-| パウチ Mo 透過 index 70 (`terms` = Bruker 参照と同じ) | 補正あり Rwp が補正なしより大きく下がる (Bruker の 13.6 → 6.6 と同程度の比)。絶対値の一致は求めない (下記) |
-| 同上 | **集電体の格子が文献値に戻る**: Cu の格子を文献値 3.6150 Å に**固定** (内部標準) して s₀ を決め、**Al の格子だけ自由**にする。補正ありで Al a = 4.0495 ± 0.002 Å に戻り、補正なしでは外れる。役割を入れ替えた (Al 固定・Cu 自由) 回でも同じく通ること |
-| LRCS Mo 透過 / LRCS Cu 反射 | 同上 (反射は Al 集電体と Be 窓が証人) |
-| パウチ 324 フレーム系列 | アンカーで決めた s₀ を固定して完走。NMC c 軸・LixC12 格子の電圧追従が補正なし系列と比べて滑らか (フレーム間ジャンプの減少) |
+| パウチ Mo 透過 フレーム 0 (`terms` = Bruker 参照と同じ; Bruker の単フレームのプロジェクトはフレーム 0 — T7 で埋め込み計数から確認。当初の「index 70」は誤り) | 補正あり Rwp が補正なしより大きく下がる。絶対値の一致は求めない (下記) |
+| 同上 | s₀ (出発 0) が Bruker の解 (`sd_Cu` = 1.02 mm) と整合する。**Bruker も同種の補正モデルなので独立な検証ではない** (同じ仮定の下での一致の確認) |
+| 同上 | 符号・累積の向きが正しい: 片方の箔の格子を固定したとき、補正なしでは他方の箔の格子が「下流ほど大きく出る」向きにずれ、補正はそれを打ち消す向きに動かす |
+| パウチ 324 フレーム系列 | アンカーで決めた s₀・µ を `CellLayerStack.with_fixed` で固定して完走する |
+
+**パウチでは集電体の格子を証人にしない (既知の限界)**: 当初の条件「Cu を文献値に固定して Al が 4.0495 ± 0.002 Å に
+戻る (役割の入れ替えも)」は T7 で**不良設定**と判断した (§7.4)。外装の Al が集電体の Al と 0.03° しか離れず分離できず、
+外装 Al を足すと Al 固定の回は通るが Cu 固定の回は 3 枚の Al が縮退して決まらない。Bruker 自身のプロジェクトも
+両箔を文献値に置けていない。許容幅を広げる・層厚を精密化して通すことは**しない** — 外れの原因を別のパラメータが吸い、
+証人の意味が無くなる。実データでの独立な証人は、外装に Al を使わないセルか、内部標準 (Si 粉末など) を 1 層に入れた
+データで取り直す (別タスク)。LRCS セルは参照の測定が zip に無く、層厚も README と Bruker のプロジェクトで食い違うので回していない。
+
+以下は集電体の格子を証人に選んだ当初の理由 (合成データの証人と、外装に同じ物質がいないセルではそのまま成り立つ):
 
 **証人を Al/Cu の格子にする理由**: Rwp の低下は「パラメータを足せば下がる」ので証拠として弱い。
 集電体の格子は既知で、しかも上流 (Cu) と下流 (Al) に分かれているため、**符号の誤り・累積の向きの誤り
@@ -390,6 +475,20 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 衛星線 (`MoKa3.lam`)・ミラー赤道発散の 1/cosθ ローレンツ畳み込み (0.02 固定) を使い、tsumugin の TOPAS 経路
 (TCHZ) と装置モデルが違う。比べられるのは同じ装置モデル内での補正の有無の差である。
 
+### 7.4 T7 の結果 (2026-11-03) 🔵
+
+数値と診断はベンチ [`docs/benchmark/battery-operando-cell-layers/README.md`](../../benchmark/battery-operando-cell-layers/README.md)。
+要点だけ:
+
+- Rwp は大きく下がり (代表フレームの比 0.71)、アンカーで固定した s₀・µ で 324 フレームが完走した。s₀ は出発 0 から
+  Bruker の解とほぼ同じ値に来る。
+- s₀ = 1.05 mm は Bruker の解 1.02 mm と整合する (同種のモデルなので独立検証ではない)。符号・累積の向きも正しい。
+- **当初の集電体の格子の証人は通らない**: 補正が行き過ぎ、Cu 固定で Al は文献値の反対側へ外れる。データが好む
+  Cu–Al の実効間隔は公称 (README の層厚の和) の半分程度。パウチの外装 Al が上流側にもある (分離できない) ことが疑わしく、
+  外装の構成が分からない限りこの証人はパウチでは不良設定。Bruker 自身のプロジェクトも両箔を文献値に置けていない。
+- **利用者の判断で受け入れ条件を改訂した** (§7.2): 主証拠は合成データの証人、実データは Rwp・s₀ の整合・向き・完走の 4 点。
+  パウチの格子の証人は既知の限界として残し、許容幅の緩和や層厚の精密化で通すことはしない。
+
 ### 7.3 データの入口 (前提タスク)
 
 参照データは Bruker 形式 (`.brml` = XML の zip、324 スキャンと DataLogger の電圧 CSV、`.raw` = RAW4.00)
@@ -402,14 +501,14 @@ FR-318 は scale × 胞体積 (`docs/design/charge-constrained-rietveld`) で充
 
 | # | 内容 | 主な成果物 | 依存 |
 |---|---|---|---|
-| T0 | tc.exe 実測 (§5.3 の 6 項目) | 本書 §5.3 を 🔵 に更新 | — |
-| T1 | `CellLayer`/`CellLayerStack` + `HistogramSpec.cell_layers` + 往復 + 入口検査 + GSAS 拒否 + `HISTOGRAM_SPEC_FIELDS` | `autorietveld/cell_layers.py`, `model.py` | — |
-| T2 | numpy 参照実装 + 極限テスト + µ の解決 (`resolve_layer_mu`・`CELL_MATERIALS`・Bruker 記録値との一致 §7.1-4) | 同上 | T1 |
-| T3 | INP 展開 (宣言・相ごとの extras) + golden + tc.exe 一致 (§7.1-2,3) | `topas/cell_layers.py`, `topas/engine.py` 配線 | T0, T2 |
-| T4 | `cell_displacement` 段・recipe・keep 語彙・carry・結果欄・ledger・併用拒否 | `topas/flags.py`, `recipe.py`, `model.py` | T3 |
-| T5 | ② 露出 (`rietveld_tools`/`insitu_tools` の JSON に `cell_layers`)・系列の固定値・③ 手順書 | `mcp/*`, `insitu/engine.py`, skills | T4 |
-| T6 | `.brml` リーダ + DataLogger 同期 | `reference/io.py` | — (並行可) |
-| T7 | 実データ受け入れ (§7.2) + ベンチ記録 | `docs/benchmark/` | T5, T6 |
+| T0 ✅ | tc.exe 実測 (§5.3 の 6 項目) | 本書 §5.3 を 🔵 に更新 | — |
+| T1 ✅ | `CellLayer`/`CellLayerStack` + `HistogramSpec.cell_layers` + 往復 + 入口検査 + GSAS 拒否 + `HISTOGRAM_SPEC_FIELDS` | `autorietveld/cell_layers.py`, `model.py` | — |
+| T2 ✅ | numpy 参照実装 + 極限テスト + µ の解決 (`resolve_layer_mu`・`CELL_MATERIALS`・Bruker 記録値との一致 §7.1-4) | 同上 | T1 |
+| T3 ✅ | INP 展開 (宣言・相ごとの extras) + golden + tc.exe 一致 (§7.1-2,3) | `topas/cell_layers.py`, `topas/engine.py` 配線 | T0, T2 |
+| T4 ✅ | `cell_displacement` 段・recipe・keep 語彙・carry・結果欄・ledger・併用拒否 | `topas/flags.py`, `recipe.py`, `model.py` | T3 |
+| T5 ✅ | ② 露出 (`rietveld_tools`/`insitu_tools` の JSON に `cell_layers`)・系列の固定値・③ 手順書 | `mcp/*`, `insitu/engine.py`, skills | T4 |
+| T6 ✅ | `.brml` リーダ + DataLogger 同期 + ② `export_brml_frames` + ③ insitu 手順 1 | `reference/brml.py` (+ `reference/io.py` の BRML), `mcp/insitu_tools.py` | — (並行可) |
+| T7 ✅ | 実データ受け入れ (§7.2, 改訂後の 4 条件) + ベンチ記録 — 4 条件とも通過。パウチの集電体の格子の証人は不良設定として既知の限界に記録 (§7.4) | `docs/benchmark/battery-operando-cell-layers/` | T5, T6 |
 
 T6 は他と独立に進められる。② に足したら同じ PR で ③ からの到達性を確かめる (`mcp-tool-reachability` の教訓:
 入力を他ツールの出力から作れないツールは ③ から届かない — `cell_layers` は利用者が書く JSON なので、
@@ -436,3 +535,4 @@ T6 は他と独立に進められる。② に足したら同じ PR で ③ か�
 2. **電極の µ** (§4.4) → エンジンが相の構造・波長から解く (§4.4)。利用者は目付量か
    充填率だけを入れ、相を持たない層はプリセット、逃げ道として `mu_cm` 直接指定を残す。LLM には計算させない。
 3. **変位の箱** (§5.1) → **±2 mm** (Rowles)。T7 の実データで箱に張り付くなら見直す。
+   → **#295 で見直し済み** (§5.1): 透過は R・ω で決まる箱 (D8 で ±10 mm)、反射 ±2 mm。

@@ -130,6 +130,7 @@ def _phase_set_witness(result: object) -> tuple[Check, Witness]:
         getattr(result, "residual_sigma", ()),
         getattr(result, "reflection_two_theta", None),
         profiles[0] if profiles else None,
+        fwhm=getattr(result, "residual_fwhm", ()) or None,
     )
 
 

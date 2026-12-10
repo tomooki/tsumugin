@@ -29,7 +29,7 @@ from .._json import finite_or_none
 from ..gpxstore import ArtifactPlan, GpxContext, ManifestEntry, active_context, plan_output
 from ..gpxstore import read_manifest
 from ..gpxstore import record_artifact as _record_artifact
-from ..gpxstore import sanitize_label as _sanitize_label
+from ..gpxstore import unique_path as _unique_path  # TOPAS の CIF の書き出しと共有する名前の付け方
 from ..store import Ledger
 from .absorption import apply_absorption_correction
 from .atomrows import (
@@ -2728,6 +2728,14 @@ def check_gsas_supported(histograms: Sequence[HistogramSpec], phases: Sequence[P
     from ..errors import InvalidPhaseSpecError, UnsupportedHistogramSpecError
 
     hint = "backend='topas' で回すか、指定を外してください"
+    layered = [i for i, hist in enumerate(histograms) if hist.cell_layers is not None]
+    if layered:
+        # 【GSAS-II に相ごとの試料変位が無い】: 層補正の核 (層の位置で相ごとに違う 2θ のずれ) を
+        #   表現できない。黙って捨てると相ごとのずれが格子へ流れる (設計 topas-cell-layer-corrections §4.3)。
+        raise UnsupportedHistogramSpecError(
+            f"GSAS-II 経路は電池セルの層補正 (cell_layers; ヒストグラム {layered}) を実装していません — "
+            f"GSAS-II には相ごとの試料変位がありません。{hint}"
+        )
     used = [
         f"ヒストグラム {i}: {name}"
         for i, hist in enumerate(histograms)
@@ -2900,6 +2908,21 @@ def run_auto_rietveld(
     refuse_polar_origin_with_ranked_coords(phases, stages)
     check_phase_scoped_flags(stages, phases)
     check_flag_false_values(stages)
+    refused = [
+        st.label for st in stages
+        if "cell_displacement" in st.flags
+        or (isinstance(st.flags.get("freeze_others"), (list, tuple))
+            and "cell_displacement" in st.flags["freeze_others"])
+    ]
+    if refused:
+        # 【GSAS は読まないフラグを黙って捨てる】: 電池セルの層の変位は TOPAS 経路だけ (cell_layers)。
+        from ..errors import UnsupportedHistogramSpecError
+
+        raise UnsupportedHistogramSpecError(
+            f"段 {refused} の cell_displacement (電池セルの入射面の変位; 段フラグ・freeze_others の残す名前) は "
+            "GSAS-II 経路に対応物がありません (GSAS は未知の名前を黙って無視します) "
+            "(cell_layers は TOPAS 経路だけ)。backend='topas' を使うか、段から外してください"
+        )
     # 検証は GSAS の解決より**前**に済ませる — 不正なレシピは GSAS が無い環境でも同じ
     # ``CorrelationGroupViolation`` で落ちるべきであり (入力の誤りは backend の有無と無関係)、
     # そうしないと本検証のテストが GSAS 導入環境でしか回らなくなる。
@@ -4212,21 +4235,6 @@ def _coordinate_freedom_mismatches(
         if found:
             out[ph.name] = tuple(found)
     return out
-
-
-def _unique_path(directory, stem: str, suffix: str) -> Path:
-    """``directory/<stem><suffix>`` を返す。既にあれば ``-1``, ``-2``… を付ける (上書きしない)。
-
-    ``stem`` は相名など任意の文字列なので `gpxstore.sanitize_label` でパス安全にする。
-    """
-    base = Path(directory)
-    safe = _sanitize_label(stem)
-    candidate = base / f"{safe}{suffix}"
-    n = 1
-    while candidate.exists():
-        candidate = base / f"{safe}-{n}{suffix}"
-        n += 1
-    return candidate
 
 
 def _export_refined_cifs(g2phases, directory: str, ledger) -> dict[str, str]:

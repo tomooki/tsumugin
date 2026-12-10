@@ -18,7 +18,7 @@ REQ-403)。``mcp`` SDK は optional extra ``mcp``。**トップレベルで mcp 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 from ..errors import MCPUnavailableError
 from .tools import MCP_TOOLS, AnalysisSession
@@ -26,7 +26,13 @@ from .tools import MCP_TOOLS, AnalysisSession
 if TYPE_CHECKING:  # 【型のみ参照】: 実行時 import を避けコア依存 (numpy のみ) を汚染しない 🔵 REQ-403
     pass
 
-__all__ = ["AnalysisSession", "create_mcp_server", "serve_local", "serve_stdio"]
+__all__ = [
+    "AnalysisSession",
+    "create_mcp_server",
+    "reserve_protocol_stdout",
+    "serve_local",
+    "serve_stdio",
+]
 
 # 【未導入誘導メッセージ】: extra mcp の導入手順 (pip / uv 両方) を明示する (WebUI と対称) 🟡
 _MCP_EXTRA_HINT = (
@@ -131,7 +137,28 @@ def create_mcp_server(session: AnalysisSession) -> object:
     return server
 
 
-def serve_stdio(session: AnalysisSession) -> None:
+def reserve_protocol_stdout() -> "TextIO":
+    """プロセスの stdout を JSON-RPC 専用に取り置き、以後の出力を全て stderr へ回す。
+
+    GSAS-II は import 時と精密化の途中で stdout に print する (``GSAS-II binary directory: …``
+    など)。stdio トランスポートでは stdout の 1 行 1 行が JSON-RPC として読まれるので、混ざると
+    クライアントがメッセージを読めず止まる。Python の ``print`` だけでなく C 拡張の書き込みも
+    防ぐため、fd 1 そのものを stderr へ付け替え、元の fd 1 の複製だけを返す。
+
+    **エンジンを import する前に呼ぶ** (import 時の print も防ぐため)。
+    """
+    import io
+    import os
+    import sys
+
+    sys.stdout.flush()
+    protocol_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return io.TextIOWrapper(os.fdopen(protocol_fd, "wb"), encoding="utf-8")
+
+
+def serve_stdio(session: AnalysisSession, *, protocol_stdout: "TextIO | None" = None) -> None:
     """既定・ローカルの stdio トランスポートで MCP サーバを起動する (ブロッキング)。🔵 REQ-405
 
     【機能概要】: ``create_mcp_server(session)`` を構築し、stdio トランスポート
@@ -141,6 +168,8 @@ def serve_stdio(session: AnalysisSession) -> None:
 
     Args:
         session: 配信対象の ``AnalysisSession``。
+        protocol_stdout: JSON-RPC を書く先 (``reserve_protocol_stdout`` の戻り値)。省略時は
+            プロセスの stdout (他の出力が混ざらないことを呼び出し側が保証する)。
 
     Raises:
         MCPUnavailableError: optional extra ``mcp`` (mcp SDK) 未導入のとき。
@@ -150,9 +179,11 @@ def serve_stdio(session: AnalysisSession) -> None:
     import anyio
     from mcp.server.stdio import stdio_server
 
+    out = anyio.wrap_file(protocol_stdout) if protocol_stdout is not None else None
+
     async def _run() -> None:
         # 【stdio 駆動】: 標準入出力ストリームで Server を走らせる (ローカル・無公開) 🔵 REQ-405
-        async with stdio_server() as (read_stream, write_stream):
+        async with stdio_server(stdout=out) as (read_stream, write_stream):
             await server.run(  # type: ignore[attr-defined]
                 read_stream, write_stream, server.create_initialization_options()
             )

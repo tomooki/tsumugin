@@ -305,3 +305,150 @@ def test_anchored_sequential_instrument_backend_reaches_topas(monkeypatch):
     assert "error" not in out, out
     assert calls
     assert {f["backend"] for f in out["frames"]} == {"topas"}
+
+
+def _ghost_runner(frame, phases, initial_cells):
+    """2 相の内側フレームでは cubic が 2 nm (#290 のゴースト) で BIC が良い。アンカー (frame 2) は健全。"""
+    import dataclasses
+
+    res = _stub_result(phases)
+    names = [p.phase_name for p in phases]
+    if len(names) == 1:
+        res = dataclasses.replace(res, final_gof=2.0, final_rwp=14.0)
+    ghost = len(names) == 2 and frame.axis_value != 2.0
+    return dataclasses.replace(res, crystallite_size_nm={
+        n: {"h0": 2.0 if (ghost and n == "cubic") else 80.0} for n in names
+    })
+
+
+def test_anchored_sequential_exposes_admissibility_when_enabled():
+    """★#290: anchor_config で ON にすると不採用理由 (crossovers[].rejected) が ③ に見える。既定 OFF は旧挙動。"""
+    frames = [_frame(i) for i in range(3)]
+    phases = [_phase("mono"), _phase("cubic")]
+    table = {"0": ["mono"], "2": ["mono", "cubic"]}
+    on = anchored_sequential(frames, phases, anchor_table=table, runner=_ghost_runner,
+                             anchor_config={"admissibility": True})
+    assert "error" not in on
+    (c,) = on["crossovers"]
+    assert c["admissibility"] == "kept" and c["unconverged_frames"] == []
+    assert any(r.startswith("size:cubic") for r in c["rejected"][0]["reasons"])
+    assert on["frames"][1]["phase_names"] == ["mono"] and on["frames"][1]["inadmissible"] == []
+    assert on["frames"][1]["crystallite_size_nm"] == {"mono": 80.0}
+    off = anchored_sequential(frames, phases, anchor_table=table, runner=_ghost_runner)
+    assert off["crossovers"][0]["admissibility"] == "" and off["crossovers"][0]["rejected"] == []
+    assert off["frames"][1]["phase_names"] == ["mono", "cubic"]
+
+
+# --- #289: 相の出入りする系列で cell_layers (電極層に系列の全相) ----------------------------------
+
+_SERIES_LAYERS = {
+    "radius_mm": 280, "entry_displacement_mm": 3.6, "refine_displacement": False,
+    "layers": [
+        {"name": "window", "thickness_mm": 0.015, "mu_cm": 10.0},
+        {"name": "electrode", "thickness_mm": 0.05, "phases": ["mono", "cubic"], "mu_cm": 80.0},
+    ],
+}
+
+
+def _topas_layer_calls(monkeypatch):
+    calls: list = []
+
+    def fake_topas(histograms, phases, **kwargs):
+        from dataclasses import replace
+
+        from tsumugin.topas.cell_layers import check_cell_layer_specs
+
+        # 実エンジンと同じ入口の検査を通す (旧実装は相集合が層の相と違うフレームで全部ここで止まった)
+        check_cell_layer_specs(histograms, [p.phase_name for p in phases])
+        calls.append((sorted(histograms[0].cell_layers.phase_layers), sorted(p.phase_name for p in phases)))
+        return replace(_stub_result(phases), backend="topas")
+
+    monkeypatch.setattr("tsumugin.topas.engine.run_topas_rietveld", fake_topas)
+    monkeypatch.setattr("tsumugin.insitu.engine._xrdml_to_xye", lambda src, dst: None)
+    return calls
+
+
+def test_anchored_sequential_cell_layers_follow_the_phase_set(monkeypatch):
+    """電極層に系列の全相を書けば、相集合の違うアンカー/区間がどれも止まらずに回る (#289)。"""
+    calls = _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(4)], [_phase("mono"), _phase("cubic")],
+        anchor_table={"0": ["mono"], "3": ["mono", "cubic"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" not in out, out
+    assert {tuple(layer) for layer, _ in calls} >= {("mono",), ("cubic", "mono")}
+    assert all(layer == frame for layer, frame in calls)
+
+
+def test_anchored_sequential_cell_layers_misspelled_phase_is_an_error_dict(monkeypatch):
+    calls = _topas_layer_calls(monkeypatch)
+    bad = {**_SERIES_LAYERS, "layers": [
+        {"name": "electrode", "thickness_mm": 0.05, "phases": ["mono", "cubik"], "mu_cm": 80.0},
+    ]}
+    out = anchored_sequential(
+        [_frame(i) for i in range(2)], [_phase("mono"), _phase("cubic")],
+        anchor_table={"0": ["mono"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": bad},
+    )
+    assert out["error_type"] == "TopasInputError" and "cubik" in out["error"], out
+    assert calls == []
+
+
+def test_anchored_sequential_cell_layers_need_not_hold_unused_catalog_phases(monkeypatch):
+    """catalog の未使用の候補相 (anchor_table も base_phases も参照しない) は層に無くてよい。
+
+    ``base_phases`` を省くと既定相集合 = catalog 全体なので、その場合は全相が必須 (精密化されうる)。
+    """
+    calls = _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(4)], [_phase("mono"), _phase("cubic"), _phase("spare")],
+        base_phases=[_phase("mono")],
+        anchor_table={"0": ["mono"], "3": ["mono", "cubic"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" not in out, out
+    assert calls
+
+
+def test_anchored_sequential_bad_anchor_table_is_not_reported_as_a_layer_error(monkeypatch):
+    """anchor_table の綴り違いは表の誤りとして返す (層の必須相を表から作るので、順序を誤ると層の誤りに見える)。"""
+    _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(2)], [_phase("mono"), _phase("cubic")],
+        base_phases=[_phase("mono")], anchor_table={"0": ["mnoo"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" in out and "層" not in out["error"] and "mnoo" in out["error"], out
+
+
+def test_anchored_sequential_out_of_range_anchor_rows_are_not_required_in_layers(monkeypatch):
+    """系列の外のフレームを指す anchor_table の行は精密化されないので、その相を層に必須にしない。"""
+    calls = _topas_layer_calls(monkeypatch)
+    out = anchored_sequential(
+        [_frame(i) for i in range(4)], [_phase("mono"), _phase("cubic"), _phase("tetra")],
+        base_phases=[_phase("mono")],
+        anchor_table={"0": ["mono"], "3": ["mono", "cubic"], "999": ["tetra"]},
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": _SERIES_LAYERS},
+    )
+    assert "error" not in out, out
+    assert calls
+
+
+def test_anchored_sequential_without_anchor_table_requires_only_the_base_phases(monkeypatch):
+    """anchor_table が無ければ精密化されるのは既定相集合 (base_phases) だけ — catalog の他の相は層に無くてよい。"""
+    calls = _topas_layer_calls(monkeypatch)
+    only_mono = {**_SERIES_LAYERS, "layers": [
+        {"name": "electrode", "thickness_mm": 0.05, "phases": ["mono"], "mu_cm": 80.0}]}
+    out = anchored_sequential(
+        [_frame(i) for i in range(3)], [_phase("mono"), _phase("cubic")], base_phases=[_phase("mono")],
+        instrument={"path": "x.instprm", "backend": "topas", "geometry": "debye_scherrer",
+                    "cell_layers": only_mono},
+    )
+    assert "error" not in out, out
+    assert calls and all(layer == ["mono"] for layer, _ in calls)

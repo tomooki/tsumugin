@@ -43,6 +43,7 @@ from ..insitu.model import (
 
 __all__ = [
     "INSITU_TOOLS",
+    "export_brml_frames",
     "identify_and_add_phase",
     "parametric_fit",
     "sequential_rietveld",
@@ -253,6 +254,17 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 #   系列の途中でエンジンが混ざっていないかの検算に使う。
                 "project_path": str(f.project_path),
                 "backend": str(f.backend),
+                # 【精密化後の構造と計算パターン (#294)】: 相名 → CIF / ヒストグラム順の Ycalc
+                #   ファイル。空 = 書き出していない (GSAS・保存しない解析)。
+                "exported_cifs": dict(f.exported_cifs),
+                "fit_pattern_paths": list(f.fit_pattern_paths),
+                # 【#290 admissibility】: 相名→結晶子サイズ [nm] (M10 のみ) と、M10 で採用した fit が
+                #   満たさなかった条件。**inadmissible が非空 = 「収束せず」** — 相集合・相分率を結論に
+                #   使わない。admissibility OFF (既定) と M9 逐次では空 (キーは常に存在)。
+                "crystallite_size_nm": {
+                    k: finite_or_none(v) for k, v in f.crystallite_size_nm.items()
+                },
+                "inadmissible": list(f.inadmissible),
             }
             for f in result.frames
         ],
@@ -317,6 +329,13 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 },
                 phase_names=tuple(fd.get("phase_names", ())),
                 refine_failed=bool(fd.get("refine_failed", False)),
+                # #290: 「収束せず」を往復で落とさない — 落とすと parametric_fit がゴースト相の
+                #   分率から転移を出版値として導出する
+                inadmissible=tuple(str(r) for r in (fd.get("inadmissible") or ())),
+                crystallite_size_nm={
+                    k: float(v) for k, v in (fd.get("crystallite_size_nm") or {}).items()
+                    if v is not None
+                },
                 phase_weight_fractions={
                     k: float(v)
                     for k, v in (fd.get("phase_weight_fractions") or {}).items()
@@ -325,6 +344,15 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
                 gpx_path=str(fd.get("gpx_path", "") or ""),
                 project_path=str(fd.get("project_path", "") or ""),
                 backend=str(fd.get("backend", "") or ""),
+                # 形の違う値 (手で編集した dict の [] や文字列) は空へ縮退する (隣の欄と同じ寛容さ)
+                exported_cifs=(
+                    {str(k): str(v) for k, v in fd["exported_cifs"].items()}
+                    if isinstance(fd.get("exported_cifs"), Mapping) else {}
+                ),
+                fit_pattern_paths=(
+                    tuple(str(p) for p in fd["fit_pattern_paths"])
+                    if isinstance(fd.get("fit_pattern_paths"), (list, tuple)) else ()
+                ),
             )
         )
     return SequentialRietveldResult(
@@ -558,6 +586,8 @@ def _runner_from_instrument(
     frame_specs: Sequence[FrameSpec],
     two_theta_limits: tuple[float, float] | None,
     charge_constraint: "ChargeConstraintConfig | None" = None,
+    series_phase_names: "Sequence[str] | None" = None,
+    layered_phase_names: "Sequence[str] | None" = None,
 ) -> Callable:
     """instrument spec (JSON) から make_gsas_runner で runner を組み立てる (Issue #93)。
 
@@ -567,6 +597,10 @@ def _runner_from_instrument(
     既定レシピへの**追加**段階) とは意味論が異なる — ① `make_gsas_runner` の既存契約をそのまま
     ② へ配線しているだけで、ここで新しい合成規則は作らない。JSON→RefinementStage の変換は
     `rietveld_tools` と共有する `_recipe_spec.stages_from_dicts` を使う (二重実装を避ける)。
+
+    ``series_phase_names`` は呼び出し側のツールが受け取った相 (``phases`` / ``initial_phases``) の名前。
+    ``cell_layers`` の層の相はフレームの相集合へ絞って使うので (#289)、綴り違いはこの全相名に対して検める。
+    ``layered_phase_names`` は層に属していなければならない相 (既定 = 全部; 修復では系列で使った相)。
     """
     from ..autorietveld.model import Geometry, Radiation
     from ..insitu.engine import make_runner
@@ -615,6 +649,13 @@ def _runner_from_instrument(
     )
     raw_zero = spec.get("fixed_zero_deg")
     fixed_zero_deg = None if raw_zero is None else check_float("instrument.fixed_zero_deg", raw_zero)
+    # 【電池セルの層 (系列で固定する量)】: 代表フレームで決めた s₀・µ の固定値 (`check_series_cell_layers`)。
+    from ..autorietveld.cell_layers import CellLayerStack
+
+    raw_layers = spec.get("cell_layers")
+    if raw_layers is not None and not isinstance(raw_layers, Mapping):
+        raise ValueError(f"instrument.cell_layers は層の積み重ね (dict) か null です: {raw_layers!r}")
+    cell_layers = None if raw_layers is None else CellLayerStack.from_dict(raw_layers)
     return make_runner(
         backend=backend,
         instrument_path=_instrument_path_resolver(spec, frame_specs),
@@ -628,6 +669,9 @@ def _runner_from_instrument(
         charge_constraint=charge_constraint,
         background_peaks=background_peaks,
         fixed_zero_deg=fixed_zero_deg,
+        cell_layers=cell_layers,
+        series_phase_names=series_phase_names,
+        layered_phase_names=layered_phase_names,
     )
 
 
@@ -855,6 +899,16 @@ def sequential_rietveld(
           ``phases[]`` の ``fixed_preferred_orientation`` / ``fixed_crystallite_size_nm``。値は代表フレームの
           ``auto_rietveld(backend="topas")`` の ``hist_profile[i].Zero`` / ``preferred_orientation`` /
           ``crystallite_size_nm`` から取る。GSAS では runner を組む時点で ``UnsupportedHistogramSpecError``
+        - ``cell_layers``: **電池セルの層補正** (`CellLayerStack.to_dict` 形, TOPAS 専用; 設計
+          ``docs/design/topas-cell-layer-corrections``)。系列では**代表フレームで決めた値で固定**したものだけを
+          受ける: ``refine_displacement: false`` + ``entry_displacement_mm`` = 代表フレームの
+          ``auto_rietveld(backend="topas")`` の ``hist_cell_displacement_mm[0]``、全層 ``mu_cm`` =
+          ``hist_cell_layer_mu[0][k].mu_cm`` (他の µ の指定は外す)。そうでなければ error dict。
+          層の相と ``initial_phases`` の全相名は一致させる (層に無い相・相に無い層の相はどちらも error dict)。
+          本ツールは全フレームで ``initial_phases`` を精密化する (相集合は変わらない)。**相の出入りする系列**
+          (フレームごとに相集合が変わる, #289) は ``anchored_sequential`` で回す — 電極層に系列の全相を書けば
+          各フレームの相集合だけに補正が掛かる。``phase_id`` (自動同定) とは併用できない (自動で入る相を
+          層に書けない)。``entry_displacement_mm`` の箱は透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す) / 反射 ±2 mm (#295)
 
         ``two_theta_limits`` は本引数の runner にも転送される (フレーム側指定が優先)。
     :param charge_constraint: **FR-318 電気化学制約の JSON spec**。キー: ``config``
@@ -869,7 +923,7 @@ def sequential_rietveld(
     :param phase_finder: 新相探索器 (注入可能、既定 MP 駆動)
     :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``
     """
-    from ..insitu.engine import run_sequential_rietveld
+    from ..insitu.engine import check_phase_id_with_cell_layers, run_sequential_rietveld
 
     # 【レンジ検証を縮退契約に載せる】: 旧実装は `two_theta_limits[0]` を直接引いており、1 要素等の
     #   取り違えで IndexError が MCP 境界を貫いていた (error dict へ縮退する契約に反する)。
@@ -894,7 +948,12 @@ def sequential_rietveld(
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None and instrument is not None:
-            runner = _runner_from_instrument(instrument, frame_specs, limits, cc_cfg)
+            runner = _runner_from_instrument(
+                instrument, frame_specs, limits, cc_cfg,
+                series_phase_names=[p.phase_name for p in phase_specs],
+            )
+        # ① の入口 (run_sequential_rietveld) でも止まるが、それは try の外なので ② はここで縮退させる
+        check_phase_id_with_cell_layers(pid, runner)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # AttributeError も捕捉 (F-final-1 安全網): 深い入れ子のゴミ (例 z_formula: "x") は
         # `.items()`/`.get()` で AttributeError になる — ② は例外を送出しない。
@@ -1205,10 +1264,82 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     }
 
 
-# 【M9 ツールレジストリ】: MCP_TOOLS へマージする 4 ツール (architecture.md §6 の 3 + FR-504 CSV)。
+@degrade_oserror
+def export_brml_frames(
+    brml_path: str,
+    out_dir: str,
+    *,
+    datalogger_csv: str | None = None,
+    stem: str | None = None,
+) -> dict:
+    """Bruker ``.brml`` (operando の繰り返し走査) をフレームごとの ``.xy`` に書き出し、
+    ``sequential_rietveld``/``anchored_sequential`` の ``frames`` にそのまま渡せる spec を返す (T6)。
+
+    ``.brml`` は XML の zip で、1 ファイルに数百フレームが入る (Bruker パウチ operando は 324)。
+    ``load_pattern`` (``data_format="BRML"``) が読めるのは 1 フレームのファイルだけなので、系列は
+    まずここで書き出す。``.brml`` は信頼しない入力として扱う (`reference.brml`: 展開せずメモリで読む・
+    DOCTYPE 拒否・大きさの上限)。
+
+    :param brml_path: ``.brml`` のパス
+    :param out_dir: ``.xy`` とフレーム表 ``<stem>_frames.csv`` の書き出し先
+    :param datalogger_csv: DIFFRAC の ``…--DataLogger.csv`` (任意)。無ければ ``.brml`` に埋め込まれた
+        DataLogger を使う。フレームの中央時刻で補間した値を ``frames[].logger`` に載せる
+    :param stem: 書き出すファイル名の頭 (既定は ``.brml`` のファイル名)
+    :returns: ``{"n_frames", "frame_specs": [FrameSpec dict], "frames": [{index, data_path, started,
+        duration_s, mean (走査に載った記録のフレーム平均; 例 modeActualVoltage), logger}], "manifest_csv",
+        "metadata" (波長・管球・ゴニオ半径 radius_mm), "warnings"}``。``frame_specs[].axis_value`` は
+        時刻のある最も早いフレームからの経過時間 [h] (時刻の分からないフレームは None)。
+        **フレームの電圧は ``mean.modeActualVoltage`` (走査に載った記録) を第一に使う** — 埋め込み時刻は
+        DataLogger に対して 6–7 s 遅れる (実測)。読めない/不正なファイルは ``{"error", "error_type"}``
+    """
+    from pathlib import Path
+
+    import numpy as np
+
+    from ..reference import brml as _brml
+
+    try:
+        f = _brml.read_brml(brml_path)
+        logger = _brml.read_datalogger_csv(datalogger_csv) if datalogger_csv else f.logger
+        stem_ = stem or Path(brml_path).stem
+        logged = _brml.logger_table(f.frames, logger)
+        paths = _brml.export_brml_frames(f, out_dir, stem=stem_, logged=logged)
+    except (ValueError, KeyError) as exc:
+        return {"error": str(exc), "error_type": type(exc).__name__}
+    t_first = min((fr.started for fr in f.frames if fr.started is not None), default=None)
+    frames, specs = [], []
+    for i, (fr, p) in enumerate(zip(f.frames, paths)):
+        hours = (
+            (fr.started - t_first).total_seconds() / 3600.0
+            if fr.started is not None and t_first is not None
+            else None
+        )
+        frames.append({
+            "index": i,
+            "data_path": str(p),
+            "started": fr.started.isoformat() if fr.started else None,
+            "duration_s": finite_or_none(fr.duration_s),
+            "mean": {n: finite_or_none(float(np.mean(v))) for n, v in fr.channels.items()},
+            "logger": {n: finite_or_none(float(v[i])) for n, v in logged.items()},
+        })
+        specs.append(FrameSpec(data_path=str(p), axis_value=hours, data_format="XY",
+                               label=p.name).to_dict())
+    return {
+        "n_frames": len(frames),
+        "frame_specs": specs,
+        "frames": frames,
+        "manifest_csv": str(Path(out_dir) / f"{stem_}_frames.csv"),
+        "metadata": {k: _jsonable(v) for k, v in f.metadata.items()},
+        "warnings": list(f.warnings),
+    }
+
+
+# 【M9 ツールレジストリ】: MCP_TOOLS へマージする 5 ツール (architecture.md §6 の 3 + FR-504 CSV +
+#   .brml の書き出し [T6])。
 INSITU_TOOLS: Mapping[str, object] = {
     "sequential_rietveld": sequential_rietveld,
     "identify_and_add_phase": identify_and_add_phase,
     "parametric_fit": parametric_fit,
     "write_sequential_csv": write_sequential_csv,
+    "export_brml_frames": export_brml_frames,
 }

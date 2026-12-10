@@ -27,6 +27,7 @@ from .._config_spec import (
 )
 from .._json import finite_or_none
 from .absorption import AbsorberLayer
+from .cell_layers import CellLayerStack
 from .diagnostics import CovarianceRecord, WeakVariable
 
 T = TypeVar("T")
@@ -114,6 +115,10 @@ def _profile_bounds(
 
 def _instrument_profile(name: str, value: object) -> "InstrumentProfile":
     return InstrumentProfile.from_dict(_mapping(name, value))
+
+
+def _cell_layers(name: str, value: object) -> "CellLayerStack":
+    return CellLayerStack.from_dict(_mapping(name, value))
 
 
 def _absorber_layers(name: str, value: object) -> "tuple[AbsorberLayer, ...]":
@@ -251,8 +256,19 @@ class BackgroundPeak:
         )
 
 
-#: 球面調和の項の名前 (``y20`` / ``y22p`` / ``y44m`` …)。``y00`` は規格化の基準 (常に 1)。
-_HARMONIC_NAME = re.compile(r"^y\d\d[pm]?$")
+#: 球面調和の項の名前。TOPAS は Laue 群で書き分ける (実 tc.exe の ``.out``, 2026-11-04 実測):
+#: 立方晶以外は ``y20`` / ``y22p`` / ``y44m`` …、立方晶は立方調和 ``k41`` / ``k61`` / ``k62`` / ``k81`` …
+#: (``p``/``m`` は付かない)。2 桁目の数字が次数。
+_HARMONIC_NAME = re.compile(r"^(?:y\d\d[pm]?|k\d\d)$")
+
+#: 0 次の項 (系統ごと)。規格化の基準で常に 1 — 係数としては渡さない。
+SPHERICAL_HARMONIC_ORIGINS = frozenset({"y00", "k00"})
+
+
+#: 球面調和の選択配向の最大次数。**TOPAS 7 の tc.exe は ``sh_order`` 10 以上で異常終了する**
+#: (#292, 2026-11-21 実測: Fm-3m・Pm-3・P4/mmm・P6/mmm・P-1 のどれも 8 は完走・10/12/… は
+#: 異常終了)。固定の選択配向 (TOPAS 専用) と TOPAS の ``preferred_orientation`` 段が共有する。
+PREFERRED_ORIENTATION_MAX_ORDER = 8
 
 
 @dataclass(frozen=True)
@@ -264,7 +280,9 @@ class FixedPreferredOrientation:
     項の名前と組はエンジンが空間群 (Laue 群) から決めるので、手で組まない。
 
     :param order: 球面調和の次数 (偶数, 2–8)
-    :param coefficients: 項 → 係数 (``y00`` を除く。``y00`` は常に 1 で固定)
+    :param coefficients: 項 → 係数 (0 次の ``y00``/``k00`` を除く。0 次は常に 1 で固定)。立方晶は
+        立方調和 (``k41`` …) で、``y`` 系と混ぜない (混ぜた行は tc.exe が異常終了する)。立方晶の
+        2 次は 0 次しか無いので空になる
     """
 
     order: int
@@ -274,17 +292,29 @@ class FixedPreferredOrientation:
         s = "FixedPreferredOrientation"
         if isinstance(self.order, bool) or not isinstance(self.order, int):
             raise ValueError(f"{s}.order は整数である必要があります: {self.order!r}")
-        if self.order < 2 or self.order > 8 or self.order % 2:
-            raise ValueError(f"{s}.order は 2 から 8 の偶数である必要があります: {self.order!r}")
+        if self.order < 2 or self.order > PREFERRED_ORIENTATION_MAX_ORDER or self.order % 2:
+            raise ValueError(
+                f"{s}.order は 2 から {PREFERRED_ORIENTATION_MAX_ORDER} の偶数である必要があります: "
+                f"{self.order!r}"
+            )
         for name, value in self.coefficients.items():
-            if not isinstance(name, str) or not _HARMONIC_NAME.match(name) or name == "y00":
+            if (
+                not isinstance(name, str) or not _HARMONIC_NAME.match(name)
+                or name in SPHERICAL_HARMONIC_ORIGINS
+            ):
                 raise ValueError(
-                    f"{s}.coefficients の項名 {name!r} が球面調和の項 (y20, y22p, y44m …; y00 を除く) "
-                    "ではありません。精密化結果の preferred_orientation をそのまま渡してください"
+                    f"{s}.coefficients の項名 {name!r} が球面調和の項 (y20, y22p, y44m … / 立方晶は "
+                    "k41, k61, k62 …; 0 次の y00/k00 を除く) ではありません。精密化結果の "
+                    "preferred_orientation をそのまま渡してください"
                 )
             if int(name[1]) > self.order:
                 raise ValueError(f"{s}.coefficients の項 {name!r} は次数 {self.order} を超えます")
             _finite(f"{s}.coefficients.{name}", value)
+        if len({name[0] for name in self.coefficients}) > 1:
+            raise ValueError(
+                f"{s}.coefficients に球面調和 (y…) と立方調和 (k…) が混在しています: "
+                f"{sorted(self.coefficients)}。項の系統は相の Laue 群で決まります"
+            )
 
     def __hash__(self) -> int:
         # 係数は dict なので自動生成の hash は落ちる — 落ちると `PhaseSpec` 全体が hash できなくなる
@@ -433,6 +463,11 @@ class HistogramSpec:
     装置由来で系列を通じて変わらないゼロ点を代表フレームで 1 回決め、全フレームで固定するのに用いる
     (#249 受け入れ条件 3)。CW のみ。**TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する。
     既定 None (従来どおり装置ファイルの値から始め、``displacement`` 段で解放する)。"""
+    cell_layers: "CellLayerStack | None" = None
+    """電池 operando セルの層の積み重ね (`cell_layers.CellLayerStack`)。各相を層に置き、層の位置による
+    ピークのずれ (入射面の変位 1 自由度、``cell_displacement`` 段で解放) と層ごとの吸収を補正する。
+    **TOPAS 経路だけが実装**しており、GSAS 経路は精密化の前に拒否する (GSAS-II に相ごとの試料変位が無い)。
+    既定 None (補正なし)。設計 ``docs/design/topas-cell-layer-corrections``。"""
 
     def to_dict(self) -> dict[str, object]:
         """MCP JSON 露出用に素の型 dict へ写像する (Enum→値文字列, tuple→list)。"""
@@ -461,6 +496,7 @@ class HistogramSpec:
             "absorber_layers": [layer.to_dict() for layer in self.absorber_layers],
             "background_peaks": [peak.to_dict() for peak in self.background_peaks],
             "fixed_zero_deg": self.fixed_zero_deg,
+            "cell_layers": self.cell_layers.to_dict() if self.cell_layers is not None else None,
         }
 
     @classmethod
@@ -487,6 +523,7 @@ class HistogramSpec:
             absorber_layers=spec_value(d, "absorber_layers", s, (), _absorber_layers),
             background_peaks=spec_value(d, "background_peaks", s, (), _background_peaks),
             fixed_zero_deg=spec_value(d, "fixed_zero_deg", s, None, check_float),
+            cell_layers=spec_value(d, "cell_layers", s, None, _cell_layers),
         )
 
 
@@ -1301,6 +1338,12 @@ def coerce_coord_esd(values: object) -> CoordEsd:
     return out  # type: ignore[return-value]
 
 
+#: `AutoRietveldResult.hist_profile` の軸発散のキー (TOPAS 経路, #294)。TOPAS の
+#: ``Simple_Axial_Model`` = **フィラメント長 [mm]** で、GSAS の ``SH/L`` (無次元) とは別の量 —
+#: 単位を読む側 (`claims`) と書く側 (`topas.result_export`) が同じ名前を参照する。
+AXIAL_PROFILE_KEY = "Simple_Axial_Model"
+
+
 @dataclass(frozen=True)
 class AutoRietveldResult:
     """自動 Rietveld 解析の総合結果。
@@ -1509,7 +1552,9 @@ class AutoRietveldResult:
     #   (例: TOPAS 経路 — 空と混同させない)。観測のみ。
     coordinate_freedom_mismatches: "Mapping[str, tuple[tuple[str, str, str], ...]] | None" = None
     # 【書き出した精密化後の構造】(fit-then-judge P1a): 相名 → CIF パス。
-    #   `run_auto_rietveld(export_cif_dir=)` を指定したときだけ埋まる。空 = 書き出していない。
+    #   GSAS 経路は `run_auto_rietveld(export_cif_dir=)` を指定したときだけ埋まる。TOPAS 経路
+    #   (#294) は ``export_cif_dir`` があればそこへ、無ければ成果物 (`project_path`) の中へ書く
+    #   (結果に載せた格子・座標・占有率・Uiso の値)。空 = 書き出していない。
     exported_cifs: Mapping[str, str] = field(default_factory=dict)
     # 【成果物の退避理由】: 頼まれた根 (`gpx_dir` / env / データ隣接) に run ディレクトリを
     #   作れず、成果物 (`gpx_path` / `project_path`) を**一時領域へ退避して保存した**ときの理由
@@ -1545,13 +1590,38 @@ class AutoRietveldResult:
     #   昇順)。相集合の完全性の証人 (反射から離れた窓の残差) の入力。None = 計測していない
     #   (反射リストが無い・TOPAS 経路)。空タプルは「範囲内に反射が無い」。観測のみ。
     reflection_two_theta: "tuple[float, ...] | None" = None
+    # 【残差の点ごとのピーク幅】 (2026-12-02): `residual_two_theta` の各点での FWHM [°2θ] を
+    #   **バックエンド自身のピーク形状の式**で出したもの。空なら証人は `hist_profile[0]` (GSAS の
+    #   U,V,W,X,Y) から幅を作る (GSAS 経路)。TOPAS の TCHZ はガウス分散に Abs() を掛け、
+    #   CS_L/Strain_L が別に幅を足すので、GSAS の式へ換算して通すと幅が変わる — だから幅そのものを運ぶ。
+    residual_fwhm: tuple[float, ...] = ()
     # 【系列で固定する量の値】(#249 受け入れ条件 3): 代表フレームで決めた値を、系列の全フレームの
     #   `PhaseSpec.fixed_preferred_orientation` / `fixed_crystallite_size_nm` へそのまま渡すための出力。
     #   レイアウトは `cell_strain` と同じ (相名 → ``"h<索引>"`` → 値)。**TOPAS 経路だけが埋める**
     #   (GSAS 経路は空 — 固定の入力も GSAS は拒否する)。ゼロ点は `hist_profile[i]["Zero"]`。
     #   選択配向は `FixedPreferredOrientation.to_dict` の形 (``{"order", "coefficients"}``,
-    #   ``y00`` を除く)。段に preferred_orientation / size_strain が無く張られていない相は載らない。
+    #   0 次の ``y00``/``k00`` を除く)。段に preferred_orientation / size_strain が無く張られていない相は載らない。
     preferred_orientation: Mapping[str, Mapping[str, Mapping[str, object]]] = field(
         default_factory=dict
     )
     crystallite_size_nm: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    # 【電池セルの層補正】(`HistogramSpec.cell_layers`, TOPAS 経路だけが埋める): ヒストグラム順。
+    #   s₀ = 先頭層の入射面の変位 [mm] (層を持たないヒストグラムは None)。esd は解放して精密化した
+    #   ときだけ (固定・未精密化は None — 0.0 を捏造しない)。系列ではこの値を
+    #   `CellLayerStack.with_fixed` で全フレームへ配る。層ごとの位置は厚みから導けるので載せない。
+    hist_cell_displacement_mm: tuple["float | None", ...] = ()
+    hist_cell_displacement_esd: tuple["float | None", ...] = ()
+    # 層ごとに解いた µ [1/cm] と出どころ (ヒストグラム → 層 → (層名, µ, 出どころ))。µ は入力から
+    #   導かれる量だが相の構造と波長にも依存するので監査のために残す。
+    hist_cell_layer_mu: tuple[tuple[tuple[str, float, str], ...], ...] = ()
+    # 【相ごとの装置プロファイル】(#294, TOPAS 経路だけが埋める): 相名 → ``"h<索引>"`` →
+    #   {U,V,W,X,Y} (**GSAS の語彙と単位**; `topas.instrument.tchz_to_gsas_cw_profile`)。TOPAS は
+    #   ``TCHZ_Peak_Type`` を相ごとに持つ (GSAS はヒストグラムに 1 つ)。全相で値が一致するときだけ
+    #   `hist_profile` にも U..Y を載せる — 相で違う値のどれかを黙ってヒストグラムの値と名乗らない。
+    phase_profile: Mapping[str, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
+    # 【計算パターン】(#294, TOPAS 経路だけが埋める): ヒストグラム順のファイルパス。タブ区切りで
+    #   先頭行が見出し ``#x yobs ycalc ydiff weight ycalc_nonphase ycalc[<相名>]…``。最後に受理した
+    #   段の tc.exe が書いた値 (``xdd_out`` / ``phase_out_X``)。``ycalc_nonphase`` = Ycalc − Σ相
+    #   (背景など相以外の寄与)。成果物 (`project_path`) の中に置くので、成果物を保存しなかった
+    #   解析・受理した段が無い解析は空。GSAS 経路は ``gpx_path`` の .gpx が Ycalc を持つので空。
+    fit_pattern_paths: tuple[str, ...] = ()

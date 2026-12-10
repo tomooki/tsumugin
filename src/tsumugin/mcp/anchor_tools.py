@@ -140,6 +140,15 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 # FR-335: 結合ゲートの効き ("" 未適用 / kept / moved / no_valid_candidate)。
                 # "no_valid_candidate" は ③ が相集合を疑い直す手掛かりなので必ず出す。
                 "bond_gate": str(p.get("bond_gate", "")),
+                # #290 相ごとの admissibility ("" 未適用 = 既定 OFF / kept / unconverged)・
+                # 非許容だった候補フレームと理由 (採られなかった側を含む)・「収束せず」のフレーム。
+                "admissibility": str(p.get("admissibility", "")),
+                "rejected": [
+                    {"frame": r["frame"], "direction": r["direction"],
+                     "reasons": list(r["reasons"])}
+                    for r in p.get("rejected", ())
+                ],
+                "unconverged_frames": list(p.get("unconverged_frames", ())),
             })
     return anchors, crossovers
 
@@ -179,6 +188,14 @@ def anchored_sequential(
         ``anchor_config.anchor_confidence_min`` 以上であること (既定 0.5 なので 1.0 で通る)
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
         ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
+        **相ごとの admissibility (#290, 既定 OFF)**: ``admissibility: true`` で、bic の比較の前に
+        結晶子サイズ ≥ ``min_crystallite_size_nm`` (既定 5 nm)・格子長が軸ごとに区間を挟むアンカーの
+        値の範囲 ±``max_cell_drift`` (既定 0.05)・争点の相 (両アンカーに共通でない相) の重量分率 >
+        ``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**) かつ
+        > ``significance_sigma``·esd (既定 3) を検める (``require_frame_validity`` で validity も, #210)。
+        非許容な経路は許容な経路がある限り勝たず、理由は ``crossovers[].rejected``、採用経路で条件を
+        満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」) と
+        ``crossovers[].unconverged_frames`` に出る。
         ``max_workers`` (int, 既定 1) で互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に
         回す (#249) — **TOPAS の runner だけ** (結果は逐次とビット同一)。GSAS-II では逐次で回り ``warnings``
         に 1 行出る。未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
@@ -186,7 +203,11 @@ def anchored_sequential(
         path/paths/radiation/geometry/background_coeffs/max_cyc/auto_freeze_minor_cells/recipe/
         backend)。runner 未指定時のみ使う。None かつ runner も None なら engine 既定 GSAS runner
         (実験室 X 線)。``backend: "topas"`` でアンカーも区間も TOPAS で回す (#249; ``charge_constraint``
-        も同じ意味で効く)
+        も同じ意味で効く)。``cell_layers`` (電池セルの層補正, TOPAS 専用) は電極層の ``phases`` に
+        ``phases`` の全相を書けば、相集合の違うアンカー/区間それぞれでその相集合だけに補正が掛かる (#289)。
+        層に書いてよいのは ``phases`` ∪ ``base_phases`` の相、層に必須なのは ``anchor_table`` が参照する相と
+        ``base_phases`` (``base_phases`` を省くと既定相集合 = catalog 全体なので全相が必須。catalog に未使用の
+        候補相を置くなら ``base_phases`` を明示する)。外れはどちらも回す前に error dict
     :param charge_constraint: **FR-318 電気化学制約の JSON spec** (sequential_rietveld と同一形:
         ``config`` + ``targets`` [= ``alkali_budget`` 出力] + ``per_phase_content``)。有効時は
         (1) 単相アンカーで制約有無 A/B → ΔRwp 超過で不可逆容量疑いの警告 + **x₀ 校正の提案**
@@ -206,8 +227,8 @@ def anchored_sequential(
     :param runner: **注入/テスト用** callable ((frame, phases, initial_cells)→AutoRietveldResult)。
         JSON 越しには渡せない。明示指定時は instrument より優先
     :returns: M9 と同型の系列結果 dict (frames/phase_names/appearances/warnings; per-frame に出版値
-        重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**
-        を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
+        重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
+        ``admissibility``・``rejected``・``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
         ``{"error", "error_type"}`` (③ は LLM なので例外は回復不能)
     """
     from ..insitu.anchor.engine import run_anchored_sequential
@@ -231,13 +252,29 @@ def anchored_sequential(
         if charge_constraint is not None:
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
         limits = _parse_two_theta_limits(two_theta_limits)
-        if runner is None and instrument is not None:
-            runner = _runner_from_instrument(instrument, frame_specs, limits, cc_cfg)
+        # anchor_table を先に検める: 層の必須相をこの表から作るので、表の綴り違いや裸の文字列の行を
+        # cell_layers の誤り (「どの層にも属していません」) として報告しないように。
         identifier = (
             _identifier_from_table(anchor_table, frame_specs, catalog, anchor_confidence)
             if anchor_table is not None
             else None
         )
+        if runner is None and instrument is not None:
+            names = sorted(set(catalog) | {p.phase_name for p in base})
+            # 層に必須の相 = 実際に精密化されうる相 (anchor_table が参照する相 + base_phases)。catalog の
+            # 未使用の候補相は層に無くてよい (repair_frames と同じ「許容/必須」の分け方; #289)。
+            if anchor_table is None:
+                used = {p.phase_name for p in base}  # identifier が無ければ精密化されるのは既定相集合だけ
+            else:
+                # 表は上で検めた (範囲内の行の catalog に無い名前は KeyError)。範囲外フレームの行は
+                # 精密化されないので数えない。
+                used = {p.phase_name for p in base} | {
+                    n for k, row in anchor_table.items() if 0 <= int(k) < len(frame_specs) for n in row
+                }
+            runner = _runner_from_instrument(
+                instrument, frame_specs, limits, cc_cfg,
+                series_phase_names=names, layered_phase_names=sorted(used),
+            )
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         # AttributeError も捕捉 (F-final-1 安全網): charge_constraint の深い入れ子のゴミは
         # AttributeError になる — ② は例外を送出しない。
