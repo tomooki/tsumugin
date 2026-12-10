@@ -1502,7 +1502,8 @@ def test_benchmark_t4_multiphase_tof_synchrotron():
     assert result.refined_cells["NAC"][0] == pytest.approx(10.2502, rel=3e-4)
     assert result.refined_cells["CaF2"][0] == pytest.approx(5.4640, rel=3e-4)
     # 【既知の赤旗】: CaF2 の Ca が Uiso < 0。**GSAS も同じ条件で −0.0109** (validity fail) なので
-    #   TOPAS 固有の欠陥ではなく、データ/モデル側の未解決事項。直ったら落ちて記録の更新を強制する。
+    #   TOPAS 固有の欠陥ではなく、**11BM 放射光の CaF2 反射強度に由来する** (TOF だけなら両エンジン
+    #   とも正; README §「T4 CaF2 Uiso<0 の切り分け」)。直ったら落ちて記録の更新を強制する。
     assert not result.validity.passed, (
         "CaF2 の Uiso が負でなくなった — 記録を更新すること (この赤旗は既知の状態の固定)"
     )
