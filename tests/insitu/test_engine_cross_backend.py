@@ -94,7 +94,13 @@ def test_topas_series_follows_the_dehydration_into_delta():
     result = _run("topas", ("alpha", "delta"), auto_freeze_minor_cells=0.2)
 
     first, last = result.frames
-    assert first.phase_fractions["alpha"] > 0.8
+    # 【値ではなく「alpha 支配」を縛る】 (#291, 2026-11-22 実測): 旧閾値 0.8 を main (alpha 0.854) が
+    #   超えていたのは、採用段で**主相 alpha のガウス幅² が測定範囲全体で負** (U,V,W = -0.0126, 0.0024,
+    #   -0.0021; 最小 -0.0066) という #291 が禁じる非物理なプロファイルの上でだった。幅² を非負にすると
+    #   0.795 (Rwp は 11.33–11.37 で同じ)。030 の delta の TCHZ はデータで決まらない (esd 20–70・箱の端)
+    #   ので分率は揺れ、どの版も期待 (~0.91) より delta を過大に取る — 少数相のプロファイルの扱いは別件。
+    assert first.phase_fractions["alpha"] > 0.75
+    assert first.phase_fractions["alpha"] > 2 * first.phase_fractions["delta"]
     assert last.phase_fractions["delta"] > 0.6
     assert last.rwp < 10.0
     assert [f.backend for f in result.frames] == ["topas", "topas"]

@@ -752,3 +752,27 @@ def test_repair_carries_the_topas_project_of_the_adopted_trial():
     assert report.repairs[0].project_path == "runs/repair-f2"
     adopted = [e.payload for e in ledger.entries if e.kind == "insitu_repair_adopted"]
     assert adopted[0]["project_path"] == "runs/repair-f2"
+
+
+def test_repair_carries_the_cifs_and_fit_patterns_of_the_adopted_trial():
+    """修復は元の系列結果を置き換えるので、修復後の構造と Ycalc は修復の記録から引く (#294)。"""
+    from dataclasses import replace
+
+    frames = _base_frames(5)
+    fr_results = tuple(
+        _frame(i, r, {"alpha": 1.0}, cells=GOOD_CELL) for i, r in enumerate([8.0, 8.0, 15.0, 8.0, 8.0])
+    )
+    result = SequentialRietveldResult(frames=fr_results)
+    disc = detect_discontinuities(result, rwp_delta=1.8)
+
+    def runner(frame, phases, initial_cells):
+        return replace(
+            _result(rwp=7.0, cells=GOOD_CELL, fractions={"alpha": 1.0}),
+            backend="topas", project_path="runs/repair-f2",
+            exported_cifs={"alpha": "runs/repair-f2/refined_alpha.cif"},
+            fit_pattern_paths=("runs/repair-f2/fit_h0.txt",),
+        )
+
+    report = repair_isolated(frames, result, [ALPHA], runner, disc, ledger=Ledger())
+    assert dict(report.repairs[0].exported_cifs) == {"alpha": "runs/repair-f2/refined_alpha.cif"}
+    assert report.repairs[0].fit_pattern_paths == ("runs/repair-f2/fit_h0.txt",)

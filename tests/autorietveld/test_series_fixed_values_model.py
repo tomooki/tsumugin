@@ -60,10 +60,28 @@ def test_background_peak_rejects_unphysical_values(kw):
     (4, {"c20": 0.1}),           # 項名でない
     (2, {"y40": 0.1}),           # 次数を超える項
     (4, {"y20": math.nan}),
+    (4, {"k00": 1.0}),           # 立方晶の規格化の基準も渡さない
+    (4, {"k61": 0.1}),           # 立方晶の項でも次数を超えるものは拒否
+    (4, {"k4": 0.1}),            # 項名でない
+    (4, {"k41p": 0.1}),          # 立方調和に p/m は付かない
+    (4, {"y20": 0.1, "k41": 0.1}),  # 系統の混在 (tc.exe が異常終了する組)
 ])
 def test_fixed_preferred_orientation_rejects_malformed_input(order, coefficients):
     with pytest.raises(ValueError):
         FixedPreferredOrientation(order, coefficients)
+
+
+@pytest.mark.parametrize("order, coefficients", [
+    (4, {"k41": 0.65}),
+    (6, {"k41": -0.10, "k61": -0.98}),
+    # m-3 (Pm-3) では k62 も出る — 実 tc.exe の .out から (2026-11-04 実測)
+    (8, {"k41": 0.17, "k61": 0.19, "k62": 1.13, "k81": -1.23}),
+    (2, {}),                     # 立方晶の 2 次は k00 しか無い = 係数なし
+])
+def test_fixed_preferred_orientation_accepts_cubic_harmonics(order, coefficients):
+    """立方晶では tc.exe が立方調和 (k00/k41/k61/k62/k81 …) で書く — 精密化結果をそのまま渡せる。"""
+    po = FixedPreferredOrientation(order, coefficients)
+    assert FixedPreferredOrientation.from_dict(po.to_dict()) == po
 
 
 @pytest.mark.parametrize("size", [0.0, -5.0, math.inf])

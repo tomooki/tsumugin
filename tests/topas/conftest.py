@@ -80,7 +80,8 @@ def synthetic_data(tmp_path_factory) -> "tuple[Path, Path]":
     prm = base / "i.instprm"
     prm.write_text(
         "#GSAS-II instrument parameter file\n"
-        "Type:PXC\nBank:1.0\nLam:1.540600\nZero:0.0\n",
+        # Polariz. は必須 (TOPAS の LP_Factor をここから組む; GSAS-II も無いと精密化できない)。
+        "Type:PXC\nBank:1.0\nLam:1.540600\nZero:0.0\nPolariz.:0.5\n",
         encoding="ascii",
     )
     return xye, prm

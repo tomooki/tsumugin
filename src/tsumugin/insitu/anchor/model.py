@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -49,6 +50,21 @@ class AnchorConfig:
     :param max_workers: 互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に回す本数
         (#249)。**TOPAS の runner だけが並列にできる** (他は逐次に落として警告; 結果は逐次と同じ)。
         既定 1 (逐次)。
+    :param admissibility: パス比較の**前に**相ごとの admissibility を掛けるか (#290; **既定 False**
+        — 実系列での検証を経て既定を決める)。BIC は相を足せば背景の合わせ残しまで吸うので、物理的に
+        ありえない相 (nm 級の結晶子・格子の暴走・有意でない少数相) を含むパスを系統的に採る。True で、
+        非許容なフレームを含む経路は許容な経路がある限り勝てず、どちらのパスも満たさないフレームは
+        ``FrameRietveldResult.inadmissible`` で「収束せず」と明示する。False は経路の選定・組立・台帳が
+        旧挙動とビット同一 (出力には ``crystallite_size_nm`` / 空の ``inadmissible`` の欄が増えるだけ)。
+    :param min_crystallite_size_nm: 結晶子サイズの下限 [nm] (既定 5.0; 全相)。0 で無効。
+        ``PhaseSpec.fixed_crystallite_size_nm`` で利用者が固定した相は判定しない。
+    :param max_cell_drift: 格子長 (a,b,c) の、軸ごとに区間を挟むアンカーの値の範囲からの相対ずれの
+        上限 (**分率**, 既定 0.05 = 5%)。0 で無効。
+    :param min_weight_fraction: 区間の争点の相 (両アンカーに共通でない相) に要する**重量分率 (wt%,
+        Scale ではない)** の下限 (**分率**, 既定 0.01 = 1 wt%)。0 で無効。
+    :param significance_sigma: 争点の相に要する ``wt > k·esd`` の k (既定 3.0)。esd が無い相は下限だけ。
+    :param require_frame_validity: フレームの ``validity_passed`` も admissibility に含めるか
+        (#210; 既定 False)。`check_validity` は格子を CIF 値と比べるので operando では既定で課さない。
     """
 
     anchor_confidence_min: float = 0.5
@@ -67,8 +83,21 @@ class AnchorConfig:
     bond_tol_hi: float = 1.3
     hysteresis_frames: int = 2
     max_workers: int = 1
+    admissibility: bool = False
+    min_crystallite_size_nm: float = 5.0
+    max_cell_drift: float = 0.05
+    min_weight_fraction: float = 0.01
+    significance_sigma: float = 3.0
+    require_frame_validity: bool = False
 
     def __post_init__(self) -> None:
+        for name in ("min_crystallite_size_nm", "max_cell_drift", "min_weight_fraction",
+                     "significance_sigma"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"AnchorConfig.{name} は 0 以上の有限値である必要があります: {value!r}")
         if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
             raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
         if self.max_workers < 1:
@@ -136,6 +165,10 @@ class Anchor:
         (2026-08-20 規定「全解析で保存する」)。
     :param project_path: 同じく TOPAS の成果物ディレクトリ (#249; GSAS なら "")。
     :param backend: 段階 B を精密化したエンジン (#249; "" = 不明)。
+    :param exported_cifs: 段階 B の精密化後の構造 (相名 → CIF パス, #294; 空 = 書き出していない)。
+    :param fit_pattern_paths: 段階 B の計算パターン (ヒストグラム順, #294)。
+    :param crystallite_size_nm: 相名→結晶子サイズ [nm] (段階 B 由来, #290)。アンカーフレーム自身の
+        admissibility の入力。既定空 dict (取れない runner/スタブ)。
     """
 
     frame_index: int
@@ -157,6 +190,9 @@ class Anchor:
     gpx_path: str = ""
     project_path: str = ""
     backend: str = ""
+    exported_cifs: Mapping[str, str] = field(default_factory=dict)
+    fit_pattern_paths: tuple[str, ...] = ()
+    crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def phase_names(self) -> tuple[str, ...]:
@@ -205,6 +241,12 @@ class CrossoverChoice:
         既に結合妥当 / ``"moved"`` = 僅差帯で結合妥当な候補へ crossover を移した /
         ``"no_valid_candidate"`` = 僅差帯の全候補が結合不当だったため bic 最良を保持
         (**黙って不当経路を採らず ③ に疑う手掛かりを残す**)。
+    :param admissibility: 相ごとの admissibility (#290) の効き。``""`` = 未適用 (既定 OFF) /
+        ``"kept"`` = 採用経路に非許容フレームが無い / ``"unconverged"`` = 採用経路に非許容フレームが
+        残った (``unconverged`` に列挙)。
+    :param rejected: 区間で非許容だった候補フレーム (``{"frame", "direction", "reasons"}`` の列)。
+        採られなかった側も含む — ③ が「なぜその相集合を採らなかったか」を検算する根拠。
+    :param unconverged: **採用経路**で条件を満たさないフレーム → 理由 (「収束せず」)。
     """
 
     crossover_frame: int | None
@@ -213,3 +255,7 @@ class CrossoverChoice:
     monotonic: bool = True
     reason: str = ""
     bond_gate: str = ""
+    admissibility: str = ""
+    # dict を含む欄は hash に入れない (frozen dataclass の hash 可能性を保つ)
+    rejected: tuple[Mapping[str, object], ...] = field(default=(), hash=False)
+    unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict, hash=False)

@@ -36,8 +36,14 @@ import re
 from dataclasses import replace
 from typing import Mapping, Sequence
 
-from ..autorietveld.model import RefinementStage, element_rank_labels
+from ..autorietveld.model import (
+    PREFERRED_ORIENTATION_MAX_ORDER,
+    SPHERICAL_HARMONIC_ORIGINS,
+    RefinementStage,
+    element_rank_labels,
+)
 from ..errors import TsumuginError
+from .instrument import toggle_tchz_declarations
 from .inp import (
     DEFAULT_SCALE,
     Param,
@@ -78,6 +84,7 @@ SUPPORTED_FLAGS: frozenset[str] = frozenset(
         "occupancy",
         "size_strain",
         "displacement",
+        "cell_displacement",
         "profile",
         "profile_lorentzian",
         "profile_asymmetry",
@@ -131,6 +138,7 @@ _TOF_WIDTH_NAMES = ("tofw1", "tofw2")
 #: 球面調和の既定次数 (GSAS 側 `engine._apply_stage` の `Pref.Ori.` 既定と揃える)。
 _PO_DEFAULT_ORDER = 4
 
+
 _PROFILE_NAMES = {"profile": ("u", "v", "w"), "profile_lorentzian": ("x", "y")}
 
 #: GSAS の CW プロファイルのキー → TOPAS ``TCHZ_Peak_Type`` の名前。**ローレンツ項は名前が
@@ -160,6 +168,7 @@ _DISPLACEMENT_KEYS = frozenset({"Shift", "DisplaceX", "DisplaceY"})
 #: ======================  ==================================================================
 #: ``cell``                格子
 #: ``displacement``        ゼロ点 ze (TOPAS の ``displacement`` 段が解放するもの)
+#: ``cell_displacement``   電池セルの入射面の変位 s₀ (``cl_h<i>_sd``; ``cell_layers`` のみ, GSAS に対応物なし)
 #: ``profile``             TCHZ の u,v,w,x,y・``Simple_Axial_Model``・TOF の幅
 #:                         (GSAS: U,V,W,X,Y,Zero,SH/L,alpha,beta,sig)
 #: ``size_strain``         ``CS_L``/``Strain_L``・**選択配向** (GSAS: Size, Mustrain, Pref.Ori.)
@@ -169,7 +178,8 @@ _DISPLACEMENT_KEYS = frozenset({"Shift", "DisplaceX", "DisplaceY"})
 #:
 #: **どの名前でも凍結しないもの** (GSAS と同じ): 背景・スケール・吸収・静水圧歪み ε。
 FREEZE_KEEP_NAMES: frozenset[str] = frozenset(
-    {"cell", "displacement", "profile", "size_strain", "atoms", "scale", "background"}
+    {"cell", "displacement", "cell_displacement", "profile", "size_strain", "atoms", "scale",
+     "background"}
 )
 
 #: GSAS の keep 語彙のうち、TOPAS が理由付きで拒否する名前。
@@ -323,19 +333,18 @@ def _toggle_profile_names(hist: TopasHistogram, keys: tuple[str, ...], enable: b
 
     ピーク形状の行は **``str`` ブロック内** = `PhaseHistogramTerms.peak_type` にある
     (xdd 直下だと TOPAS が解決できないため)。
+
+    **宣言 (マクロ引数の ``名前,``) だけを書き換える** (#291): ``w`` の値には幅² ≥ 0 の下限式
+    (`topas.instrument._tchz_gaussian_floor`) が付き、その式は u, v, z を名前で参照する。行の
+    全出現を置換すると式中の参照が ``!pku…`` に化けて INP が壊れる。
     """
     terms = dict(hist.phase_terms)
     for phase_name, term in terms.items():
         if not term.peak_type:
             continue
-        line = term.peak_type
-        for key in keys:
-            marker = f"pk{key}"
-            if enable:
-                line = line.replace(f"!{marker}", marker)
-            elif f"!{marker}" not in line:
-                line = line.replace(marker, f"!{marker}")
-        terms[phase_name] = term.with_updates(peak_type=line)
+        terms[phase_name] = term.with_updates(
+            peak_type=toggle_tchz_declarations(term.peak_type, keys, enable)
+        )
     return hist.with_updates(phase_terms=terms)
 
 
@@ -456,7 +465,7 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
                     " (heavy_first/shared/by_element/individual は展開が未実装の宣言値で、GSAS も"
                     " ValueError で止めます)",
                 )
-        elif name in ("scale", "cell", "hydrostatic_strain"):
+        elif name in ("scale", "cell", "hydrostatic_strain", "cell_displacement"):
             if not isinstance(value, bool):
                 bad(name, "bool だけを読めます")
         elif name in ("absorption", "profile_asymmetry", "tof_profile"):
@@ -498,6 +507,14 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
             else:
                 bad(name, "true か 'isotropic' だけを読めます (GSAS は語彙外を黙って等方にします)")
         elif name == "preferred_orientation":
+            if _is_int(value) and value > PREFERRED_ORIENTATION_MAX_ORDER and value % 2 == 0:
+                bad(
+                    name,
+                    f"球面調和の次数 {value} は tc.exe が受け付けません (次数は {PREFERRED_ORIENTATION_MAX_ORDER} まで)。"
+                    " TOPAS 7 は 10 以上で異常終了します (実測: m-3m・m-3・4/mmm・6/mmm・-1 の"
+                    f" いずれも)。{PREFERRED_ORIENTATION_MAX_ORDER} 以下の偶数を指定してください",
+                )
+                continue
             if value is True or (_is_int(value) and value >= 2 and value % 2 == 0):
                 continue
             if value == 1 and _is_int(value):
@@ -853,6 +870,21 @@ def apply_stage(
         )
 
     shared = tuple(doc.shared_params)
+    if keep and "cell_displacement" not in (keep if isinstance(keep, (list, tuple)) else ()):
+        shared = _toggle_cell_displacement(shared, False)
+    if "cell_displacement" in flags:
+        if flags["cell_displacement"] and not any(
+            p.name and _CELL_DISPLACEMENT.fullmatch(p.name) and p.name not in doc.fixed_cell_displacements
+            for p in shared
+        ):
+            raise UnsupportedStageFlagError(
+                f"cell_displacement 段 (段 '{stage.label}') が解放する入射面の変位がありません — "
+                "cell_layers を持つヒストグラムが無い、または全スタックが s₀ を固定 (refine_displacement=false) "
+                "していると何も解放しない (無言 no-op) ため止めます"
+            )
+        shared = _toggle_cell_displacement(
+            shared, bool(flags["cell_displacement"]), fixed=doc.fixed_cell_displacements
+        )
     if flags.get("absorption"):
         histograms, shared = _apply_absorption(histograms, phases, shared, stage.label)
 
@@ -862,7 +894,21 @@ def apply_stage(
     )
 
 
-# ---------------------------------------------------------------- 選択配向 / 吸収
+# ---------------------------------------------------------------- 電池セルの層 / 選択配向 / 吸収
+
+#: 入射面の変位 s₀ の prm 名 (`topas.cell_layers.cell_displacement_name` と同じ形)。
+_CELL_DISPLACEMENT = re.compile(r"cl_h\d+_sd")
+
+
+def _toggle_cell_displacement(
+    shared: "tuple[Param, ...]", enable: bool, *, fixed: "frozenset[str]" = frozenset()
+) -> "tuple[Param, ...]":
+    """s₀ の ``!`` を付け外しする。``fixed`` (``refine_displacement=False``, 系列で固定する量) は解放しない。"""
+    return tuple(
+        replace(p, refine=enable and p.name not in fixed)
+        if p.name and _CELL_DISPLACEMENT.fullmatch(p.name) else p
+        for p in shared
+    )
 
 
 def _phase_extras(
@@ -881,16 +927,17 @@ _PO_EXPANDED = re.compile(
     r"(PO_Spherical_Harmonics\(\s*\w+\s*,\s*\d+\s+load\s+sh_Cij_prm\s*\{)(.*?)\}\s*\)\s*$"
 )
 
-#: 球面調和の 0 次の項。係数は**常に固定** — 規格化の基準で、解放するとスケールと縮退する
-#: (tc.exe も ``y00 !name_c00 1`` と固定で書き戻す)。
-_PO_ORIGIN_HARMONIC = "y00"
+# 球面調和の 0 次の項 (`SPHERICAL_HARMONIC_ORIGINS` = ``y00``/``k00``)。係数は**常に固定** —
+# 規格化の基準で、解放するとスケールと縮退する (tc.exe も ``y00 !name_c00 1`` と固定で書き戻す)。
+# 立方晶では立方調和の ``k00`` (実 tc.exe の ``.out`` は ``k00 !name_c00 1``, 2026-11-04 実測) —
+# 系統は相の Laue 群で tc.exe が決める。
 
 
 def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
     """選択配向の行の係数を凍結 (``!`` を付ける) / 解放 (外す) した行を返す。
 
-    係数展開形は ``y20 name_c20 -0.066`` の (項, 係数名, 値) の 3 つ組の並び。``y00`` の係数は
-    常に固定のまま。**値には触らない** (値の持ち越しは `topas.carry`)。
+    係数展開形は ``y20 name_c20 -0.066`` の (項, 係数名, 値) の 3 つ組の並び。0 次 (``y00`` /
+    立方晶の ``k00``) の係数は常に固定のまま。**値には触らない** (値の持ち越しは `topas.carry`)。
 
     短い形 ``PO_Spherical_Harmonics(name, 4)`` は凍結すると ``None`` (= 行を落とす)。短い形の
     係数は TOPAS が 0 から自動生成するので ``!`` を付ける先が無いが、短い形のまま凍結段に来るのは
@@ -912,7 +959,7 @@ def _po_line_with_coefficients(line: str, enable: bool) -> "str | None":
     for start in range(0, len(tokens), 3):
         harmonic, name, value = tokens[start:start + 3]
         bare = name.lstrip("!")
-        fixed = not enable or harmonic == _PO_ORIGIN_HARMONIC
+        fixed = not enable or harmonic in SPHERICAL_HARMONIC_ORIGINS
         out += [harmonic, f"!{bare}" if fixed else bare, value]
     return f"{head} {' '.join(out)} }} )"
 
@@ -1000,7 +1047,9 @@ def seed_fixed_values(
     """系列で固定する相の量 (#249 受け入れ条件 3) を**精密化の前に**固定値で張る。
 
     - 固定の選択配向: 係数展開形の ``PO_Spherical_Harmonics`` を全係数 ``!`` 付きで書く
-      (``y00`` は常に 1)。名前は ``preferred_orientation`` 段と同じ ``po_<相>_h<索引>`` —
+      (0 次は係数の系統の ``y00``/``k00`` で常に 1)。**係数が無い** (立方晶の 2 次 = 0 次だけ) なら
+      補正は恒等的に 1 なので行を張らない — 0 次の項名は係数の系統からしか決まらず、立方晶に ``y00``
+      だけの行を張ると実 tc.exe が異常終了する。名前は ``preferred_orientation`` 段と同じ ``po_<相>_h<索引>`` —
       持ち越し (`topas.carry`) と凍結/解放 (:func:`_toggle_preferred_orientation`) が同じ読み方をする
     - 固定の結晶子サイズ: ``CS_L(!csl_<相>_h<索引>, 値)`` を CW のヒストグラムにだけ張る
       (TOF には対応物が無い — ``size_strain`` 段と同じ理由)
@@ -1011,15 +1060,19 @@ def seed_fixed_values(
     for index, hist in enumerate(out):
         for phase in phases:
             name = f"po_{_slug(phase.phase_name)}_h{index}"
-            if phase.fixed_preferred_orientation is not None:
+            if phase.fixed_preferred_orientation is not None and phase.fixed_preferred_orientation[1]:
                 order, coefficients = phase.fixed_preferred_orientation
                 terms = " ".join(
                     f"{harmonic} !{name}_c{harmonic[1:]} {value!r}" for harmonic, value in coefficients
                 )
+                # 【0 次は係数の系統に合わせる】: 立方晶は ``k00`` (立方調和)。``y00`` と ``k41`` を
+                #   混ぜた行は実 tc.exe が異常終了する (2026-11-04 実測)。系統の混在は
+                #   `FixedPreferredOrientation` が拒否済み。
+                origin = f"{coefficients[0][0][0]}00"
                 hist = _phase_extras(
                     hist, phase.phase_name,
                     f"PO_Spherical_Harmonics({name}, {order} load sh_Cij_prm "
-                    f"{{ {_PO_ORIGIN_HARMONIC} !{name}_c00 1 {terms} }} )",
+                    f"{{ {origin} !{name}_c00 1 {terms} }} )",
                     "PO_Spherical_Harmonics",
                 )
             if phase.fixed_crystallite_size_nm is not None and not hist.is_tof:

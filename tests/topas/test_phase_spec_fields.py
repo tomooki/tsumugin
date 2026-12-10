@@ -937,7 +937,10 @@ def test_real_tc_honours_the_freezes(tmp_path):
         "凍結した座標が精密化値として出版された"
     )
     assert {"S", "O1", "O2", "O3"} <= set(result.atom_coords["PbSO4"])
-    assert set(result.atom_uiso["PbSO4"]) == {"Pb"}
+    # 凍結は「esd が無い」で示す — 値は全原子に載る (GSAS と同じ; 解放しない beq も Out する)。
+    assert set(result.atom_uiso["PbSO4"]) == {"Pb", "S", "O1", "O2", "O3"}
+    released = {lab for lab, e in result.atom_uiso_esd["PbSO4"].items() if e is not None}
+    assert released == {"Pb"}
     inp = (tmp_path / "proj" / f"stage{len(result.stage_results) - 1}.inp").read_text("utf-8")
     assert re.search(r"\ba !PbSO4_a ", inp)
     _assert_n_params_is_topas_own_count(result)
@@ -973,7 +976,10 @@ def test_real_t4_freezing_the_minor_phase_adp_clears_the_negative_uiso():
          PhaseSpec(str(_T4 / "CaF2.cif"), "CaF2", free_uiso_labels=())],
         max_cyc=10, save_gpx=False,
     )
-    assert "CaF2" not in result.atom_uiso, "凍結した少数相の Uiso が精密化された"
+    assert all(e is None for e in result.atom_uiso_esd["CaF2"].values()), (
+        "凍結した少数相の Uiso が精密化された"
+    )
+    assert all(v > 0 for v in result.atom_uiso["CaF2"].values()), "CIF の値のまま載っていない"
     assert result.validity.passed, [c for c in result.validity.checks if not c[1]]
     assert result.final_rwp < _T4_RWP_CEILING
 

@@ -92,7 +92,9 @@ def read_sg_symops(space_group: str, home: "Path | None" = None) -> "tuple[str, 
     # **``/`` は ``o`` (over) にエンコードされる** (実測: P63/m → p63om.sg) —
     # そのままだとファイル名にならないため。これを知らないと ``/`` を含む空間群
     # (単斜晶の P21/c・C2/c、六方晶の P63/m …) で対称操作が引けず、座標段が黙って no-op になる。
-    name = re.sub(r"\s+", "", space_group).lower().replace("/", "o")
+    # **原点選択の ``:`` は ``q`` になる** (実測: Fd-3m:2 → fd-3mq2.sg, 227:2 → 227q2.sg, #287) —
+    # 知らないと原点選択つきの群で引けず、CIF に操作が無ければ生成が成功していても止まる。
+    name = re.sub(r"\s+", "", space_group).lower().replace("/", "o").replace(":", "q")
     path = Path(base) / "Sg" / f"{name}.sg"
     if not path.is_file():
         return ()
@@ -160,8 +162,11 @@ def prepare_space_groups(phases: "Sequence[PhaseSpec]") -> None:
             structure = read_structure_cif(spec.structure_path)
         except Exception:  # noqa: BLE001 — 精密化側が同じ入力で止まる (ここで先に落とさない)
             continue
-        sg = to_topas_spacegroup(structure.spacegroup_hm, structure.it_number)
         try:
+            # 原点の設定を決められない CIF (#293) も精密化側が同じ入力で止まる。
+            sg = to_topas_spacegroup(
+                structure.spacegroup_hm, structure.it_number, symops=structure.symops
+            )
             ensure_symops(sg, (), generate=True)  # 既にあれば読むだけ (生成しない)
         except Exception:  # noqa: BLE001 — 同上 (TopasSymmetryError は精密化側が送出する)
             continue

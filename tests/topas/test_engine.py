@@ -1321,7 +1321,9 @@ def test_benchmark_t1_fluoroapatite():
         )],
         [PhaseSpec(structure_path=str(d / "FAP.cif"), phase_name="FAP")],
     )
-    assert result.final_rwp < 12.0, f"Rwp {result.final_rwp:.2f} (実測 10.45, GSAS 9.83)"
+    assert result.final_rwp < 12.0, (
+        f"Rwp {result.final_rwp:.2f} (実測 10.81 — Polariz. 0.7 から 2026-12-03; GSAS 9.83)"
+    )
     assert result.validity.passed, "Uiso/占有率が非物理 (Rwp だけで合格にしない)"
     _assert_n_params_is_topas_own_count(result)
 
@@ -1394,7 +1396,14 @@ def test_benchmark_t3_joint_reports_the_global_rwp():
     )
     assert len(result.histogram_rwp) == 2, "内訳が取れていない"
     assert result.final_rwp >= min(result.histogram_rwp) - 1e-9
-    assert result.final_rwp < 8.0, f"Rwp {result.final_rwp:.2f} (実測 7.14, GSAS 6.66)"
+    # 【基準 ≤9% (2026-12-03 に ≤8% から緩和, ユーザー判断)】: 偏光因子を装置ファイルの
+    #   Polariz. 0.7 (49.1°) から組み、#300 でガウス分散に下限を付けた両方の上で 8.39%。
+    #   それ以前の 7.46% は X 線側のガウス分散が一部の角度で負のまま出ていた値で、物理的に
+    #   あり得ない形で基準を満たしていた。26.4° 固定なら下限ありでも 7.17% (経路の差)。
+    assert result.final_rwp < 9.0, (
+        f"Rwp {result.final_rwp:.2f} (実測 8.39 — Polariz. 0.7 × #300 の下限, 2026-12-03; "
+        "GSAS 6.66)"
+    )
     assert result.validity.passed
     # 【段が実際に走ったことを見る】: 温度差の段が落ちて revert されても総合 Rwp は
     #   8.29% で「基準の近く」に見えてしまう (実測: ε の箱が広すぎると tc.exe が
@@ -2456,3 +2465,28 @@ def test_unrefined_occupancies_are_reported_without_an_esd(topas_like_driver):
     assert r'"occ_unrefined\tPbSO4\tPb\t%.8f\n"' in seen[0]
     assert result.atom_occupancy["PbSO4"]["Pb"] == pytest.approx(0.75)
     assert result.atom_occupancy_esd["PbSO4"]["Pb"] is None
+
+
+def test_unrefined_uiso_is_reported_without_an_esd(topas_like_driver):
+    """uiso 段の無い run でも全原子の Uiso を返し、esd は None (GSAS と同じ)。
+
+    以前の TOPAS は解放した beq しか ``Out`` しておらず、実 PbSO4 で ``atom_uiso == {}`` だった。
+    """
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld([_histogram()], [_phase()], recipe=_stages(("S0", 30.0)))
+    assert r'"beq_unrefined\tPbSO4\tPb\t%.8f\n"' in seen[0]
+    assert set(result.atom_uiso["PbSO4"]) == set(result.atom_occupancy["PbSO4"]) == {"Pb", "S", "O1"}
+    assert all(v is None for v in result.atom_uiso_esd["PbSO4"].values())
+    beq = float(re.search(r" beq !\S+ ([0-9.]+)", _site_line(seen[0], "Pb")).group(1))
+    assert result.atom_uiso["PbSO4"]["Pb"] == pytest.approx(beq / (8 * math.pi**2))
+
+
+def test_refined_uiso_wins_over_the_unrefined_record(topas_like_driver):
+    """uiso 段を受理したら精密化値 (esd 付き) が載り、``beq_unrefined`` は出ない。"""
+    seen = topas_like_driver([(30.0, {}, ())])
+    result = eng.run_topas_rietveld(
+        [_histogram()], [_phase()],
+        recipe=(RefinementStage(label="S0", flags={"uiso": True}),),
+    )
+    assert "beq_unrefined" not in seen[0]
+    assert all(v is not None for v in result.atom_uiso_esd["PbSO4"].values())

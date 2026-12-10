@@ -251,6 +251,7 @@ _HIST_WRONG = {
     "absorber_layers": [{"thickness_cm": 0.1, "mu_cm": 2.0, "geometry": 5}],
     "background_peaks": {"position": 25.0, "fwhm": 0.1, "area": 1.0},
     "fixed_zero_deg": "0.01",
+    "cell_layers": [{"name": "Cu", "thickness_mm": 0.01}],
 }
 
 

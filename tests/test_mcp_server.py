@@ -185,7 +185,10 @@ def test_serve_stdio_signature_is_local_default():
     # 【テスト内容】: シグネチャに host/port 等のネットワーク公開パラメータが無いことを検証
     # 【期待される動作】: stdio は本質的にローカル (ネットワーク露出の口が無い)
     sig = inspect.signature(serve_stdio)
-    assert list(sig.parameters) == ["session"]  # 【検証項目】: session のみ 🔵
+    # 【検証項目】: session + JSON-RPC の書き先 (kw-only・既定はプロセスの stdout) のみ 🔵
+    assert list(sig.parameters) == ["session", "protocol_stdout"]
+    out_param = sig.parameters["protocol_stdout"]
+    assert out_param.kind is inspect.Parameter.KEYWORD_ONLY and out_param.default is None
 
 
 # ===========================================================================
@@ -244,7 +247,8 @@ def test_create_mcp_server_wires_all_eight_tools():
     # +1: list_refinement_backends (M12 TOPAS バックエンド選択の可用性確認) → 38
     # +5: 装置パラメータ (FR-502: list_instrument_presets/read_pattern_metadata/
     #     create_instrument_params/inspect_instrument_params/calibrate_instrument) → 43
-    assert len(MCP_TOOLS) == 44
+    # +1: export_brml_frames (Bruker .brml の operando 系列をフレームへ書き出す, 設計 #281 T6) → 45
+    assert len(MCP_TOOLS) == 45
 
 
 def _collect_tool_names(server: object) -> list[str]:

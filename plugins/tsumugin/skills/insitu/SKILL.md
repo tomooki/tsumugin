@@ -33,6 +33,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `parametric_fit` | 計器 (解析) | 系列結果 + parameter/axis → 熱膨張多項式係数・転移 onset/midpoint±σ |
 | `align_echem` | 計器 (電気化学突合) | BioLogic `.mpr` + フレーム時刻 (一定ケイデンス `offset_s`/`interval_s`/`n_frames` or 明示 `frame_epoch_s`) → per-frame の電位/状態 (rest/charge/discharge)。`alkali_budget` の `offset_s`/`interval_s` はここで XRD フレーム時刻と echem を同期して得る |
 | `alkali_budget` | 計器 (クーロメトリー, FR-318) | MPR + 活物質質量 + 式量 + x₀ → per-frame 総アルカリ量目標 x_total(t) の表 (`targets[]`)。出力を `sequential_rietveld`/`anchored_sequential` の `charge_constraint.targets` へそのまま渡す |
+| `export_brml_frames` | 入力 (Bruker `.brml`) | `.brml` + 出力ディレクトリ (+ 任意 `datalogger_csv`) → フレームごとの `.xy` と `frame_specs` (そのまま `frames` へ)・フレーム平均の電圧等・装置メタ情報 (`radius_mm`)。手順 1 |
 | `write_sequential_csv` | 出力 (FR-504 トラジェクトリ CSV) | `sequential_rietveld`/`anchored_sequential` の結果 dict + 出力パス → フレーム毎の CSV (frame_index/rwp/gof/相ごとの格子±esd・scale・**wt_frac±esd**)。手順 8 の報告を人間/他ツールへ渡す成果物として使う (`get_trajectory` は使わない — session.trajectory を埋める ② ツールが無く到達不能, Issue #116) |
 
 閉ループ丸ごとは MCP に**無い**。回すのはあなた。
@@ -97,6 +98,13 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 ["XRDML"/"FXYE"/"GSAS"/"XYE"/"XY"]・`two_theta_limits`・`excluded_regions`) の列に、初期既知相を
 `PhaseSpec` (CIF) にする。
 
+- **Bruker `.brml` (DIFFRAC の operando 系列) は先に `export_brml_frames(brml_path, out_dir)` で書き出す**。
+  1 ファイルに数百フレームが入っており、`data_format: "BRML"` で直接読めるのは 1 フレームのファイルだけ
+  (系列を渡すと error)。返り値の `frame_specs` をそのまま `frames` に渡す (`axis_value` は先頭からの経過時間 [h])。
+  フレームの電圧は `frames[].mean.modeActualVoltage` (走査に載った記録) を使う — 埋め込み時刻は DataLogger に
+  対して 6–7 s 遅れる (実測)。`--DataLogger.csv` があれば `datalogger_csv` に渡すと `frames[].logger` に補間値が載る。
+  `metadata.radius_mm` (ゴニオ半径) は層補正の `cell_layers.radius_mm` に入れる値
+
 - **`two_theta_limits` を必ず設定する**。ノイズ域は最小二乗を支配して遅く不正確になる
   (**30°→18° で 369s→8s** かつ収束改善)。
 - **`excluded_regions`** に寄生ピーク (セル/装置由来) を入れる。
@@ -149,6 +157,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `backend` | 精密化エンジン。省略/`null` = GSAS-II、`"topas"` = Bruker TOPAS (**下の「どのエンジンで系列を回すか」**)。未知名は `UnknownBackendError`、文字列でない値は `ValueError` の error dict |
 | `background_peaks` | **系列で固定する背景ピーク** (TOPAS 専用, #249) `[{"position", "fwhm", "area", "lorentzian_fraction"}]` (°2θ・積分強度)。全フレームに同じ値で入り精密化変数を増やさない (**下の「系列で固定する量」**)。GSAS では runner を組む時点で `UnsupportedHistogramSpecError` |
 | `fixed_zero_deg` | **系列で固定するゼロ点** [°2θ] (TOPAS 専用, #249)。どの段も解放しない。GSAS では同上の error |
+| `cell_layers` | **電池セルの層補正** (TOPAS 専用)。系列では代表フレームで決めた s₀・µ の固定値だけを受ける (**下の「電池 operando セルの層補正」**)。GSAS では同上の error |
 
 > ### ⚠ 分率の閾値は**すべて Scale 基準** — wt% で考えて数字を決めない
 >
@@ -202,6 +211,10 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 **成果物**: TOPAS のフレームは `.gpx` ではなく**ディレクトリ** (INP/.out/results.txt) が
 **`frames[].project_path`** に残る (`gpx_path` は `""`)。MEM (`mem_density` 等) は `.gpx` を要求するので
 TOPAS のフレームには掛けられない — 掛けるなら同じフレームを GSAS-II で回す。
+**フレームごとの精密化後の構造と fit の図**は **`frames[].exported_cifs[相]`** (CIF) と
+**`frames[].fit_pattern_paths[i]`** (Ycalc と相ごとの寄与; 見出し付きタブ区切り) で受け取る (#294)。
+修復 (`repair_frames`) で置き換わったフレームは `repairs[].exported_cifs` / `repairs[].fit_pattern_paths`
+の方を見る (`frames[]` の同名欄は修復前の fit)。
 
 ### 1″. 系列で固定する量 (TOPAS 専用, #249)
 
@@ -223,12 +236,90 @@ operando では**セル・装置に由来する量は系列で共通**、試料�
 2. 結果から値を取る: ゼロ点 = **`hist_profile[0].Zero`**、選択配向 = **`preferred_orientation[相]["h0"]`**
    (`{"order", "coefficients"}` — **そのまま** `fixed_preferred_orientation` に渡す。項の組は空間群で
    決まるので手で組まない)、サイズ = **`crystallite_size_nm[相]["h0"]`**。
+   項の系統は相の Laue 群で決まる (立方晶 = `k41`/`k61`…、それ以外 = `y20`/`y22p`…)。系統が相と合わない
+   固定値は精密化の前に `InvalidPhaseSpecError` で返る — 代表フレームが**別の相・多形**だった、
+   または相の空間群を差し替えた後の古い値である。**同じ相・同じ空間群**の代表フレームで測り直す
+   (係数を消したり項名を書き換えたりしない)。
 3. 背景ピークは全フレームに共通に残る特徴から測る (全フレームの下位パーセンタイル等のフレーム不変
    プロファイルで、試料の相のどの反射とも位置が合わないピーク)。`area` は観測強度の積分値そのもの
    (LP 因子・スケールを受けない)。Kα1/Kα2 の二重線に見えるなら 2 本で与える。
 4. 系列を `instrument={"backend": "topas", "fixed_zero_deg": …, "background_peaks": [...]}`・
    `phases[]` に固定の選択配向/サイズを入れて回す。固定した値は**報告に書く** (どのフレームで決めたか込み)
    — 固定値の誤りは系列全体に同じ向きで乗るので、フレーム間の比較では見えない。
+
+### 1‴. 電池 operando セルの層補正 (TOPAS 専用, `cell_layers`)
+
+電池セルは**厚み方向の別々の層に別々の相がいる** (Cu 箔 | 負極 | セパレータ | 正極 | Al 箔)。各相のピークは
+その層の位置に応じて 2θ がずれ、下流の層を通るぶん角度依存の吸収を受ける。補正しないと**正極と負極の格子に
+互いに逆向きの系統誤差**が乗る (Bruker の参照で Rwp が補正なし 13.6% → あり 6.6%; 位置が支配的)。
+
+`HistogramSpec.cell_layers` に層の積み重ねを書くと、TOPAS 経路が (1) 入射面の変位 s₀ 1 自由度を
+`cell_displacement` 段で解き (他の層の位置は厚みの累積から従属)、(2) 層ごとの吸収を補正する。
+**µ は手で計算しない** — エンジンが相の構造・波長・目付量から解く (`hist_cell_layer_mu` に出どころ付きで返る)。
+
+**雛形 (CustomCells パウチ, Mo 透過, Cu 箔が線源側)**:
+
+```json
+"cell_layers": {
+  "radius_mm": 280, "incidence_deg": 90,
+  "layers": [
+    {"name": "Cu", "thickness_mm": 0.010, "phases": ["Cu"]},
+    {"name": "anode", "thickness_mm": 0.046, "phases": ["Graphite", "LixC12", "LiC12", "LiC6"],
+     "areal_loading_mg_cm2": 6.5, "pore_fill": "lp30"},
+    {"name": "separator", "thickness_mm": 0.020, "material": "pp", "packing_fraction": 0.5, "pore_fill": "lp30"},
+    {"name": "cathode", "thickness_mm": 0.139, "phases": ["NMC"], "areal_loading_mg_cm2": 12.0,
+     "additives": {"carbon_black": 0.04, "pvdf": 0.04}, "pore_fill": "lp30"},
+    {"name": "Al", "thickness_mm": 0.015, "phases": ["Al"]}
+  ]
+}
+```
+
+目付量は面積容量 (正極 2.0・負極 2.3 mAh/cm²) を比容量 (NMC622 ~175・黒鉛 ~360 mAh/g) で割った目安で、
+**雛形の数字をそのまま使わない** — 実測の目付量で置き換える。
+
+LRCS (Be 窓) セルは窓を相のある層 (`{"name": "be_top", "thickness_mm": 0.25, "phases": ["Be"],
+"packing_fraction": 1.0}`) として書く (Be は回折する)。反射 (Cu 管, `geometry: bragg_brentano`) は表面側から
+順に書く (`terms` を省けば反射の既定は `profile` を除いた 4 項 — 反射の `profile` は v1 未実装)。目付量・厚みは**実験ノートの値**を入れる (推測で埋めない;
+無ければ `packing_fraction`)。
+
+**規則** (破ると精密化の前に error dict):
+
+- **全相をどれか 1 つの層に置く** (置き忘れはその相だけ格子がずれる)。同じ物質が 2 層にいるなら相を複製する
+- `absorber_layers` と `absorption` 段は併用しない (吸収の二重化)
+- 透過で 2θ_max が `180 − ω − 5`° (ω = 90 なら 85°) を超えるデータは `two_theta_limits` で切る
+- **既知格子の集電体 1 相を `refine_cell: false` にして内部標準にする** — s₀ は全相共通の格子のずれと
+  ほぼ縮退する (Mo の 2θ ≲ 40° では効きの比が 12% しか変わらない)。固定しないと warnings に出る
+- **もう 1 つの集電体の格子が文献値に戻ることを補正の証人にしてはいけない場合がある**: Bruker のパウチ
+  (Mo 透過) の実データでは Cu 固定で Al が 4.0445 Å に出て (文献 4.0495)、補正は**反対側へ行き過ぎた**
+  (`docs/benchmark/battery-operando-cell-layers/README.md`)。外装の Al (パウチは両面) が集電体の Al と分離できず
+  混ざるため。外装に同じ物質がいるセルでは、もう一方の箔の格子を「補正が正しい」根拠として報告しない。
+  Rwp の低下も「パラメータを足せば下がる」ので証拠として弱い。報告するなら s₀ と層厚の出どころを添える
+  実データで独立な証人が要るなら、外装に同じ物質の無いセルか内部標準 (Si 粉末など) を 1 層に入れたデータで取る。
+  許容幅を広げる・層厚を精密化して証人を通すことはしない (外れの原因を別のパラメータが吸う)
+
+**系列での手順** (設計 §6.3):
+
+1. 代表フレームを `auto_rietveld(backend="topas")` で `cell_layers` 付きで回す (既定レシピに `S2c cell_displacement`)
+2. `hist_cell_displacement_mm[0]` を `entry_displacement_mm` に、`refine_displacement: false` にし、
+   各層の µ の指定を `hist_cell_layer_mu[0][k].mu_cm` の `mu_cm` 直接指定に置き換える
+   (目付量・充填率・プリセット・`pore_fill`・`additives` は外す)
+3. そのスタックを `instrument.cell_layers` に入れて系列を回す。s₀ や µ をフレームごとに解き直す指定は
+   error で止まる (変位は格子と、µ は相分率の変化と区別できなくなる)
+4. **相の出入りする系列** (#289, `anchored_sequential` で回す — `sequential_rietveld` は全フレームで
+   `initial_phases` を精密化するので相集合は変わらない): 電極層の `phases` には**系列に出てくる全相**を書く (例
+   `["mono", "cubic", "tetra"]`)。各フレームではそのフレームの相集合にいる相だけに補正が掛かる
+   (相集合ごとに `cell_layers` を書き分けない)。層に書いてよいのは `phases` ∪ `base_phases`
+   (`anchored_sequential`) / `initial_phases` (`sequential_rietveld`) の相、層に**必須**なのは実際に精密化される
+   相 (`anchor_table` が参照する相と `base_phases` / `initial_phases` の全相。`base_phases` を省くと catalog
+   全体が既定相集合 = 全相が必須)。綴り違い・置き忘れはどちらも回す前に error。**手順 1 の代表フレームの
+   `auto_rietveld` は単発なので層の相とフレームの相の完全一致を要求する** — そこではそのフレームの相だけを
+   層に書き、系列に配るスタックで全相に広げる (s₀・µ は層の相の書き方に依らないのでそのまま移せる)。相が抜けたフレームで層が空になっても µ は手順 2 の直接指定なので補正は変わらない。
+   **`phase_id` (新相の自動同定) とは併用できない** — 自動で入る相は層に書けない。出る相が分かっているなら
+   `initial_phases` と層に書いておく
+5. **変位の箱** (#295): `entry_displacement_mm` は透過は D8 (R = 280 mm・ω = 90°) で ±10 mm (R・ω で変わる; 式は設計 topas-cell-layer-corrections §5.1、外れるとエラーが箱を示す)、
+   反射で ±2 mm。窓の箔が回折計中心から
+   数 mm 上流にある透過セルは、**窓を最上流の層として書く** (窓を外して電極から書くと窓・電解液スペースの
+   吸収が積み重ねに入らない)
 
 ### 2. 新相自動同定を設定する
 
@@ -329,6 +420,29 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 - `anchor_table` を省略すると M9 単一アンカー fallback = 前方単一パス相当に縮退する。
 - 出力の `anchors` (確定アンカー) と `crossovers` (区間選定・onset・total_bic) を読み、相の出現/消失
   フレームと相数の変化が物理的に妥当かを確認する。以降の手順 4〜8 は前方パスと同じ結果 dict に適用できる。
+
+**bic は物理的にありえない相も採る → `anchor_config.admissibility: true` で相ごとの admissibility**
+(#290, **既定 OFF** — 実系列での検証を経て既定を決める)。BIC は残差を雑音と仮定するので、背景の合わせ
+残しを幅と位置が自由な追加相が吸うと大きな尤度利得が出る (罰則の調整では直らない — #210)。実系列
+(放射光 operando 180 フレーム) では 36 フレームで「結晶子 1–3 nm で 20–60 wt% の相」「格子が出発値から
+~10% 暴走した相」「2 wt% で有意でない相」を含むパスが BIC で勝った。ON にすると各候補フレームを比較の
+前に検め、非許容な経路は許容な経路がある限り勝てない (候補は (失敗の数, 非許容の数) → bic の順で選ぶ):
+
+| `anchor_config` のキー | 既定 | 意味 |
+|---|---|---|
+| `admissibility` | false | true で下の条件を掛ける。false は旧挙動とビット同一 |
+| `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`fixed_crystallite_size_nm` で固定した相は判定しない)。真の 5 nm 未満のナノ相も落ちるので、その系は下限を下げ根拠を報告に書く |
+| `max_cell_drift` | 0.05 | 格子長 a,b,c が軸ごとに区間を挟むアンカーの値の範囲 ±5% に入る (**分率**で書く) |
+| `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の争点の相 (両アンカーに共通でない相) が > 1 wt% かつ > 3·esd。`min_weight_fraction` は **wt% 基準 (Scale ではない)** で**分率**で書く (0.01 = 1 wt%) |
+| `require_frame_validity` | false | `validity_passed` も課す (#210) |
+
+- 不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`; `size:<相>=…` / `cell_drift:<相>.a=…` /
+  `insignificant:<相>=…` / `validity_failed`)。`crossovers[].admissibility` = `"kept"` / `"unconverged"`。
+- **`frames[i].inadmissible` が空でないフレームは「収束せず」** (採用経路で条件を満たさない fit; アンカー
+  フレーム自身も検める)。そのフレームの相集合・相分率を結論に使わない — `parametric_fit` の転移推定
+  (`fraction_series` / `cell_series`) はこのフレームを除く。連続して出るなら相集合/アンカーを見直す。
+- admissibility は経路の**選択と印**だけを変え、fit そのものは変えない。真の相でも発散した fit (サイズが
+  1 nm クランプ・mustrain 負) は非許容になる — 対処は閾値でなくレシピ/出発値。
 
 **bic でも偽相が残るときは結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは
 罰するが、**増えた相の構造が物理的に有り得るか**は見ない。転移域で新相のセルが崩壊したまま僅差で
