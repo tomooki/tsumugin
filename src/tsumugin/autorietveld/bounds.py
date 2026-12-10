@@ -37,6 +37,10 @@ from .._json import finite_or_none
 __all__ = [
     "BoundHit",
     "BoxBound",
+    "GSAS_SIZE_WRITEBACK_RANGE",
+    "SizeWritebackClamp",
+    "detect_size_writeback_clamps",
+    "negative_iso_mustrain",
     "cell_box_bounds",
     "detect_bound_hits",
     "displacement_box_bounds",
@@ -54,6 +58,12 @@ _DEBYE_DISPLACEMENT_KEYS = ("DisplaceX", "DisplaceY")
 #: **符号が物理的に自由**な成分を含むため正値性拘束の対象にしない (誤って正に縛ると異方性が消える)。
 _ISO_SIZE_KEY = "Size;i"
 _ISO_MUSTRAIN_KEY = "Mustrain;i"
+
+#: GSAS が精密化結果を書き戻すときに等方/uniaxial Size を**黙って**丸める範囲 (µm)。
+#: `GSASIIstrIO.SetHistogramPhaseData` の ``min(10.,max(0.001,...))`` (Rvals を算出した**後**)。
+#: ``parmFrozen`` にも載らず、Rwp は丸める前の値で計算されたまま記録される。
+GSAS_SIZE_WRITEBACK_RANGE = (0.001, 10.0)
+_SIZE_WRITEBACK_SUFFIXES = (":Size;i", ":Size;a")
 
 
 @dataclass(frozen=True)
@@ -334,3 +344,81 @@ def detect_bound_hits(
             )
         )
     return tuple(out)
+
+
+@dataclass(frozen=True)
+class SizeWritebackClamp:
+    """GSAS が書き戻しで丸めた (= 記録 Rwp と保存状態が食い違う) Size 変数。
+
+    `GSASIIstrIO.SetHistogramPhaseData` は等方/uniaxial Size を ``[0.001, 10]`` µm へ**黙って**
+    丸める。Rwp/χ² は丸める**前**の値で算出済みなので、丸めが起きた段は「記録された Rwp の
+    状態が gpx に存在しない」。実測 T4 S5: NAC の PG3-1066 Size が −1.07e11 → 0.001 に丸められ、
+    記録 χ² 1.26e6 (Rwp 12.76%) に対し保存 gpx の再評価は χ² 5.79e6 (27.4%)。
+
+    **負の巨大値は「1/Size が 0 を跨いだ」= サイズ広がりが分解能に埋もれている**であって
+    「極小結晶」ではない (幅は 1/Size に比例するので、Size は +∞ を経由して負へ回り込む)。
+    GSAS の ``max(0.001, ·)`` はこれを**最大の広がり**へ写すので破局的に悪化する。
+    よって固定値 ``pinned`` は **1/Size を窓 ``[1/hi, 1/lo]`` へ射影した点**にする: ``raw > hi``
+    または ``raw ≤ 0`` (1/Size < 1/hi; 負は大きさによらず 1/hi が最近点) は上限 (= 分解能に
+    埋もれた大結晶)、``0 < raw < lo`` は下限。
+
+    :param raw: 精密化値 (丸める前; covData ``variables``)
+    :param pinned: engine が固定する値 (上の規則)
+    """
+
+    variable: str
+    raw: float
+    pinned: float
+    side: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "variable": self.variable,
+            "raw": finite_or_none(self.raw),
+            "pinned": self.pinned,
+            "side": self.side,
+        }
+
+
+def detect_size_writeback_clamps(
+    values: "Mapping[str, float]",
+    window: "tuple[float, float]" = GSAS_SIZE_WRITEBACK_RANGE,
+) -> "tuple[SizeWritebackClamp, ...]":
+    """精密化値 (丸める前) のうち GSAS の書き戻しで丸められる Size 変数を拾う。
+
+    ``values`` は `diagnostics.read_variable_values` (covData の丸める前の値) を想定する。
+    非有限値は対象外 (別のガードが発散として扱う)。
+
+    :returns: 変数名昇順 (決定論, NFR-102)
+    """
+    lo, hi = window
+    out: list[SizeWritebackClamp] = []
+    for name in sorted(values):
+        if not name.endswith(_SIZE_WRITEBACK_SUFFIXES):
+            continue
+        raw = values[name]
+        if not isinstance(raw, (int, float)) or not math.isfinite(raw):
+            continue
+        raw = float(raw)
+        if raw > hi or raw <= 0.0:
+            out.append(SizeWritebackClamp(name, raw, hi, "max"))
+        elif raw < lo:
+            out.append(SizeWritebackClamp(name, raw, lo, "min"))
+    return tuple(out)
+
+
+def negative_iso_mustrain(values: "Mapping[str, float]") -> "tuple[tuple[str, float], ...]":
+    """等方 Mustrain が負の変数 (変数名昇順)。
+
+    GSAS は Mustrain を丸めないので記録 Rwp と保存状態は一致する (Size と違い**数値的事故
+    ではない**)。負の試料 Lorentzian 幅 = 「装置プロファイルが実際より広い」か Size との縮退で、
+    revert ではなく所見 (validity の警告) にする — 解放の既定を変えるのはレシピの判断。
+    """
+    return tuple(
+        (name, float(v))
+        for name, v in sorted(values.items())
+        if name.endswith(":" + _ISO_MUSTRAIN_KEY)
+        and isinstance(v, (int, float))
+        and math.isfinite(v)
+        and v < 0.0
+    )

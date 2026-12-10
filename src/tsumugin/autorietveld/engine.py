@@ -42,9 +42,13 @@ from .atomrows import (
 from .bounds import (
     BoundHit,
     BoxBound,
+    GSAS_SIZE_WRITEBACK_RANGE,
+    SizeWritebackClamp,
     cell_box_bounds,
     detect_bound_hits,
+    detect_size_writeback_clamps,
     displacement_box_bounds,
+    negative_iso_mustrain,
     size_strain_box_bounds,
 )
 from .diagnostics import (
@@ -293,11 +297,61 @@ def _refine_once(gpx, dlg: object | None = None) -> None:
     :param dlg: restraint を χ² に入れるための ``dlg`` スタブ (REQ-SAR-203)。None (既定) は
         現行と完全に同一の呼び出し。**ここも経路ごとに塞ぐ**対象なので、追加サイクルでも
         同じスタブが渡る (段の途中で拘束の有無が切り替わると段列の意味が壊れる)
+
+    **失敗したら初期 λ を減衰させて 1 回だけ回し直す**: GSAS の LM (`GSASIImath.HessianLSQ`) は
+    試行ステップで目的関数が評価できない (例: Size/Mustrain の符号が飛んで全反射の幅が負 →
+    ``index -1 is out of bounds``) と λ を上げて再試行せず**精密化全体を失敗**にする。初期 λ
+    (``Controls['Marquardt']``, 既定 −3 = 10⁻³) を上げると最初のステップが短くなり、同じ段が
+    通る (実測 T4 CaF2 Uiso 凍結: S5 が 36.4 → 12.7%)。GSAS は精密化ごとに λ を −3 へ戻すが、
+    失敗した精密化は保存されないので、ここで必ず元へ戻す。
     """
+    try:
+        _refine_attempt(gpx, dlg)
+    except RefinementFailedError as first:
+        controls = gpx.data["Controls"]["data"]
+        had, prev = "Marquardt" in controls, controls.get("Marquardt")
+        controls["Marquardt"] = _RETRY_MARQUARDT
+        try:
+            _refine_attempt(gpx, dlg)
+        except RefinementFailedError as second:
+            raise RefinementFailedError(
+                f"{second} (初期 λ=10^{_RETRY_MARQUARDT:g} の再試行も失敗; 初回: {first})"[:2000]
+            ) from first
+        finally:
+            controls = gpx.data["Controls"]["data"]
+            if had:
+                controls["Marquardt"] = prev
+            else:
+                controls.pop("Marquardt", None)
+
+
+#: 精密化が失敗したときの再試行で使う LM の初期 λ の指数 (GSAS 既定 −3)。
+_RETRY_MARQUARDT = 0.0
+
+
+def _refine_attempt(gpx, dlg: object | None) -> None:
+    """GSAS の GPX 索引を捨ててから 1 回精密化する (`_refine_once` の本体)。
+
+    `GSASIIstrIO.IndexGPX` は各節のファイル内オフセットを**プロセス大域**に覚え、
+    「ファイルのバイト数が前回と同じ」なら索引を作り直さない。revert でスナップショットを
+    書き戻した後や失敗した精密化の後に、同じバイト数で中身の配置が違う gpx を読むと
+    古いオフセットで unpickle して ``UnpicklingError`` になる (実測 T4: S5 失敗 → revert →
+    S6 が ``invalid load key`` / ``unpickling stack underflow`` で revert)。
+    """
+    _invalidate_gpx_index()
     with _capture_refine_status(dlg=dlg) as status:
         gpx.do_refinements([{}])
     if not status["ok"]:
         raise RefinementFailedError(str(status["msg"]))
+
+
+def _invalidate_gpx_index() -> None:
+    """GSAS の大域 GPX 索引を無効にする (次の読み出しで必ず作り直させる)。"""
+    try:
+        from GSASII import GSASIIstrIO
+    except Exception:  # noqa: BLE001 — GSAS が無ければ索引も無い
+        return
+    GSASIIstrIO.gpxSize = -1
 
 
 def _run_convergence_cycles(
@@ -1366,6 +1420,59 @@ def _frozen_variables(gpx) -> "set[str]":
         return {str(v) for v in gpx.get_Frozen()}
     except Exception:  # noqa: BLE001 — 未対応/未初期化は「凍結なし」へ縮退 (fail open)
         return set()
+
+
+def _hap_entries(gpx) -> "dict[str, tuple[object, dict]]":
+    """``"p:h"`` (GSAS 変数名の相/ヒストグラム id) → (相, その相の HAP 辞書)。"""
+    out: dict[str, tuple[object, dict]] = {}
+    hist_ids = {h.name: getattr(h, "id", j) for j, h in enumerate(gpx.histograms())}
+    for i, ph in enumerate(gpx.phases()):
+        pid = getattr(ph, "id", i)
+        for hname, hap in ph.data.get("Histograms", {}).items():
+            if hname in hist_ids:
+                out[f"{pid}:{hist_ids[hname]}"] = (ph, hap)
+    return out
+
+
+def _iso_hap_values(gpx) -> dict[str, float]:
+    """保存状態の等方/uniaxial Size・Mustrain の値を GSAS 変数名で読む (``p:h:Size;i`` 等)。"""
+    out: dict[str, float] = {}
+    for prefix, (_ph, hap) in _hap_entries(gpx).items():
+        for item in ("Size", "Mustrain"):
+            try:
+                kind, vals = hap[item][0], hap[item][1]
+                if kind in ("isotropic", "uniaxial"):
+                    out[f"{prefix}:{item};i"] = float(vals[0])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+    return out
+
+
+#: Size の置き直し → 回し直しの上限回数 (回し直しで別の Size が丸められ得るため複数回)。
+_SIZE_PIN_MAX_ROUNDS = 3
+
+
+def _pin_clamped_sizes(gpx, clamps: "Sequence[SizeWritebackClamp]") -> list[str]:
+    """GSAS が書き戻しで丸めた Size を ``pinned`` へ置き、凍結する (返り値 = 凍結できた変数名)。
+
+    丸めは Rvals の**後**に起きるので、置き直さずに凍結だけすると ``max(0.001, 負の巨大値)``
+    = 最大の広がりのまま固定される (T4 実測で 12.76 → 27.4%)。値は HAP の
+    ``Size[1][0]`` (``;i``) / ``Size[1][1]`` (``;a``) に書き、凍結は `_freeze_variables` と
+    同じ ``parmFrozen`` 経路 (revert でスナップショットごと巻き戻る)。
+    """
+    entries = _hap_entries(gpx)
+    names: list[str] = []
+    for c in clamps:
+        prefix, key = c.variable.rsplit(":", 1)
+        target = entries.get(prefix)
+        if target is None:
+            continue
+        try:
+            target[1]["Size"][1][0 if key == "Size;i" else 1] = c.pinned
+        except (KeyError, IndexError, TypeError):
+            continue
+        names.append(c.variable)
+    return _freeze_variables(gpx, names)
 
 
 def _bound_hit_baseline(
@@ -3094,6 +3201,10 @@ def run_auto_rietveld(
             rescue_frozen: tuple[str, ...] = ()
             convergence_ok: bool | None = None
             bound_hits: tuple[BoundHit, ...] = ()
+            # Size の書き戻し丸め (`_pin_clamped_sizes`): 回ごとの検出と、置き直して凍結した変数。
+            size_pin_rounds: list[tuple[SizeWritebackClamp, ...]] = []
+            size_pinned: list[str] = []
+            size_clamps: tuple[SizeWritebackClamp, ...] = ()
             # penalty 込みの生 Rwp (拘束を χ² に入れたときだけ非 None)。
             rwp_penalized: float | None = None
             # 箱の境界到達 (REQ-SAR-202) の差分基準。dropOOBvars はこの段の**すべての**精密化
@@ -3182,6 +3293,27 @@ def run_auto_rietveld(
                             convergence_ok = diagnostics.is_converged(
                                 max_shift_esd=stab.max_shift_esd
                             )
+                # 【Size の書き戻し丸め】: GSAS は Size を [0.001, 10] µm へ**黙って**丸めて書き
+                #   戻す (Rvals は丸める前の値で算出済み = 記録 Rwp の状態が gpx に無い)。
+                #   丸められた Size を 1/Size の連続性で決めた値に置いて凍結し、同じ段を回し直して
+                #   **記録 Rwp を保存状態の Rwp にする**。回し直しで新たな丸めが出たら繰り返し、
+                #   それでも残れば段ごと revert (`gate:size_clamp`)。
+                size_clamps = detect_size_writeback_clamps(read_variable_values(gpx))
+                while size_clamps and len(size_pin_rounds) < _SIZE_PIN_MAX_ROUNDS:
+                    pinned = _pin_clamped_sizes(gpx, size_clamps)
+                    size_pin_rounds.append(size_clamps)
+                    if not pinned:
+                        break
+                    # frozen_vars (→ frozen_parameters) には入れない: claims はそれを「esd 剪定」と読む。
+                    #   置き直した Size は GSAS 上凍結済みなので救済の候補にもならない。
+                    size_pinned.extend(pinned)
+                    diagnostics, payload = _cycle()
+                    _absorb(payload)
+                    if stab.require_convergence:
+                        convergence_ok = diagnostics.is_converged(
+                            max_shift_esd=stab.max_shift_esd
+                        )
+                    size_clamps = detect_size_writeback_clamps(read_variable_values(gpx))
                 if box_bounds:
                     # 【境界到達の検出 (REQ-SAR-202)】: 箱の外へ出た変数は GSAS が境界値へ
                     #   丸めて凍結する = 結果にも Rwp にも現れない。**握り潰さず所見にする**
@@ -3192,7 +3324,7 @@ def run_auto_rietveld(
                     #   「自分で凍らせた箱付き変数」を境界到達と誤報する。
                     bound_hits = detect_bound_hits(
                         box_bounds,
-                        _bound_hit_baseline(frozen_before, rescue_frozen),
+                        _bound_hit_baseline(frozen_before, (*rescue_frozen, *size_pinned)),
                         _frozen_variables(gpx),
                         read_variable_values(gpx),
                     )
@@ -3204,6 +3336,8 @@ def run_auto_rietveld(
                     inf_cause = "gate:cell"
                 elif not _profiles_physical(g2hists, radiations, histograms).passed:
                     inf_cause = "gate:profile"
+                elif size_clamps:
+                    inf_cause = "gate:size_clamp"
                 if inf_cause is not None:
                     rwp, gof, converged, rwp_penalized = (
                         float("inf"), float("inf"), False, None
@@ -3414,6 +3548,20 @@ def run_auto_rietveld(
                     },
                 )
 
+            # 【Size の書き戻し丸め】: revert された段でも記録する (境界到達と同じ規律)。
+            if size_pin_rounds:
+                ledger.append(
+                    "m7_stage_size_clamp",
+                    {
+                        "stage": stage.label,
+                        "reverted": reverted,
+                        "window_um": list(GSAS_SIZE_WRITEBACK_RANGE),
+                        "rounds": [[c.to_dict() for c in r] for r in size_pin_rounds],
+                        "pinned": list(size_pinned),
+                        "unresolved": [c.to_dict() for c in size_clamps],
+                    },
+                )
+
             # 自動セル凍結 (Issue #80) が発生した相を note に付記し挙動を可視化する
             # (非破壊: stage.note 自体は変更せず、StageResult 側でのみ拡張する)。
             note = stage.note
@@ -3438,6 +3586,8 @@ def run_auto_rietveld(
                 note_extras.append(f"pruned={len(newly_frozen)}")
             if bound_hits:
                 note_extras.append(f"bound_hits={len(bound_hits)}")
+            if size_pinned:
+                note_extras.append(f"size_pinned={len(size_pinned)}")
             for extra in note_extras:
                 note = f"{note}; {extra}" if note else extra
 
@@ -3587,10 +3737,16 @@ def run_auto_rietveld(
             if any(prof_full)
             else ValidityReport(passed=True)
         )
+        # 負の等方 Mustrain は GSAS が丸めない (記録 Rwp と保存状態は一致) ので revert でなく所見。
+        mustrain_warnings = tuple(
+            f"{name}={value:.4g} <0: 試料 Lorentzian 幅が負 (装置プロファイルが広すぎるか "
+            "Size と縮退) [参考]"
+            for name, value in negative_iso_mustrain(_iso_hap_values(gpx))
+        )
         validity = ValidityReport(
             passed=validity.passed and prof_report.passed,
             checks=validity.checks + prof_report.checks,
-            warnings=validity.warnings + prof_report.warnings + pre_warnings,
+            warnings=validity.warnings + prof_report.warnings + mustrain_warnings + pre_warnings,
         )
         hist_profile = tuple({k: v for k, (v, _) in d.items()} for d in prof_full)
         # 解放フラグは捨てない (esd の有無とは別の問いに答える — model.py の宣言を参照)。

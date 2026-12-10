@@ -302,6 +302,13 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   CaF2 の Uiso<0 で **validity が落ち**、24 項では通る — **Rwp が下がったことだけで項数を
   決めない**。`background_coeffs` を変えたら**段列の `reverted` と `validity` を必ず見る**
   (総合 Rwp だけを見ていると、どの段が効いた/落ちたのかが分からない)。
+- **段の note `size_pinned=N` / `revert_reason: "gate:size_clamp"` (GSAS)**: GSAS は Size を
+  `[0.001, 10]` µm へ Rwp を計算した**後で**黙って丸める。engine は丸められた Size を置き直し
+  (1/Size が 0 を跨いだ = 分解能に埋もれた大結晶 → 10 µm) て凍結し、同じ段を回し直す。
+  `size_pinned` は「その相・ヒストグラムのサイズ広がりはデータから決まらなかった」という意味で、
+  **その Size を結晶子サイズとして報告しない**。`gate:size_clamp` は置き直しても丸めが残った段
+  (段ごと revert)。validity の警告 `…Mustrain;i=… <0` は試料の Lorentzian 幅が負という意味で、
+  装置プロファイルが広すぎるか Size と縮退している (revert はしない; 微小歪みとして報告しない)。
 
 ## joint (複数ヒストグラム) を読むとき
 
