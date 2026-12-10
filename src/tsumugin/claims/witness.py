@@ -78,6 +78,7 @@ def residual_window_witness(
     snr_threshold: float = 5.0,
     background_fwhm: float = 5.0,
     min_center_fraction: float = 0.05,
+    fwhm: Sequence[float] | None = None,
 ) -> tuple[Check, Witness]:
     """相集合の完全性の検査結果と、その証人 (`Witness`) を返す。
 
@@ -88,6 +89,8 @@ def residual_window_witness(
     :param profile: 先頭ヒストグラムの装置プロファイル (`AutoRietveldResult.hist_profile[0]`)
     :param min_center_fraction: 窓の中心になれた点の割合の下限。これを下回れば ``unevaluated``
         (反射の隙間が少ししか無いパターンで、数個の窓だけから「欠落相なし」と言わない)
+    :param fwhm: 各点の FWHM [°2θ] (`AutoRietveldResult.residual_fwhm` — バックエンド自身の式)。
+        与えられれば ``profile`` より優先する (長さが合わなければ ``unevaluated``)。
     """
     tt = np.asarray(two_theta, dtype=float)
     r = np.asarray(residual, dtype=float)
@@ -96,10 +99,15 @@ def residual_window_witness(
         return _unevaluated("empty_residual")
     if reflections is None:
         return _unevaluated("no_reflections")
-    try:
-        fwhm = np.asarray(cw_fwhm_deg(tt, profile or {}), dtype=float)
-    except KeyError:
-        return _unevaluated("no_profile")
+    if fwhm is not None and len(fwhm) > 0:
+        if len(fwhm) != tt.size:
+            return _unevaluated("no_profile")
+        fwhm = np.asarray(fwhm, dtype=float)
+    else:
+        try:
+            fwhm = np.asarray(cw_fwhm_deg(tt, profile or {}), dtype=float)
+        except KeyError:
+            return _unevaluated("no_profile")
     if not np.all(np.isfinite(fwhm)) or np.any(fwhm <= 0.0):
         return _unevaluated("no_profile")
 

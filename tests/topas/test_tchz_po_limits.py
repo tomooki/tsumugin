@@ -293,7 +293,7 @@ def test_negative_instrument_seed_is_repaired_and_reported(monkeypatch, syntheti
     prm = tmp_path / "neg.instprm"
     prm.write_text(
         "#GSAS-II instrument parameter file\nType:PXC\nBank:1.0\nLam:1.540600\nZero:0.0\n"
-        "U:-7.0\nV:3.5\nW:-5.0\nX:0\nY:0\n",
+        "Polariz.:0.5\nU:-7.0\nV:3.5\nW:-5.0\nX:0\nY:0\n",
         encoding="ascii",
     )
     hist = HistogramSpec(data_path=str(xye), instrument_path=str(prm), radiation=Radiation.XRAY_LAB,

@@ -144,6 +144,13 @@ class InstrumentSpec:
 
     TOPAS へ渡す前に必ず :func:`gsas_cw_profile_to_tchz` を通すこと。
     """
+    polarization: "float | None" = None
+    """GSAS の ``Polariz.`` (0.5 = 無偏光 / 1 = 完全偏光)。ファイルに無ければ None。
+
+    実験室 X 線の偏光因子はここから :func:`lab_lp_factor_line` で組む (推測で埋めない)。
+    """
+    azimuth: float = 0.0
+    """GSAS の ``Azimuth`` (偏光面に対する検出器の方位角, °)。偏光因子の式に入る。"""
 
 
 def _read_instprm(text: str) -> InstrumentSpec:
@@ -182,7 +189,21 @@ def _read_instprm(text: str) -> InstrumentSpec:
         is_tof=is_tof,
         is_neutron=is_neutron,
         profile=profile or None,
+        polarization=values.get("Polariz."),
+        azimuth=values.get("Azimuth", 0.0),
     )
+
+
+#: 旧 ``.PRM`` の ``ICONS`` 値 (12 桁目以降) で偏光が入る固定桁。GSAS-II ``GSASIIfiles``
+#: (``sfloat(s[40:50])`` → ``Polariz.``) と同じ。空白分割は空欄の桁で番号がずれる。
+_ICONS_KEY_WIDTH = 12
+_ICONS_POLARIZATION = slice(40, 50)
+_DETAZM = re.compile(r"^INS\s+\d*DETAZM(.*)$")
+
+
+def _fixed_float(text: str) -> "float | None":
+    token = text.strip()
+    return float(token) if token and _is_number(token) else None
 
 
 def _read_prm(text: str) -> InstrumentSpec:
@@ -197,6 +218,8 @@ def _read_prm(text: str) -> InstrumentSpec:
     """
     lam1 = lam2 = None
     zero = 0.0
+    polarization: "float | None" = None
+    azimuth = 0.0
     htype = ""
     profile_type: "int | None" = None
     coefficients: dict[int, list[float]] = {}
@@ -214,6 +237,12 @@ def _read_prm(text: str) -> InstrumentSpec:
                 lam2 = numbers[1]
             if len(numbers) >= 3:
                 zero = numbers[2]
+            # 【偏光は固定桁で読む】: 空白分割の番号は空欄の桁でずれる (11-BM の .prm)。
+            polarization = _fixed_float(raw[_ICONS_KEY_WIDTH:][_ICONS_POLARIZATION])
+            continue
+        detazm = _DETAZM.match(raw)
+        if detazm:
+            azimuth = _fixed_float(detazm.group(1)) or 0.0
             continue
         line = _PRCF_LINE.match(raw)
         if line:
@@ -233,6 +262,8 @@ def _read_prm(text: str) -> InstrumentSpec:
         is_neutron=htype.startswith("PN"),
         is_tof=htype.endswith("T"),
         profile=_prm_profile(profile_type, coefficients),
+        polarization=polarization,
+        azimuth=azimuth,
     )
 
 
@@ -335,6 +366,51 @@ def write_xye(
     ]
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
+
+
+def lab_lp_factor_line(spec: InstrumentSpec, *, source: str = "") -> str:
+    """実験室 X 線の Lorentz-偏光因子を装置ファイルの ``Polariz.``/``Azimuth`` から組む。
+
+    GSAS-II が強度に掛ける偏光因子 (``GSASIIpwd.Polarization``) は
+    ``a·cos²2θ + b`` (``a = (1−P)cos²φ + P sin²φ``・``b = (1−P)sin²φ + P cos²φ``、
+    P = ``Polariz.``・φ = ``Azimuth``)。TOPAS の ``LP_Factor(c)`` の偏光部分は
+    ``1 + cos²c·cos²2θ`` なので、**cos²c = a/b** と置けば定数倍 (scale が吸収する) を除いて
+    同じ式になる。P = 0.5 (無偏光 = モノクロメータ無し) → c = 0°、P = 1 → c = 90°
+    (Lorentz のみ)、グラファイト 2θm = 26.4° は P = 1/(1 + cos²26.4°) ≈ 0.555。
+
+    以前は ``Polariz.`` を読まず一律 ``LP_Factor(26.4)`` を書いていた (フィルタのみの装置でも
+    グラファイトモノクロメータの補正になり、同じ装置ファイルで GSAS-II と強度の 2θ 依存が
+    違った)。**推測で埋めない**: ``Polariz.`` が無い (GSAS-II もそのファイルでは精密化できない
+    — 実測 ``':0:Polariz.'`` の KeyError で停止)、または ``LP_Factor`` で表せない偏光
+    (a/b > 1・b ≤ 0) は :class:`TopasInputError` で止める。
+
+    :param source: エラーメッセージに出す装置ファイル名
+    """
+    from ..errors import TopasInputError
+
+    where = f" ({source})" if source else ""
+    if spec.polarization is None:
+        raise TopasInputError(
+            f"実験室 X 線の装置ファイル{where}に Polariz. がありません。TOPAS 経路は偏光因子を "
+            "Polariz. から組みます (モノクロメータの有無は装置ファイルからしか分かりません。"
+            "GSAS-II もこのファイルでは精密化できません — 実測 ':0:Polariz.' で停止)。"
+            "モノクロメータ無し (Kβ フィルタのみ) なら Polariz.:0.5、GSAS-II の既定は 0.7 です。"
+            "create_instrument_params(polarization=…) で書くか、ファイルに 1 行足してください"
+        )
+    p = float(spec.polarization)
+    phi = math.radians(float(spec.azimuth))
+    a = (1.0 - p) * math.cos(phi) ** 2 + p * math.sin(phi) ** 2
+    b = (1.0 - p) * math.sin(phi) ** 2 + p * math.cos(phi) ** 2
+    ratio = a / b if b > 0.0 else math.inf
+    if not (math.isfinite(p) and math.isfinite(ratio) and -1e-12 <= ratio <= 1.0 + 1e-12):
+        raise TopasInputError(
+            f"装置ファイル{where}の偏光 Polariz.={p!r} (Azimuth={spec.azimuth!r}°) は TOPAS の "
+            "LP_Factor(c) で表せません (cos²c = a/b が [0, 1] の外)。GSAS-II の偏光因子 "
+            "a·cos²2θ + b と同じ式を作れないので止めます。値を確かめるか backend='gsasii' で回してください"
+        )
+    angle = math.degrees(math.acos(math.sqrt(min(max(ratio, 0.0), 1.0))))
+    text = f"{angle:.6f}".rstrip("0").rstrip(".")
+    return f"LP_Factor({text})"
 
 
 def _emission_lines(spec: InstrumentSpec, radiation: Radiation) -> list[str]:
@@ -565,8 +641,12 @@ def histogram_to_topas(
             #   ``LP_Factor(90)`` で同じ式を作っている。
             preamble.append("Lorentz_Factor")
         else:
-            # Bragg-Brentano の Lorentz-偏光因子。単結晶モノクロメータ角は既定値を用いる。
-            preamble.append("LP_Factor(26.4)")
+            # 【偏光は装置ファイルの Polariz. から】 (2026-12-02): 以前は一律 26.4°
+            #   (グラファイトモノクロメータ) で、フィルタのみの装置でも GSAS-II と違う強度の
+            #   2θ 依存になっていた。同じ装置ファイルは両エンジンで同じ物理にする。
+            preamble.append(
+                lab_lp_factor_line(instrument, source=Path(spec.instrument_path).name)
+            )
     if instrument.is_tof and (spec.fixed_zero_deg is not None or spec.background_peaks):
         from ..errors import TopasInputError
 
