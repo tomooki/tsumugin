@@ -21,6 +21,8 @@ R25・R30 を実データで検証して採用):
 - 結晶子サイズ/微小歪みは TCHZ と**同時に解放しない** (同じ角度依存で和しか決まらない)。
   実測の装置分解能 (`HistogramSpec.instrument_profile`) があるヒストグラムだけに張る
 - ADP は全原子で 1 個 → 原子別
+- 構造が合うまでは d ≥ 1.34 Å (Cu Kα で 2θ ≤ 70°) だけで合わせ、最後に全域へ広げる
+  (R13・R14・R83)。出発格子の誤差への頑健性のためで、良い出発点では結果は変わらない
 
 実測 (Rwp %, 以前の順 → この順): T1 10.81 → 10.78 / T2 5.56 → 5.54 / T3-joint 8.39 → 7.52 /
 T4 9.71 → 9.61、revert される段も無くなった (`docs/benchmark/m12-topas/README.md`)。
@@ -39,6 +41,7 @@ from ..autorietveld.model import HistogramSpec, PhaseSpec, RefinementStage
 #   ここで別実装を持つと 2 つの経路が別々の条件で段を出すようになる。翻訳が違うのは段の**中身**。
 from ..autorietveld.recipe import has_temperature_difference
 
+from .fitrange import DEFAULT_RESTRICT_D_MIN
 from .flags import SHARED_UISO
 
 __all__ = ["build_topas_recipe"]
@@ -184,10 +187,26 @@ def build_topas_recipe(
     )
     stages.append(RefinementStage(label="S7 uiso", flags={"uiso": True}, note="等方性 ADP (原子別)"))
 
+    if angular:
+        # 【ここまでは低角だけ、ここから全域】 (`topas.fitrange`): 出発格子が 1〜3% ずれていても
+        #   誤った指数付けで止まらないように。背景は範囲が変わると合わせ直しになる。
+        stages = [
+            RefinementStage(
+                label=s.label, note=s.note, flags={**s.flags, "restrict_d_min": DEFAULT_RESTRICT_D_MIN}
+            )
+            for s in stages
+        ]
+        stages.append(
+            RefinementStage(
+                label="S8 full_range",
+                flags={"background": {"coeffs": background_coeffs}, "scale": True},
+                note="低角だけで合わせたモデルを全域へ広げる (以後の Rwp はここが基準)",
+            )
+        )
     if free_xray:
         stages.append(
             RefinementStage(
-                label="S8 profile_width",
+                label="S9 profile_width",
                 flags={"profile": {i: ["U", "V", "W"] for i in free_xray}},
                 note="省いていた Gaussian の角度依存 (U,V) を戻す — 構造が合ってから",
             )

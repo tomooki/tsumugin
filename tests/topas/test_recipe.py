@@ -39,7 +39,7 @@ def test_profile_comes_before_cell():
 
 def test_scale_and_background_come_first():
     stages = build_topas_recipe([_hist()], [_phase()])
-    assert set(stages[0].flags) == {"background", "scale"}
+    assert set(stages[0].flags) == {"background", "scale", "restrict_d_min"}
 
 
 def test_background_coefficient_count_is_threaded_through():
@@ -176,11 +176,11 @@ def test_empty_histograms_still_produces_the_opening_stage():
 def test_recipe_length_does_not_depend_on_the_phase_count(n_phases):
     """**相数で段は増えない** — 相分率は S0 の ``scale`` で既に自由だから。
 
-    X 線単相/多相: scale+bg / W / cell+disp / peak shape / coords / 共有 ADP / uiso / U,V = 8。
+    X 線単相/多相: scale+bg / W / cell+disp / peak shape / coords / 共有 ADP / uiso / 全域 / U,V = 9。
     占有率段は宣言があるときだけ増える (別テスト)。
     """
     stages = build_topas_recipe([_hist()], [_phase(f"P{i}") for i in range(n_phases)])
-    assert len(stages) == 8, [s.label for s in stages]
+    assert len(stages) == 9, [s.label for s in stages]
 
 
 # ---------------- 温度差の吸収 (#173) ----------------
@@ -293,3 +293,20 @@ def test_empty_histograms_do_not_get_a_stage_that_always_fails():
     **適用すると必ず `UnsupportedStageFlagError` で落ちる段**をレシピが抱えることになる。
     """
     assert "size_strain" not in _order(build_topas_recipe([], [_phase()]))
+
+
+# ---------------- 低角だけで始めて全域へ広げる ----------------
+
+
+def test_the_fit_starts_on_a_restricted_range_and_ends_on_the_full_one():
+    stages = build_topas_recipe([_hist(), _tof()], [_phase()])
+    restricted = ["restrict_d_min" in s.flags for s in stages]
+    widen = restricted.index(False)
+    assert widen > 0 and not any(restricted[widen:]), "広げた後にまた狭めている"
+    assert stages[widen].label.endswith("full_range") and "background" in stages[widen].flags
+
+
+def test_tof_only_recipes_are_never_restricted():
+    """TOF には 2θ の範囲が無い — 何もしない段を出さない。"""
+    order = _order(build_topas_recipe([_tof()], [_phase()]))
+    assert "restrict_d_min" not in order

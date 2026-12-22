@@ -81,6 +81,8 @@ KNOWN_STAGE_FLAGS = frozenset(
         "profile",
         "profile_asymmetry",
         "profile_lorentzian",
+        # その段だけ d ≥ 値 [Å] の範囲で合わせる (TOPAS 経路だけ — GSAS は engine 入口が拒否する)。
+        "restrict_d_min",
         "scale",
         "size_strain",
         "tof_profile",

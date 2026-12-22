@@ -96,6 +96,7 @@ SUPPORTED_FLAGS: frozenset[str] = frozenset(
         "tof_profile",
         "hydrostatic_strain",
         "freeze_others",
+        "restrict_d_min",
     }
 )
 """現在翻訳できるフラグ。
@@ -103,6 +104,9 @@ SUPPORTED_FLAGS: frozenset[str] = frozenset(
 ``hydrostatic_strain`` は **joint 専用** — ヒストグラム間の温度差を per-xdd の格子オフセットで
 吸収する量なので、単一ヒストグラムでは格子そのものと縮退する
 (:func:`apply_stage` が明示的に失敗させる)。
+
+``restrict_d_min`` は解放ではなく**その段だけのフィット範囲**で、engine が適用する
+(`topas.fitrange`)。書いていない段は全域で回る = 累積しない。
 
 :data:`NOT_APPLICABLE_FLAGS` は「GSAS には要るが TOPAS には**概念が無い**」フラグで、
 受理せず理由付きで失敗させる。"""
@@ -567,6 +571,9 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
                         f"TOPAS のゼロ点 ze で近似できないキー {sorted(set(keys) - _DISPLACEMENT_KEYS)}"
                         " があります",
                     )
+        elif name == "restrict_d_min":
+            if not (_is_int(value) or isinstance(value, float)) or not 0.1 <= value <= 100.0:
+                bad(name, "0.1 から 100 の d [Å] だけを読めます (この d より長い反射だけで合わせる)")
         elif name == "background":
             if value is True:
                 continue

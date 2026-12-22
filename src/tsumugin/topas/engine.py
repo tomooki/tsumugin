@@ -82,6 +82,7 @@ from .finalize import (
     retest_stages,
     size_strain_warnings,
 )
+from .fitrange import restricted_limits
 from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
 from .inp import (
     DEFAULT_SCALE,
@@ -648,6 +649,14 @@ def run_topas_rietveld(
         run_final = recipe is None if final_checks is None else final_checks
         starting_cells = {phase.phase_name: _starting_cell(phase) for phase in doc.phases}
         reset_names: tuple[str, ...] = ()
+        # 【フィット範囲】 (``restrict_d_min``): 段ごとに決め直す (累積しない)。範囲が変わった段の
+        #   Rwp は前の段と比べられないので、比較の基準を捨てて受理する。
+        full_range = tuple(h.two_theta_limits for h in doc.histograms)
+        wavelengths = [
+            None if h.radiation.is_tof else read_instrument(h.instrument_path).lam1
+            for h in histograms
+        ]
+        fitted_range: "dict[int, tuple[float, float]]" = {}
 
         def planned() -> "Iterator[tuple[RefinementStage, TopasDocument | None]]":
             """回す段と、その段を始める文書 (None = 直前に受理した文書)。
@@ -679,8 +688,22 @@ def run_topas_rietveld(
             # 【分率は段を当てる前の文書で測る】: 直前に受理した段の scale (持ち越し値) が
             #   GSAS の「cell 段適用時点の live な HAP Scale」に当たる。
             auto_frozen = _auto_frozen_cells(doc, stage, auto_freeze_minor_cells)
+            stage_range = (
+                restricted_limits(
+                    doc, histograms, wavelengths, tuple(starting_cells.values()),
+                    float(stage.flags["restrict_d_min"]),  # type: ignore[arg-type]
+                )
+                if "restrict_d_min" in stage.flags else {}
+            )
+            range_changed = stage_range != fitted_range
             try:
                 doc = apply_stage(start_doc or doc, stage, skip_cell_phases=frozenset(auto_frozen))
+                doc = doc.with_updates(
+                    histograms=tuple(
+                        h.with_updates(two_theta_limits=stage_range.get(i, full_range[i]))
+                        for i, h in enumerate(doc.histograms)
+                    )
+                )
                 # 【持ち越し値の行き先】: 名前の付け方が段の間でずれると値が黙って捨てられ、
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
                 # 【計算パターンの出力行は描画用の文書にだけ足す】 (#294): 持ち越しの対象の
@@ -703,6 +726,12 @@ def run_topas_rietveld(
                 note = f"{type(exc).__name__}: {exc}"[:200]
                 run = None  # type: ignore[assignment]
 
+            if range_changed and math.isfinite(rwp):
+                prev_rwp, prev_gof, prev_nvar = float("inf"), float("inf"), 0
+                fitted_range = stage_range
+                if index:
+                    moved = "フィット範囲を変更 (Rwp は前の段と比べられない)"
+                    note = f"{note}; {moved}" if note else moved
             decision = decide_stage(
                 StageMetrics(prev_rwp, prev_gof, prev_nvar),
                 StageMetrics(rwp, gof, n_params),
@@ -786,6 +815,10 @@ def run_topas_rietveld(
                     },
                 )
 
+        if fitted_range:
+            # 【全域で一度も受理されなかった】: 狭い範囲の Rwp を全データの値として返さない。
+            prev_rwp, prev_gof = float("inf"), float("inf")
+
         final_report: dict[str, object] = {}
         final_warnings: list[str] = []
         if run_final:
@@ -860,7 +893,7 @@ def run_topas_rietveld(
         final_rwp = prev_rwp if math.isfinite(prev_rwp) else float("inf")
         final_gof = next(
             (s.gof for s in reversed(stage_results) if not s.reverted), float("inf")
-        )
+        ) if math.isfinite(final_rwp) else float("inf")
         # 【相集合の完全性の証人の入力】 (2026-12-02): 以前は残差・反射・幅のどれも埋めず、
         #   ``phase_set_completeness`` が常に unevaluated = 出版値が常に空だった。
         #   成果物の保存より前に回す (再評価の INP/出力もプロジェクトに残す)。

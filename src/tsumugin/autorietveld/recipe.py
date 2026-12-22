@@ -348,6 +348,8 @@ def refuse_topas_only_flag_values(stages: Sequence[RefinementStage]) -> None:
             problems.append('uiso="shared" (全原子で 1 つの ADP)')
         if isinstance(st.flags.get("profile"), Mapping):
             problems.append("profile の写像 (ヒストグラム別の解放)")
+        if "restrict_d_min" in st.flags:
+            problems.append("restrict_d_min (その段だけのフィット範囲)")
         if problems:
             raise InvalidPhaseSpecError(
                 f"段 {st.label!r} の {' / '.join(problems)} は TOPAS 経路だけが読めます。"

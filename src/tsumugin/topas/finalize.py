@@ -81,7 +81,9 @@ def retest_stages(
     last = accepted[-1] if accepted else -1
     return tuple(
         RefinementStage(
-            label=f"{RETEST_PREFIX}{stage.label}", flags=stage.flags,
+            label=f"{RETEST_PREFIX}{stage.label}",
+            # 最終検査は全域で行う (範囲を狭めた段の判定をそのまま繰り返さない)。
+            flags={k: v for k, v in stage.flags.items() if k != "restrict_d_min"},
             note="途中で戻した段を、残りのモデルが揃った後にもう一度試す",
         )
         for i, (stage, result) in enumerate(zip(stages, results))

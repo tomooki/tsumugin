@@ -212,7 +212,7 @@ def test_shared_uiso_is_accepted_and_histogram_keys_survive_json():
     assert flags["background"]["by_index"] == {1: 12}
 
 
-@pytest.mark.parametrize("flags", [{"uiso": "shared"}, {"profile": {0: ["W"]}}])
+@pytest.mark.parametrize("flags", [{"uiso": "shared"}, {"profile": {0: ["W"]}}, {"restrict_d_min": 1.3}])
 def test_gsas_refuses_topas_only_values_before_refining(flags):
     """GSAS で回すと段だけが戻り「試したが悪化した」に見える。"""
     from tsumugin.autorietveld.engine import run_auto_rietveld
