@@ -649,6 +649,10 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "#249: 代表フレームで決めた選択配向を系列の `fixed_preferred_orientation` へそのまま渡す "
         "(相名 → `h<索引>` → {order, coefficients})。TOPAS 経路だけが埋める",
     ),
+    "width_size_bound_nm": (
+        "width_size_bound_nm",
+        "幅を全部サイズとみなした下限 [nm] (TOPAS)。既定の段列はサイズを解かないので admissibility の入力。",
+    ),
     "crystallite_size_nm": (
         "crystallite_size_nm",
         "#249: 代表フレームで決めた結晶子サイズ [nm] を系列の `fixed_crystallite_size_nm` へ渡す。"

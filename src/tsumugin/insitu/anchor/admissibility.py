@@ -42,7 +42,8 @@ def crystallite_sizes_nm(res: object, names: "Iterable[str] | None" = None) -> d
     """runner 結果から相名→結晶子サイズ [nm] (ヒストグラムが複数なら最大) を取り出す。
 
     TOPAS は ``crystallite_size_nm`` (nm, ``CS_L``)、GSAS は ``hap_size`` (µm) を持つ。両方あれば
-    TOPAS の値を優先する (GSAS 経路では空)。最大を採るのは、joint の低分解能ヒストグラムでサイズが
+    TOPAS の値を優先する (GSAS 経路では空)。どちらも無い TOPAS の解析 (既定の段列はサイズを解かない)
+    は ``width_size_bound_nm`` = 幅を全部サイズとみなした**下限**で代える。最大を採るのは、joint の低分解能ヒストグラムでサイズが
     下限に張り付いても、分解できるヒストグラムが健全なら相を落とさないため。非有限・非正・数でない
     値は「取れなかった」として載せない。
 
@@ -52,6 +53,8 @@ def crystallite_sizes_nm(res: object, names: "Iterable[str] | None" = None) -> d
     sources = (
         (getattr(res, "crystallite_size_nm", None) or {}, 1.0),
         (getattr(res, "hap_size", None) or {}, 1000.0),  # µm → nm
+        # サイズを解いていない TOPAS の解析: 幅を全部サイズとみなした下限 (真のサイズはこれ以上)
+        (getattr(res, "width_size_bound_nm", None) or {}, 1.0),
     )
     for mapping, factor in sources:
         for phase, per_hist in dict(mapping).items():

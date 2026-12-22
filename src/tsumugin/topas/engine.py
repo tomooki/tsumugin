@@ -117,6 +117,7 @@ from .result_export import (
     is_own_output,
     profile_maps,
     source_symops,
+    width_size_bounds_nm,
     with_pattern_outputs,
 )
 from .structure import (
@@ -1045,6 +1046,9 @@ def run_topas_rietveld(
             hist_profile_refined=hist_profile_refined,
             hist_profile_esd=hist_profile_esd,
             phase_profile=phase_profile,
+            width_size_bound_nm=width_size_bounds_nm(
+                phase_profile, [h.two_theta_span for h in doc.histograms], wavelengths
+            ),
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
             final_checks=final_report,

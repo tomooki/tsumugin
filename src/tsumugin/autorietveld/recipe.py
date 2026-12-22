@@ -740,7 +740,7 @@ def build_serious_recipe(
     例 ``("shared", "by_element", "individual")`` で「全原子 1 変数 → 元素ごと → 個別」。
     None (既定) なら従来の 1 段 (個別) のまま = 非回帰。
 
-    **engine 側の契約 (REQ-SAR-305, 未実装)**: ``uiso`` の値が ``"shared"`` なら全原子の Uiso を、
+    **engine 側の契約 (REQ-SAR-305; ``"shared"`` は TOPAS 経路だけ実装済み)**: ``uiso`` の値が ``"shared"`` なら全原子の Uiso を、
     ``"by_element"`` なら同一元素の Uiso を `add_EquivConstr` で等値にしてから解放する。
     より緩い tier へ進む段では**前段の等値拘束を外す**こと (残ると緩和にならない)。
     ⚠ restraint (ソフト拘束) では代用できない (`UISO_TIERS` の注記参照)。

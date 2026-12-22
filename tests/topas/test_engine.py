@@ -23,6 +23,7 @@ from tsumugin.autorietveld.model import (
 from tsumugin.errors import TopasRunError
 from tsumugin.store import Ledger
 from tsumugin.topas import engine as eng
+from tsumugin.topas.finalize import FALSE_MINIMUM_LABEL
 
 from .conftest import requires_real_data
 
@@ -308,6 +309,14 @@ def test_real_pbso4_each_stage_starts_from_the_last_accepted_out(tmp_path):
     checked: set[str] = set()
     for index, stage in enumerate(result.stage_results):
         inp = (project / f"stage{index}.inp").read_text(encoding="utf-8")
+        if "PbSO4_beq_all" in carried and "PbSO4_beq_all" not in inp:
+            # 共有の ADP は原子別の段で解ける — 各原子がその値から始まること。
+            pooled = carried.pop("PbSO4_beq_all")
+            starts = [float(v) for v in re.findall(rf"beq \S+ ({number})", inp)]
+            assert len(starts) == 5 and set(starts) == {pooled}, f"stage{index}: {starts}"
+            checked.add("PbSO4_beq_all")
+        if stage.label == FALSE_MINIMUM_LABEL:
+            continue  # ピーク形状をわざと狭い値へ戻す段 (採否は別のテスト)
         for name, expected in carried.items():
             found = re.search(rf"(?<![\w!])!?{re.escape(name)}(?:\s*,\s*|\s+)({number})", inp)
             assert found, f"stage{index}: {name} の宣言が INP に無い"
@@ -324,7 +333,7 @@ def test_real_pbso4_each_stage_starts_from_the_last_accepted_out(tmp_path):
         carried.update(named_refined_values_from_out(out))
         background = background_values_from_out(out)[0] or background
     for name in ("PbSO4_a", "PbSO4_b", "PbSO4_c", "PbSO4_Pb_x", "PbSO4_Pb_z",
-                 "PbSO4_scale_h0", "pku0_PbSO4", "pkw0_PbSO4"):
+                 "PbSO4_scale_h0", "pky0_PbSO4", "pkw0_PbSO4", "PbSO4_beq_all"):
         assert name in checked, f"{name} の持ち越しを一度も検算していない"
     assert background, "背景係数の持ち越しを一度も検算していない"
     assert math.isfinite(result.final_rwp)
@@ -1289,8 +1298,10 @@ _M7 = Path("docs/benchmark/testdata/m7")
 #: (4) ``exp_conv_const`` を時定数と読み違え、TOF の指数テールが ln(1000) = 6.9 倍短かった。
 #: validity は変わらず fail (CaF2 Ca の Uiso < 0) — **GSAS も同じデータ・同じ段列で
 #: Uiso = −0.0109 (validity fail)** なので TOPAS 固有の欠陥ではない。
-_T4_RWP_MEASURED = 9.72
-_T4_RWP_CEILING = 10.5
+#:
+#: **2026-12-22 で 9.72 → 9.59%** (規則準拠の段列)。validity は変わらず fail (CaF2 Uiso)。
+_T4_RWP_MEASURED = 9.59
+_T4_RWP_CEILING = 10.2
 #: TOF 2 本の内訳の悪化検出 (実測 11.89 / 10.00)。#179 以前は 30.6 / 44.1% だった。
 _T4_TOF_RWP_CEILINGS = (13.0, 11.0)
 #: 同条件での観測点数 (11BM 2.5-32° + PG3-1066 11750-103794 µs + PG3-2665 全域)。
@@ -1320,8 +1331,8 @@ def test_benchmark_t1_fluoroapatite():
         )],
         [PhaseSpec(structure_path=str(d / "FAP.cif"), phase_name="FAP")],
     )
-    assert result.final_rwp < 12.0, (
-        f"Rwp {result.final_rwp:.2f} (実測 10.81 — Polariz. 0.7 から 2026-12-03; GSAS 9.83)"
+    assert result.final_rwp < 11.1, (
+        f"Rwp {result.final_rwp:.2f} (実測 10.78 — 規則準拠の段列 2026-12-22; GSAS 9.83)"
     )
     assert result.validity.passed, "Uiso/占有率が非物理 (Rwp だけで合格にしない)"
     _assert_n_params_is_topas_own_count(result)
@@ -1352,7 +1363,7 @@ def test_benchmark_t2_garnet_cw_neutron():
             mixed_occupancy_groups=(("Fe1", "Al1"), ("Al2", "Fe2")),
         )],
     )
-    assert result.final_rwp < 6.5, f"Rwp {result.final_rwp:.2f} (実測 5.56, GSAS 4.33)"
+    assert result.final_rwp < 5.8, f"Rwp {result.final_rwp:.2f} (実測 5.54, GSAS 4.33)"
     assert result.validity.passed
     assert result.atom_occupancy["garnet"]["Fe1"] == pytest.approx(0.58, abs=0.05)
     _assert_n_params_is_topas_own_count(result)
@@ -1399,10 +1410,13 @@ def test_benchmark_t3_joint_reports_the_global_rwp():
     #   Polariz. 0.7 (49.1°) から組み、#300 でガウス分散に下限を付けた両方の上で 8.39%。
     #   それ以前の 7.46% は X 線側のガウス分散が一部の角度で負のまま出ていた値で、物理的に
     #   あり得ない形で基準を満たしていた。26.4° 固定なら下限ありでも 7.17% (経路の差)。
-    assert result.final_rwp < 9.0, (
-        f"Rwp {result.final_rwp:.2f} (実測 8.39 — Polariz. 0.7 × #300 の下限, 2026-12-03; "
-        "GSAS 6.66)"
-    )
+    #   **2026-12-22**: 規則準拠の段列 (サイズ/歪みを TCHZ と同時に解かない) で 7.53% になり、
+    #   緩める前の ≤8% を満たすので戻す。
+    assert result.final_rwp < 8.0, f"Rwp {result.final_rwp:.2f} (実測 7.53; GSAS 6.66)"
+    # 到達可能な Rwp の検査が joint (共有セル・ε・中性子) でも実 tc.exe に受理されること。
+    pawley = result.final_checks["pawley"]
+    assert pawley["performed"] is True, pawley
+    assert pawley["rwp"] < result.final_rwp and len(pawley["histogram_rwp"]) == 2
     assert result.validity.passed
     # 【段が実際に走ったことを見る】: 温度差の段が落ちて revert されても総合 Rwp は
     #   8.29% で「基準の近く」に見えてしまう (実測: ε の箱が広すぎると tc.exe が
@@ -1419,6 +1433,34 @@ def test_benchmark_t3_joint_reports_the_global_rwp():
     for axis, value in eps.items():
         assert -0.005 < value < 0.0, f"{axis}: {value} (10 K 側は縮むはず)"
     _assert_n_params_is_topas_own_count(result)
+
+
+@pytest.mark.topas
+@pytest.mark.skipif(
+    not _benchmark_available(_M7 / "cwcombined" / "PBSO4.XRA"),
+    reason="M7 実データが無い (gitignore 対象)",
+)
+def test_benchmark_t3_reaches_the_true_cell_from_a_3_percent_larger_start():
+    """**低角から始める段列**の回帰ガード (R13・R83)。
+
+    全域から始めると、この出発格子では誤った指数付けのまま Rwp 64% で止まる (段は 1 つも
+    「失敗」しない)。
+    """
+    d = _M7 / "cwcombined"
+    result = eng.run_topas_rietveld(
+        [HistogramSpec(
+            data_path=str(d / "PBSO4.XRA"), instrument_path=str(d / "INST_XRY.PRM"),
+            radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO,
+        )],
+        [PhaseSpec(
+            structure_path="docs/benchmark/testdata/PbSO4-Wyckoff.cif", phase_name="PbSO4"
+        )],
+        initial_cells={
+            "PbSO4": (8.482 * 1.03, 5.398 * 1.03, 6.959 * 1.03, 90.0, 90.0, 90.0)
+        },
+    )
+    assert result.final_rwp < 9.0, f"Rwp {result.final_rwp:.2f} (実測 8.55)"
+    assert result.refined_cells["PbSO4"][0] == pytest.approx(8.482, abs=0.003)
 
 
 def _t4_histograms(d: Path) -> list[HistogramSpec]:
@@ -1522,7 +1564,7 @@ def test_benchmark_t4_multiphase_tof_synchrotron():
 def test_benchmark_t4_tuned_configuration():
     """T4 の**到達点** — 背景 20 項 (+ 既定のプロファイル種付け) (#179)。
 
-    既定との差は**背景 20 項だけ** (既定 9.72% → 9.33%; #179 以前は 20.13 → 19.23%)。11BM の
+    既定との差は**背景 20 項だけ** (既定 9.59% → 9.20%, 2026-12-22; #179 以前は 20.13 → 19.23%)。11BM の
     背景を 6 項より細かく表せる (M9 CaTeO3 で 24 項が要った前例と同型) が、#179 で TOF の写像を
     直した後は差が小さい。種付け (``seed_profile``) は #221 で既定 ON に
     なった — TOPAS は装置ファイルのプロファイルを読まないので、汎用初期値から遠い放射光では
@@ -1549,8 +1591,8 @@ def test_benchmark_t4_tuned_configuration():
         background_coeffs=20,
         seed_profile=True,
     )
-    assert result.final_rwp < 10.0, f"Rwp {result.final_rwp:.2f} (実測 9.33, GSAS 12.76)"
-    assert result.histogram_rwp[0] < 8.0, "放射光の種付けが効いていない (実測 7.40)"
+    assert result.final_rwp < 10.0, f"Rwp {result.final_rwp:.2f} (実測 9.20, GSAS 12.76)"
+    assert result.histogram_rwp[0] < 8.0, "放射光の種付けが効いていない (実測 6.88)"
     assert not result.validity.passed, (
         "CaF2 の Uiso が負でなくなった — 記録を更新すること (この赤旗は既知の状態の固定)"
     )

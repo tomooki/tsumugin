@@ -374,3 +374,14 @@ def test_rwp_per_frame_does_not_prefer_a_failed_fit_over_a_converged_inadmissibl
     path = assemble_path(seg, fwd, bwd, choice)
     assert not path[2].refine_failed and path[2].inadmissible  # 収束した fit を採り、印を付ける
     assert choice.total_bic < float("inf")
+
+
+def test_size_falls_back_to_the_width_bound_when_size_was_not_refined():
+    """TOPAS の既定の段列はサイズを解かない — 代わりが無いと下限の検査が常に素通りする。"""
+    from types import SimpleNamespace
+
+    res = SimpleNamespace(
+        crystallite_size_nm={"A": {"h0": 80.0}},
+        width_size_bound_nm={"A": {"h0": 12.0}, "ghost": {"h0": 2.0}},
+    )
+    assert crystallite_sizes_nm(res) == {"A": 80.0, "ghost": 2.0}
