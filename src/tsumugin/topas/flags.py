@@ -51,12 +51,15 @@ from .inp import (
     TopasDocument,
     TopasHistogram,
     TopasPhase,
+    _site_slugs,
     _slug,
+    beq_pool_name,
 )
 
 __all__ = [
     "FREEZE_KEEP_NAMES",
     "NOT_APPLICABLE_FLAGS",
+    "SHARED_UISO",
     "SUPPORTED_FLAGS",
     "UnsupportedStageFlagError",
     "apply_stage",
@@ -155,6 +158,9 @@ _AXIAL_MACRO = "Simple_Axial_Model("
 
 #: 元素ランク (int) を読むフラグ (`model.element_rank_labels`)。
 _RANK_FLAGS = ("coords", "uiso", "occupancy")
+
+#: ``uiso`` 段で「解放する原子の ADP を 1 個に束ねる」値 (GSAS 経路は未実装で ValueError)。
+SHARED_UISO = "shared"
 
 #: ``displacement`` の写像で受け付ける GSAS のキー。試料の位置ずれ (反射の ``Shift``・透過の
 #: ``DisplaceX``/``DisplaceY``) は v1 では一律にゼロ点 ze で近似する (以前からの扱い)。
@@ -337,7 +343,11 @@ def _toggle_profile_names(hist: TopasHistogram, keys: tuple[str, ...], enable: b
     **宣言 (マクロ引数の ``名前,``) だけを書き換える** (#291): ``w`` の値には幅² ≥ 0 の下限式
     (`topas.instrument._tchz_gaussian_floor`) が付き、その式は u, v, z を名前で参照する。行の
     全出現を置換すると式中の参照が ``!pku…`` に化けて INP が壊れる。
+
+    **実測の装置分解能で固定したヒストグラムは解放しない** (`TopasHistogram.fixed_profile`)。
     """
+    if enable and hist.fixed_profile:
+        return hist
     terms = dict(hist.phase_terms)
     for phase_name, term in terms.items():
         if not term.peak_type:
@@ -454,7 +464,7 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
         if name not in SUPPORTED_FLAGS:
             continue
         if name in _RANK_FLAGS:
-            if value is True or _is_int(value):
+            if value is True or _is_int(value) or (name == "uiso" and value == SHARED_UISO):
                 continue
             if value is False:
                 bad(name, drop_false.format(name) + " (GSAS は全原子を解放します)")
@@ -462,8 +472,8 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
                 bad(
                     name,
                     "bool true (全解放) か int (重い方から N 番目の元素) だけを読めます"
-                    " (heavy_first/shared/by_element/individual は展開が未実装の宣言値で、GSAS も"
-                    " ValueError で止めます)",
+                    f" (uiso だけは {SHARED_UISO!r} = 全原子で 1 つ、も読めます。heavy_first/by_element/"
+                    "individual は展開が未実装の宣言値で、GSAS も ValueError で止めます)",
                 )
         elif name in ("scale", "cell", "hydrostatic_strain", "cell_displacement"):
             if not isinstance(value, bool):
@@ -480,12 +490,25 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
                 continue
             if value is False:
                 bad(name, drop_false.format(name) + " (GSAS は U,V,W を解放します)")
-            elif not (_str_list(value) and value):
-                bad(name, "true か GSAS のキー (U,V,W,X,Y) の非空の列だけを読めます")
-            elif set(value) - set(_GSAS_TO_TCHZ):
+                continue
+            if isinstance(value, Mapping):
+                # ヒストグラム別の指定 (TOPAS だけ): joint では X 線は W だけ・中性子は U,V,W、の
+                # ように放射源で始める項が違う (`recipe._simple_profile_flags`)。
+                outside = [k for k in value if not _is_int(k) or not 0 <= k < n_histograms]
+                if not value or outside:
+                    bad(name, f"写像のキーは 0..{n_histograms - 1} のヒストグラム番号です")
+                    continue
+                key_lists = list(value.values())
+            else:
+                key_lists = [value]
+            if not all(_str_list(keys) and keys for keys in key_lists):
+                bad(name, "true か GSAS のキー (U,V,W,X,Y) の非空の列か {番号: 列} だけを読めます")
+                continue
+            unknown = {key for keys in key_lists for key in keys} - set(_GSAS_TO_TCHZ)
+            if unknown:
                 bad(
                     name,
-                    f"TOPAS の TCHZ へ写せないキー {sorted(set(value) - set(_GSAS_TO_TCHZ))} が"
+                    f"TOPAS の TCHZ へ写せないキー {sorted(unknown)} が"
                     " あります (Zero は displacement 段の ze、SH/L は profile_asymmetry 段が担当)",
                 )
         elif name == "profile_lorentzian":
@@ -626,6 +649,51 @@ _GROUP_SWITCH = {"uiso": "release_beq_groups", "occupancy": "release_occupancy_g
 _SITE_KIND = {"coords": "coords", "uiso": "beq", "occupancy": "occupancy"}
 
 
+def _pool_beq(phase: TopasPhase) -> TopasPhase:
+    """解放対象の原子の beq を 1 個の共有 ``prm`` にして解放する (``uiso: "shared"``)。
+
+    出発値は中央値 — 先頭の原子だけから採ると、その原子の CIF の値がおかしいとき全員が巻き込まれる。
+    解放対象が無い相 (全凍結) は触らない。
+    """
+    labels = tuple(site.label for site in phase.sites if phase.beq_released(site.label))
+    if not labels:
+        return phase
+    values = sorted(site.beq.value for site in phase.sites if site.label in labels)
+    start = values[len(values) // 2]
+    sites = tuple(
+        site.with_updates(beq=replace(site.beq, value=start, refine=False))
+        if site.label in labels and not site.beq.is_reference else site
+        for site in phase.sites
+    )
+    return phase.with_updates(sites=sites, beq_pool=labels, release_beq_groups=True)
+
+
+def _dissolve_beq_pool(
+    phase: TopasPhase, carried: "Mapping[str, float]"
+) -> "tuple[TopasPhase, frozenset[str]]":
+    """共有 beq をサイト (と等値の組) へ配り直す。``(相, 捨てる持ち越し名)``。
+
+    共有値は組の名前で持ち越されている (#218) ので、配らないとサイトは CIF の値から始まり
+    共有段の結果が捨てられる。サイト側に古い持ち越し値があればそれも捨てる (共有値に勝たせない)。
+    """
+    if not phase.beq_pool:
+        return phase, frozenset()
+    pool = set(phase.beq_pool)
+    name = beq_pool_name(phase.phase_name)
+    stem, slugs = _slug(phase.phase_name), _site_slugs(phase)
+    stale = {name} | {f"{stem}_{slugs[label]}_beq" for label in pool} | {
+        f"{stem}_beq_g{gi}" for gi, group in enumerate(phase.beq_equiv_groups) if pool & set(group)
+    }
+    sites = tuple(
+        site.with_updates(beq=replace(site.beq, value=float(carried.get(name, site.beq.value))))
+        if site.label in pool and not site.beq.is_reference else site
+        for site in phase.sites
+    )
+    return (
+        phase.with_updates(sites=sites, beq_pool=(), release_beq_groups=False), frozenset(stale)
+    )
+
+
 def _release_atoms(
     phase: TopasPhase, flag: str, value: object, stage_label: str
 ) -> TopasPhase:
@@ -636,6 +704,8 @@ def _release_atoms(
     座標の組) は全員まとめてしか解放できないので、ランクが組を割るなら止める (GSAS も Uiso の組の
     部分解放は `InvalidPhaseSpecError`)。
     """
+    if flag == "uiso" and value == SHARED_UISO:
+        return _pool_beq(phase)
     kind = _SITE_KIND[flag]
     switch = _GROUP_SWITCH.get(flag)
     if value is True:
@@ -775,6 +845,13 @@ def apply_stage(
 
     # 共有 prm (混合占有サイトの等値 beq・占有率の組) も同じ段で解放する。参照式のサイト側は
     # 触れないので、ここを忘れると「uiso 段が何も解放しない」になる。
+    carried_values = doc.carried_values
+    if "uiso" in flags:
+        dissolved = [_dissolve_beq_pool(p, carried_values) for p in phases]
+        phases = [phase for phase, _ in dissolved]
+        stale = frozenset().union(*(names for _, names in dissolved))
+        if stale:
+            carried_values = {k: v for k, v in carried_values.items() if k not in stale}
     for flag in _RANK_FLAGS:
         if flag in flags:
             phases = [_release_atoms(p, flag, flags[flag], stage.label) for p in phases]
@@ -794,9 +871,17 @@ def apply_stage(
                 "(実 tc.exe は Negative FWHM で異常終了する)。TOF の粒径/微小歪みは "
                 "``tof_profile`` (幅の d/d² 項) が担います。"
             )
+        # 【TCHZ と同時に解放しない】: ``Strain_L`` は x·tanθ、``CS_L`` は y/cosθ と**同じ式**なので、
+        #   両方を解放すると和だけが決まり個々の値は決まらない (実 PbSO4: 相関 ±100%・CS_L
+        #   396±436 nm)。サイズ/歪みを載せるヒストグラムの TCHZ は固定する。装置分解能を実測で
+        #   与えた (`fixed_profile`) ヒストグラムがあるときは**そこだけ**に張る — 残りは TCHZ が
+        #   広がりの全部を担う。無いときは今の値で固定する (値は装置分解能ではないので、サイズは
+        #   「その幅を超えた分」でしかない — engine が警告する)。
+        resolved = [hist.fixed_profile and not hist.is_tof for hist in histograms]
         for i, hist in enumerate(histograms):
-            if hist.is_tof:
+            if hist.is_tof or (any(resolved) and not resolved[i]):
                 continue
+            hist = _toggle_profile_names(hist, _TCHZ_RELEASABLE, False)
             for phase in phases:
                 terms = _terms_for(hist, phase.phase_name)
                 stem = _slug(phase.phase_name)
@@ -839,11 +924,14 @@ def apply_stage(
         value = flags.get(flag)
         if value:
             # キー列なら**その項だけ** (GSAS は列をそのまま Instrument Parameters へ渡す)。
-            keys = (
-                tuple(_GSAS_TO_TCHZ[k] for k in value)
-                if isinstance(value, (list, tuple)) else defaults
-            )
-            histograms = [_toggle_profile_names(h, keys, True) for h in histograms]
+            # 写像なら番号のヒストグラムだけ (書かれていないものには触らない)。
+            for i, hist in enumerate(histograms):
+                wanted = value.get(i, ()) if isinstance(value, Mapping) else value
+                keys = (
+                    tuple(_GSAS_TO_TCHZ[k] for k in wanted)
+                    if isinstance(wanted, (list, tuple)) else defaults
+                )
+                histograms[i] = _toggle_profile_names(hist, keys, True)
 
     if flags.get("profile_asymmetry"):
         # 【名前を付ける】: 無名の ``@`` は次段へ値を持ち越せない (#218)。
@@ -890,7 +978,8 @@ def apply_stage(
 
 
     return doc.with_updates(
-        phases=tuple(phases), histograms=tuple(histograms), shared_params=shared
+        phases=tuple(phases), histograms=tuple(histograms), shared_params=shared,
+        carried_values=carried_values,
     )
 
 

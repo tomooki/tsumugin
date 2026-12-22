@@ -55,10 +55,40 @@ def test_structure_comes_after_peak_position():
         assert order.index("cell") < order.index(structural)
 
 
-def test_size_strain_is_last():
-    """微細構造は装置プロファイルと強く縮退するので最後に置く。"""
-    order = _order(build_topas_recipe([_hist()], [_phase()]))
-    assert order[-1] == "size_strain"
+def _measured(**kw) -> HistogramSpec:
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import InstrumentProfile
+
+    return replace(_hist(**kw), instrument_profile=InstrumentProfile(values={"W": 4.0, "X": 2.0}))
+
+
+def test_size_strain_is_released_only_with_a_measured_resolution():
+    """サイズ/歪みは TCHZ の y/cosθ・x·tanθ と同じ式 — 装置分解能が無ければ値は決まらない。"""
+    assert "size_strain" not in _order(build_topas_recipe([_hist()], [_phase()]))
+    stages = build_topas_recipe([_measured()], [_phase()])
+    order = _order(stages)
+    assert order.index("size_strain") < order.index("cell"), "幅を合わせる前に格子を触る"
+    assert "profile" not in order and "profile_lorentzian" not in order
+
+
+def test_xray_width_starts_with_the_constant_term_and_revisits_the_rest_last():
+    """U,V を最初から解くと幅² ≥ 0 の下限に沿った谷で止まる (実 PbSO4 の偽の極小)。"""
+    stages = build_topas_recipe([_hist(), _cw_neutron(None)], [_phase()])
+    profile = [s.flags["profile"] for s in stages if "profile" in s.flags]
+    assert profile == [{0: ["W"], 1: ["U", "V", "W"]}, {0: ["U", "V", "W"]}]
+    assert "profile" in stages[-1].flags
+
+
+def test_peak_shape_is_complete_before_the_structure():
+    order = _order(build_topas_recipe([_hist(), _tof()], [_phase()]))
+    for shape in ("profile_lorentzian", "profile_asymmetry", "tof_profile"):
+        assert order.index("cell") < order.index(shape) < order.index("coords")
+
+
+def test_adps_are_shared_before_they_are_individual():
+    values = [s.flags["uiso"] for s in build_topas_recipe([_hist()], [_phase()]) if "uiso" in s.flags]
+    assert values == ["shared", True]
 
 
 def test_displacement_covers_every_histogram():
@@ -146,7 +176,7 @@ def test_empty_histograms_still_produces_the_opening_stage():
 def test_recipe_length_does_not_depend_on_the_phase_count(n_phases):
     """**相数で段は増えない** — 相分率は S0 の ``scale`` で既に自由だから。
 
-    X 線単相/多相: scale+bg / profile / cell+disp / coords / uiso / lorentz / asym / size = 8。
+    X 線単相/多相: scale+bg / W / cell+disp / peak shape / coords / 共有 ADP / uiso / U,V = 8。
     占有率段は宣言があるときだけ増える (別テスト)。
     """
     stages = build_topas_recipe([_hist()], [_phase(f"P{i}") for i in range(n_phases)])
@@ -254,13 +284,6 @@ def test_no_tof_histogram_means_no_tof_stage():
 def test_all_tof_recipe_omits_the_size_strain_stage():
     """全 TOF では ``CS_L``/``Strain_L`` を張れない — **落ちる段を出さない**。"""
     assert "size_strain" not in _order(build_topas_recipe([_tof()], [_phase()]))
-
-
-def test_mixed_recipe_marks_the_size_strain_stage_as_non_tof_only():
-    """混在 joint では非 TOF にだけ張る。**段列を見た人に分かる**ようラベルへ出す。"""
-    stages = build_topas_recipe([_synchrotron(), _tof()], [_phase()])
-    labels = [s.label for s in stages if "size_strain" in s.flags]
-    assert labels and "非 TOF" in labels[0], labels
 
 
 def test_empty_histograms_do_not_get_a_stage_that_always_fails():

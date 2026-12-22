@@ -1618,6 +1618,11 @@ class AutoRietveldResult:
     #   ``TCHZ_Peak_Type`` を相ごとに持つ (GSAS はヒストグラムに 1 つ)。全相で値が一致するときだけ
     #   `hist_profile` にも U..Y を載せる — 相で違う値のどれかを黙ってヒストグラムの値と名乗らない。
     phase_profile: Mapping[str, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
+    # 【段列の後の最終検査】 (`topas.finalize`, TOPAS 経路だけが埋める; 回さなかった解析は空):
+    #   ``retested`` = 再試験した段 [{stage, adopted, rwp}]、``false_minimum`` = 偽極小の検査
+    #   {performed, adopted, rwp_before, rwp_after, reset, reason}、``occupancy_adp_correlations`` =
+    #   [{occupancy, adp, correlation_percent}]。**問題が無くても検査した事実を残す**。
+    final_checks: Mapping[str, object] = field(default_factory=dict)
     # 【計算パターン】(#294, TOPAS 経路だけが埋める): ヒストグラム順のファイルパス。タブ区切りで
     #   先頭行が見出し ``#x yobs ycalc ydiff weight ycalc_nonphase ycalc[<相名>]…``。最後に受理した
     #   段の tc.exe が書いた値 (``xdd_out`` / ``phase_out_X``)。``ycalc_nonphase`` = Ycalc − Σ相

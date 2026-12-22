@@ -816,3 +816,44 @@ def test_tof_peak_type_skips_alpha_beta_when_difc_is_missing():
     )
     assert "TOF_Exponential" not in line
     assert "pv_fwhm" in line
+
+
+# ---------------- 実測の装置分解能 (HistogramSpec.instrument_profile) ----------------
+
+
+def _converted_with(tmp_path, synthetic_data, values, **kw):
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Geometry, HistogramSpec, InstrumentProfile, Radiation
+    from tsumugin.topas.instrument import histogram_to_topas
+
+    data, prm = synthetic_data
+    spec = replace(
+        HistogramSpec(
+            data_path=str(data), instrument_path=str(prm), radiation=Radiation.XRAY_LAB,
+            geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
+        ),
+        instrument_profile=InstrumentProfile(values=values), **kw,
+    )
+    return histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+
+
+def test_measured_resolution_fixes_every_width_term(tmp_path, synthetic_data):
+    """値の無い項は 0。汎用初期値 (y = 0.03) を混ぜると装置でない幅を固定する。"""
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Y": 3.0})
+    assert hist.fixed_profile
+    assert hist.profile_seed["w"] == pytest.approx(10.0 * inst.GSAS_SIGMA_TO_TCHZ)
+    assert hist.profile_seed["x"] == pytest.approx(0.03)  # GSAS の Y → TOPAS の x
+    assert hist.profile_seed["y"] == 0.0 and hist.profile_seed["u"] == 0.0
+
+
+def test_measured_zero_is_the_starting_zero(tmp_path, synthetic_data):
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Zero": 0.031})
+    assert any(line.startswith("prm !ze0 0.031 ") for line in hist.preamble)
+
+
+def test_measured_resolution_without_any_width_is_refused(tmp_path, synthetic_data):
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="instrument_profile"):
+        _converted_with(tmp_path, synthetic_data, {"Zero": 0.01, "SH/L": 0.02})

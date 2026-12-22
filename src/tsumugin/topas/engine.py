@@ -28,7 +28,7 @@ import shutil
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -39,6 +39,7 @@ from ..autorietveld.model import (
     CoordTriple,
     HistogramSpec,
     PhaseSpec,
+    Radiation,
     SPHERICAL_HARMONIC_ORIGINS,
     RefinementStage,
     StageResult,
@@ -71,6 +72,15 @@ from .cell_layers import (
     check_cell_layer_stages,
 )
 from .driver import run_tc
+from .finalize import (
+    FALSE_MINIMUM_LABEL,
+    OCCUPANCY_ADP_CORRELATION,
+    RETEST_PREFIX,
+    cell_drift_warnings,
+    occupancy_adp_correlations,
+    reset_peak_shape,
+    retest_stages,
+)
 from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
 from .inp import (
     DEFAULT_SCALE,
@@ -91,6 +101,7 @@ from .instrument import (
 )
 from .parse import (
     TopasRecords,
+    correlations_from_out,
     limit_hits_from_out,
     parse_out_metrics,
     parse_records,
@@ -413,6 +424,7 @@ def run_topas_rietveld(
     chem_comp_restraints: "Mapping[str, object] | None" = None,
     check_occupancy_uiso: bool = False,
     export_cif_dir: "str | None" = None,
+    final_checks: "bool | None" = None,
 ) -> AutoRietveldResult:
     """実構造の自動 Rietveld を **TOPAS** で実行する。
 
@@ -481,6 +493,10 @@ def run_topas_rietveld(
         成果物を保存しない解析では書かない (消える一時ディレクトリを指すパスを返さない)。
         書いたパスは結果の ``exported_cifs``。計算パターン (Ycalc と相ごとの寄与) も成果物の中へ
         書き、パスを ``fit_pattern_paths`` に載せる (`topas.result_export`)。
+    :param final_checks: 段列の後に、戻した段の再試験と偽極小の検査 (`topas.finalize`) を回すか。
+        **None = 既定のレシピのときだけ回す** — ``recipe`` を渡した解析は書かれた段だけを回す
+        (系列の代表フレームの手順を全フレームへ写すときに段が増えない)。True で必ず回す。
+        結果は ``stage_results`` の ``F1``/``F2`` の行と ``final_checks``
     :returns: `AutoRietveldResult` (``backend="topas"``, ``gpx_path=""``)
     """
     # 【相の指定は構造を読む前に検める】: TOPAS が実装していない指定 (`PHASE_SPEC_FIELDS` の
@@ -628,7 +644,33 @@ def run_topas_rietveld(
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
-        for index, stage in enumerate(stages):
+        run_final = recipe is None if final_checks is None else final_checks
+        starting_cells = {phase.phase_name: _starting_cell(phase) for phase in doc.phases}
+        reset_names: tuple[str, ...] = ()
+
+        def planned() -> "Iterator[tuple[RefinementStage, TopasDocument | None]]":
+            """回す段と、その段を始める文書 (None = 直前に受理した文書)。
+
+            最終検査の段は**それまでの結果を見て**決まるので、列を先に作らず 1 段ずつ出す。
+            """
+            nonlocal reset_names
+            for stage in stages:
+                yield stage, None
+            if not run_final or not math.isfinite(prev_rwp):
+                return
+            for stage in retest_stages(stages, tuple(stage_results)):
+                yield stage, None
+            fine = frozenset(
+                i for i, h in enumerate(histograms) if h.radiation is Radiation.XRAY_SYNCHROTRON
+            )
+            start, reset_names = reset_peak_shape(doc, fine_histograms=fine)
+            if reset_names:
+                yield RefinementStage(
+                    label=FALSE_MINIMUM_LABEL,
+                    note="ピーク形状を狭い値へ戻して解き直し、Rwp が下がれば採用する",
+                ), start
+
+        for index, (stage, start_doc) in enumerate(planned()):
             before = doc
             note = ""
             unplaced: tuple[str, ...] = ()
@@ -637,7 +679,7 @@ def run_topas_rietveld(
             #   GSAS の「cell 段適用時点の live な HAP Scale」に当たる。
             auto_frozen = _auto_frozen_cells(doc, stage, auto_freeze_minor_cells)
             try:
-                doc = apply_stage(doc, stage, skip_cell_phases=frozenset(auto_frozen))
+                doc = apply_stage(start_doc or doc, stage, skip_cell_phases=frozenset(auto_frozen))
                 # 【持ち越し値の行き先】: 名前の付け方が段の間でずれると値が黙って捨てられ、
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
                 # 【計算パターンの出力行は描画用の文書にだけ足す】 (#294): 持ち越しの対象の
@@ -663,7 +705,8 @@ def run_topas_rietveld(
             decision = decide_stage(
                 StageMetrics(prev_rwp, prev_gof, prev_nvar),
                 StageMetrics(rwp, gof, n_params),
-                worsen_eps=worsen_eps,
+                # 偽極小の検査は「下がったら採る」— 許容幅の内側の悪化を採ると解をただ入れ替える。
+                worsen_eps=0.0 if stage.label == FALSE_MINIMUM_LABEL else worsen_eps,
             )
             stage_cause, inf_cause = inf_cause, None
             worsened = decision.reverted
@@ -741,6 +784,18 @@ def run_topas_rietveld(
                         },
                     },
                 )
+
+        final_report: dict[str, object] = {}
+        final_warnings: list[str] = []
+        if run_final:
+            final_report = _final_check_report(stage_results, reset_names, best_out)
+            final_warnings.extend(
+                f"占有率 {c['occupancy']} と ADP {c['adp']} の相関が {c['correlation_percent']}% です — "
+                "占有率を結論に使う前に、ADP を妥当な値で固定した解析と比べてください"
+                for c in final_report["occupancy_adp_correlations"]  # type: ignore[union-attr]
+            )
+            if ledger is not None:
+                ledger.append("m12_topas_final_checks", {**final_report, "backend": _BACKEND})
 
         records = parse_records(best_results)
         weight_fractions = {
@@ -824,6 +879,7 @@ def run_topas_rietveld(
             )
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
+        final_warnings.extend(cell_drift_warnings(starting_cells, refined_cells))
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
@@ -910,7 +966,7 @@ def run_topas_rietveld(
                 weight_fractions=weight_fractions,
                 converged=math.isfinite(final_rwp),
                 extra_warnings=(
-                    *unsupported_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
+                    *unsupported_warnings, *final_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
                 ),
                 extra_checks=_gaussian_width_checks(doc),
             ),
@@ -953,7 +1009,45 @@ def run_topas_rietveld(
             phase_profile=phase_profile,
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
+            final_checks=final_report,
         )
+
+
+def _final_check_report(
+    stage_results: "Sequence[StageResult]", reset_names: "Sequence[str]", out_text: str
+) -> "dict[str, object]":
+    """最終検査の結果を JSON に乗る形でまとめる (`AutoRietveldResult.final_checks`)。"""
+    def value(rwp: float) -> "float | None":
+        return rwp if math.isfinite(rwp) else None
+
+    check = next((s for s in stage_results if s.label == FALSE_MINIMUM_LABEL), None)
+    if check is None:
+        false_minimum: dict[str, object] = {
+            "performed": False,
+            "reason": "解放中の TCHZ・サイズ/歪みの項が無い (または受理した段が無い)",
+        }
+    else:
+        before = [s.rwp for s in stage_results[: stage_results.index(check)] if not s.reverted]
+        false_minimum = {
+            "performed": True, "adopted": not check.reverted, "rwp_before": value(before[-1]),
+            "rwp_after": value(check.rwp), "reset": list(reset_names),
+        }
+    return {
+        "retested": [
+            {
+                "stage": s.label.removeprefix(RETEST_PREFIX), "adopted": not s.reverted,
+                "rwp": value(s.rwp),
+            }
+            for s in stage_results if s.label.startswith(RETEST_PREFIX)
+        ],
+        "false_minimum": false_minimum,
+        "occupancy_adp_correlations": [
+            {"occupancy": occ, "adp": adp, "correlation_percent": percent}
+            for occ, adp, percent in occupancy_adp_correlations(
+                correlations_from_out(out_text, threshold=OCCUPANCY_ADP_CORRELATION)
+            )
+        ],
+    }
 
 
 def _cells_from_this_fit(

@@ -71,6 +71,7 @@ __all__ = [
     "gsas_cw_profile_to_tchz",
     "histogram_to_topas",
     "read_instrument",
+    "released_tchz_names",
     "repair_tchz_seed",
     "tchz_gaussian_width_sq_min",
     "tchz_line",
@@ -463,8 +464,9 @@ HISTOGRAM_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
         "この値で補正を掛けるので、0 以外は意味が変わる",
     ),
     "instrument_profile": (
-        "refused",
-        "実測の装置分解能での固定 (#38) は未実装 — 渡すと U,V,W が段で解放されたままになる",
+        "honored",
+        "TCHZ をこの値 (GSAS の U,V,W,X,Y を換算) で全段固定し、試料の広がりは CS_L/Strain_L が担う。"
+        "CW のみ。Zero は出発値・SH/L は写せない (軸発散は peak_shape 段が合わせる)",
     ),
     "profile_bounds": (
         "refused", "装置パラメータの物理拘束 (GSAS parmMin/parmMax) は GSAS 経路だけが張る",
@@ -591,6 +593,27 @@ def _check_single_bank(spec: HistogramSpec) -> None:
         )
 
 
+def _check_measured_profile(
+    values: "Mapping[str, float]", index: int, *, is_tof: bool
+) -> None:
+    """実測の装置分解能 (`HistogramSpec.instrument_profile`) を TCHZ で表せるか確かめる。
+
+    :raises TopasInputError: TOF のヒストグラム、または幅の項が 1 つも無い (幅 0 の装置になる)
+    """
+    from ..errors import TopasInputError
+
+    if is_tof:
+        raise TopasInputError(
+            f"ヒストグラム {index}: instrument_profile は角度分散 (CW) の分解能で、TOF には当てられ"
+            "ません。指定を外してください (TOF の幅は tof_profile 段が合わせます)"
+        )
+    if not any(values.get(key) for key in ("U", "V", "W", "X", "Y")):
+        raise TopasInputError(
+            f"ヒストグラム {index}: instrument_profile に U,V,W,X,Y の 0 でない値がありません "
+            f"(キー: {sorted(values)})。このまま固定すると装置の幅が 0 になります"
+        )
+
+
 def histogram_to_topas(
     spec: HistogramSpec,
     *,
@@ -657,6 +680,8 @@ def histogram_to_topas(
             f"ヒストグラム {index}: {' / '.join(used)} は 2θ (CW) の量で、TOF のヒストグラムには"
             "当てられません (TOF のゼロ点は装置ファイルの Zero = t0)。指定を外してください"
         )
+    if spec.instrument_profile is not None:
+        _check_measured_profile(spec.instrument_profile.values, index, is_tof=instrument.is_tof)
     if not instrument.is_tof and spec.fixed_zero_deg is not None:
         # 【固定ゼロ点は定数で書く】 (#249): prm を宣言しなければ、どの段 (displacement /
         #   freeze_others の解放) も解放しようがない。値は装置ファイルの Zero より優先する。
@@ -666,7 +691,8 @@ def histogram_to_topas(
         # 【ZE マクロを使わず箱を自前で張る】: マクロ内蔵の箱 (±100 ステップ) は緩すぎて
         #   ゼロ点が暴走する (ZERO_POINT_LIMIT_DEG 参照)。マクロの実体は th2_offset への
         #   代入だけなので、束縛付きの prm を宣言して同じ式を書く。
-        zero = float(instrument.zero)
+        measured_zero = (spec.instrument_profile.values if spec.instrument_profile else {}).get("Zero")
+        zero = float(instrument.zero if measured_zero is None else measured_zero)
         #   微分ステップ (``del``) は ``ZE`` マクロの中身をそのまま写す。**``X1`` であって
         #   ``Xo`` ではない** — TOF の ``x_calculation_step`` で使う ``Yobs_dx_at(Xo)`` とは
         #   別物で、こちらはデータ範囲の左端での刻み。topas.inc の ZE が
@@ -700,7 +726,16 @@ def histogram_to_topas(
 
     seed = None
     seed_notes: tuple[str, ...] = ()
-    if seed_profile and not instrument.is_tof and instrument.profile:
+    measured = spec.instrument_profile
+    if measured is not None:
+        # 【実測の分解能は全項を書く】: 値の無い項は 0 (= その広がりは無い)。汎用初期値の
+        #   y = 0.03 などを混ぜると、装置分解能ではない幅を固定してしまう。
+        seed = {**dict.fromkeys(_TCHZ_KEYS, 0.0), **gsas_cw_profile_to_tchz(measured.values)}
+        if two_theta_span is not None:
+            seed, note = repair_tchz_seed(seed, two_theta_span)
+            if note:
+                seed_notes = (f"ヒストグラム {index} の instrument_profile: {note}",)
+    elif seed_profile and not instrument.is_tof and instrument.profile:
         seed = gsas_cw_profile_to_tchz(instrument.profile) or None
         if seed and two_theta_span is not None:
             seed, note = repair_tchz_seed(seed, two_theta_span)
@@ -719,6 +754,7 @@ def histogram_to_topas(
         data_path=data_name,
         preamble=tuple(preamble),
         profile_seed=seed,
+        fixed_profile=measured is not None,
         seed_notes=seed_notes,
         two_theta_span=two_theta_span,
         background=Param(0.0, refine=True),
@@ -858,6 +894,16 @@ def toggle_tchz_declarations(line: str, keys: "Sequence[str]", enable: bool) -> 
         return f"{space}{'' if enable else '!'}{name}"
 
     return re.sub(_TCHZ_NAME, substitute, line)
+
+
+def released_tchz_names(peak_type: str) -> "tuple[tuple[str, str], ...]":
+    """``TCHZ_Peak_Type`` 行で**解放中の** (パラメータ名, 項 ``u``…``y``)。z は解放しないので含めない。"""
+    if "TCHZ_Peak_Type(" not in peak_type:
+        return ()
+    return tuple(
+        (name, key) for _, bang, name, key in re.findall(_TCHZ_NAME, peak_type)
+        if not bang and key != "z"
+    )
 
 
 def tchz_values(

@@ -16,7 +16,6 @@ import pytest
 from tsumugin.autorietveld.model import (
     Geometry,
     HistogramSpec,
-    InstrumentProfile,
     PhaseSpec,
     Radiation,
     RefinementStage,
@@ -2033,7 +2032,6 @@ def test_absorber_layers_are_refused_before_any_refinement(stub_driver):
 
 @pytest.mark.parametrize("changes", [
     {"absorption": 0.7},
-    {"instrument_profile": InstrumentProfile(values={"U": 1.0, "W": 2.0})},
     {"profile_bounds": {"U": (0.0, None)}},
     {"bank": 2},
 ], ids=lambda c: next(iter(c)))
