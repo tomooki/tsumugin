@@ -514,7 +514,7 @@ def run_topas_rietveld(
         )
     _check_occupancy_range(initial_occupancies)
     # 【ヒストグラムの指定も精密化の前に検める】: TOPAS が読まない指定 (`HISTOGRAM_SPEC_FIELDS` の
-    #   ``refused`` — 吸収層・吸収の初期値・実測の装置分解能・装置パラメータの拘束・2 番目以降の
+    #   ``refused`` — 吸収層・吸収の初期値・装置パラメータの拘束・2 番目以降の
     #   バンク) は黙って捨てずに止める。捨てると誤りが Rwp にも note にも現れない (#249)。
     check_histogram_specs_supported(histograms)
     # 【電池セルの層】 (`HistogramSpec.cell_layers`): 相の割り当て・光学系・放射源もデータを読む前に。
@@ -823,6 +823,9 @@ def run_topas_rietveld(
         final_warnings: list[str] = []
         if run_final:
             final_report = _final_check_report(stage_results, reset_names, best_out)
+            final_report["pawley"] = _pawley_comparison(
+                doc, work, histograms, prev_rwp, timeout=timeout
+            )
             final_warnings.extend(
                 f"占有率 {c['occupancy']} と ADP {c['adp']} の相関が {c['correlation_percent']}% です — "
                 "占有率を結論に使う前に、ADP を妥当な値で固定した解析と比べてください"
@@ -1048,6 +1051,63 @@ def run_topas_rietveld(
         )
 
 
+def _pawley_comparison(
+    doc: TopasDocument,
+    work: Path,
+    histograms: Sequence[HistogramSpec],
+    final_rwp: float,
+    *,
+    timeout: float,
+) -> "dict[str, object]":
+    """構造の代わりに反射ごとの自由な強度で合わせ、**到達可能な Rwp** を測る (R31・R51)。
+
+    格子・ゼロ点・ピーク形状は採用した解の値で固定し、背景と強度だけを解く。したがって差
+    (``gap``) は強度モデル = 構造・ADP・選択配向などの足りない分で、残り (``rwp``) は形状・背景・
+    雑音の分。**採用する解は変えない** (観測だけ)。失敗しても解析は落とさず理由を残す。
+    """
+    if not math.isfinite(final_rwp):
+        return {"performed": False, "reason": "受理した段が無い"}
+    if any(spec.cell_layers is not None for spec in histograms):
+        return {
+            "performed": False,
+            "reason": "電池セルの層の位置補正は構造の相にしか書けず、同じ位置で比べられない",
+        }
+    try:
+        frozen = apply_stage(doc, RefinementStage("pawley", {"freeze_others": True}))
+        # ``freeze_others`` は joint の格子のずれ ε を残す — ここでは格子を動かさない。
+        fixed = tuple(
+            hist.with_updates(
+                phase_terms={
+                    name: terms.with_updates(
+                        cell_strain={
+                            axis: replace(eps, refine=False)
+                            for axis, eps in terms.cell_strain.items()
+                        }
+                    ) if terms.cell_strain else terms
+                    for name, terms in hist.phase_terms.items()
+                }
+            )
+            for hist in frozen.histograms
+        )
+        run = run_tc(
+            frozen.with_updates(
+                histograms=fixed, pawley=True, do_errors=False, results_path=_PAWLEY_RESULTS
+            ).render(),
+            workdir=work, basename="pawley", results_name=_PAWLEY_RESULTS, timeout=timeout,
+        )
+        rwp, _, _ = _metrics(run.out_text, run.results_text)
+    except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない (理由は結果へ)
+        return {"performed": False, "reason": f"{type(exc).__name__}: {exc}"[:240]}
+    if not math.isfinite(rwp):
+        return {"performed": False, "reason": "Pawley フィットが有限の Rwp を返さなかった"}
+    return {
+        "performed": True,
+        "rwp": rwp,
+        "gap": final_rwp - rwp,
+        "histogram_rwp": list(_histogram_rwp_tuple(run.results_text, len(histograms))),
+    }
+
+
 def _final_check_report(
     stage_results: "Sequence[StageResult]", reset_names: "Sequence[str]", out_text: str
 ) -> "dict[str, object]":
@@ -1167,6 +1227,8 @@ _PO_EXPANDED_LINE = re.compile(
 
 #: 証人用の再評価が書く結果ファイル (段の ``results.txt`` を上書きしない)。
 _WITNESS_RESULTS = "witness_results.txt"
+#: 到達可能な Rwp を測る Pawley フィットの結果ファイル (`_pawley_comparison`)。
+_PAWLEY_RESULTS = "pawley_results.txt"
 
 
 def _witness_evaluation(

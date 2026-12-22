@@ -1621,7 +1621,8 @@ class AutoRietveldResult:
     # 【段列の後の最終検査】 (`topas.finalize`, TOPAS 経路だけが埋める; 回さなかった解析は空):
     #   ``retested`` = 再試験した段 [{stage, adopted, rwp}]、``false_minimum`` = 偽極小の検査
     #   {performed, adopted, rwp_before, rwp_after, reset, reason}、``occupancy_adp_correlations`` =
-    #   [{occupancy, adp, correlation_percent}]。**問題が無くても検査した事実を残す**。
+    #   [{occupancy, adp, correlation_percent}]、``pawley`` = 構造を反射ごとの自由な強度に替えた
+    #   フィットの {performed, rwp, gap, histogram_rwp, reason} (gap = 構造の足りない分)。**問題が無くても検査した事実を残す**。
     final_checks: Mapping[str, object] = field(default_factory=dict)
     # 【計算パターン】(#294, TOPAS 経路だけが埋める): ヒストグラム順のファイルパス。タブ区切りで
     #   先頭行が見出し ``#x yobs ycalc ydiff weight ycalc_nonphase ycalc[<相名>]…``。最後に受理した

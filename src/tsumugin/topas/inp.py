@@ -448,6 +448,8 @@ class TopasHistogram:
     """TCHZ が**実測の装置分解能** (`HistogramSpec.instrument_profile`) か。True なら u,v,w,x,y を
     どの段も解放しない — 試料の広がりは ``CS_L``/``Strain_L`` が担う (両方を解放すると
     ``x·tanθ`` と ``Strain_L``、``y/cosθ`` と ``CS_L`` が同じ式になり値が決まらない)。"""
+    fixed_axial: bool = False
+    """軸発散 (``Simple_Axial_Model``) も実測値か。True ならどの段も解放しない。"""
     seed_notes: tuple[str, ...] = ()
     """種付けで直した値の説明 (#291: 幅² が測定範囲で負の種)。engine が validity の警告へ載せる。"""
     two_theta_span: "tuple[float, float] | None" = None
@@ -796,6 +798,9 @@ class TopasDocument:
     """``cell_displacement`` 段でも解放しない入射面の変位 s₀ の名前 (``refine_displacement=False`` =
     系列で固定する量, `topas.cell_layers.apply_cell_layers`)。"""
     witness_dump: bool = False
+    #: 相を構造でなく**反射ごとの自由な強度** (``hkl_Is`` = Pawley) で書く。格子・ピーク形状は同じ
+    #: ものを使うので、Rwp の差が強度モデル (= 構造) の足りない分になる (`topas.finalize`)。
+    pawley: bool = False
     """設定時、**先頭ヒストグラム**の点ごとの (x, Yobs, Ycalc, σ) を :data:`WITNESS_FIT_FILE` へ、
     各相の計算反射の位置 ``Xo`` を :func:`witness_reflection_file` へ書き出す
     (`engine._witness_evaluation`: 相集合の完全性の証人の入力)。**段の INP には付けない** —
@@ -922,6 +927,17 @@ class TopasDocument:
             f" occ {site.element} {occ} beq {beq}"
         )
 
+    @staticmethod
+    def _size_strain_lines(terms: PhaseHistogramTerms) -> list[str]:
+        """結晶子サイズ・微小歪みの行 (構造でも Pawley でも同じ)。"""
+        return [
+            f"{_INDENT_PHASE}{macro}({_macro_name(param)}, {_fmt(param.value)})"
+            for macro, param in (
+                ("CS_L", terms.size_lorentzian), ("Strain_L", terms.strain_lorentzian)
+            )
+            if param is not None
+        ]
+
     def _str_block(
         self,
         phase: TopasPhase,
@@ -929,7 +945,7 @@ class TopasDocument:
         shared: Mapping[tuple[str, str], str],
         index: int = 0,
     ) -> list[str]:
-        lines = [f"{_INDENT_HIST}str"]
+        lines = [f"{_INDENT_HIST}{'hkl_Is' if self.pawley else 'str'}"]
         name = phase.phase_name
         # 常に引用する (Tutorial INP の作法。空白や記号を含む相名でも壊れない)。
         lines.append(f'{_INDENT_PHASE}phase_name "{name}"')
@@ -946,7 +962,7 @@ class TopasDocument:
                 )
             # 宣言は**使う str ブロックの中**に置く (TOF の幅パラメータと同じ作法)。
             lines.append(f"{_INDENT_PHASE}prm {render_param(eps)}")
-            if self.results_path and eps.refine:
+            if self.results_path and eps.refine and not self.pawley:
                 # 【解放しているときだけ出す】: 固定値まで出すと、revert された段や
                 #   `freeze_others` の後で「精密化した ε が 0 だった」と読めてしまう
                 #   (原子の出版値と同じ規律)。
@@ -976,7 +992,7 @@ class TopasDocument:
                 value = render_param(named)
             lines.append(f"{_INDENT_PHASE}{axis} {value}")
         site_slugs = _site_slugs(phase)
-        for site in phase.sites:
+        for site in () if self.pawley else phase.sites:
             lines.append(self._site_line(phase, site, shared, site_slugs[site.label]))
         if terms.peak_type:
             # ピーク形状は str ブロック内でなければ TOPAS が解決できない (実測)。
@@ -984,6 +1000,9 @@ class TopasDocument:
             lines.extend(
                 f"{_INDENT_PHASE}{part}" for part in terms.peak_type.splitlines() if part
             )
+        if self.pawley:
+            # 反射の一覧は TOPAS が空間群と格子から作る (強度は全て独立な変数)。
+            return lines + self._size_strain_lines(terms)
         scale = terms.scale or Param(DEFAULT_SCALE)
         scale_name = scale_param_name(name, index)
         if self.results_path and not scale.name:
@@ -1008,16 +1027,7 @@ class TopasDocument:
             )
         else:
             lines.append(f"{_INDENT_PHASE}scale {render_param(scale)}")
-        if terms.size_lorentzian is not None:
-            lines.append(
-                f"{_INDENT_PHASE}CS_L({_macro_name(terms.size_lorentzian)}, "
-                f"{_fmt(terms.size_lorentzian.value)})"
-            )
-        if terms.strain_lorentzian is not None:
-            lines.append(
-                f"{_INDENT_PHASE}Strain_L({_macro_name(terms.strain_lorentzian)}, "
-                f"{_fmt(terms.strain_lorentzian.value)})"
-            )
+        lines.extend(self._size_strain_lines(terms))
         if terms.preferred_orientation:
             lines.append(f"{_INDENT_PHASE}{terms.preferred_orientation}")
         # 【相分率】: MVW は質量/体積/**重量分率**を返す。Scale ではなく wt% であることが重要

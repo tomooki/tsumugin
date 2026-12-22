@@ -310,3 +310,17 @@ def test_tof_only_recipes_are_never_restricted():
     """TOF には 2θ の範囲が無い — 何もしない段を出さない。"""
     order = _order(build_topas_recipe([_tof()], [_phase()]))
     assert "restrict_d_min" not in order
+
+
+def test_the_axial_term_is_not_released_when_it_was_measured():
+    """全ヒストグラムの軸発散が実測なら、何も解放しない段を出さない。"""
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import InstrumentProfile
+
+    known = replace(
+        _hist(), instrument_profile=InstrumentProfile(values={"W": 4.0, "Simple_Axial_Model": 7.5})
+    )
+    assert "profile_asymmetry" not in _order(build_topas_recipe([known], [_phase()]))
+    assert "profile_asymmetry" in _order(build_topas_recipe([known, _hist()], [_phase()]))
+    assert "profile_asymmetry" in _order(build_topas_recipe([_measured()], [_phase()]))

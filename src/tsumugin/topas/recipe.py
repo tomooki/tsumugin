@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from ..autorietveld.model import HistogramSpec, PhaseSpec, RefinementStage
+from ..autorietveld.model import AXIAL_PROFILE_KEY, HistogramSpec, PhaseSpec, RefinementStage
 
 # 【GSAS 側の判定をそのまま使う】: 「温度差があるか」は**バックエンドに依らない入力の性質**で、
 #   ここで別実装を持つと 2 つの経路が別々の条件で段を出すようになる。翻訳が違うのは段の**中身**。
@@ -140,7 +140,11 @@ def build_topas_recipe(
     shape: dict[str, object] = {}
     if free_xray:
         shape["profile_lorentzian"] = True
-    if angular:
+    if any(
+        i not in measured
+        or AXIAL_PROFILE_KEY not in histograms[i].instrument_profile.values  # type: ignore[union-attr]
+        for i in angular
+    ):
         shape["profile_asymmetry"] = True
     if len(angular) < len(histograms):
         # 【TOF の幅も TOPAS では解放する】: GSAS 経路は「TOF 装置プロファイルは較正済みなので

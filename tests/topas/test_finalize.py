@@ -153,9 +153,20 @@ def run(monkeypatch, synthetic_cif, synthetic_data):
 
     data, prm = synthetic_data
 
-    def go(rwps, **kw):
+    def go(rwps, pawley=11.0, sent=None, **kw):
+        """``rwps`` = 段と検査の Rwp の列、``pawley`` = Pawley フィットの Rwp (例外なら送出)。"""
         values = iter(rwps)
-        monkeypatch.setattr(eng, "run_tc", lambda *a, **k: _Run(next(values)))
+
+        def fake(inp_text, **kwargs):
+            if kwargs.get("basename") != "pawley":
+                return _Run(next(values))
+            if sent is not None:
+                sent.append(inp_text)
+            if isinstance(pawley, Exception):
+                raise pawley
+            return _Run(pawley)
+
+        monkeypatch.setattr(eng, "run_tc", fake)
         return eng.run_topas_rietveld(
             [HistogramSpec(str(data), str(prm), Radiation.XRAY_LAB, Geometry.BRAGG_BRENTANO,
                            data_format="XYE")],
@@ -195,3 +206,51 @@ def test_a_reset_that_does_not_lower_rwp_is_not_adopted_but_is_recorded(run):
     assert result.final_rwp == pytest.approx(15.0)
     assert result.final_checks["false_minimum"]["performed"] is True
     assert result.final_checks["false_minimum"]["adopted"] is False
+
+
+def test_the_attainable_rwp_is_measured_without_changing_the_solution(run):
+    """構造を外し、格子・形状を固定して強度だけを自由にする。採用した解の Rwp は変わらない。"""
+    sent: list[str] = []
+    result = run([30.0, 20.0, 18.0, 15.0, 16.0], sent=sent, final_checks=True)
+    pawley = result.final_checks["pawley"]
+    assert pawley["performed"] is True
+    assert pawley["rwp"] == pytest.approx(11.0) and pawley["gap"] == pytest.approx(4.0)
+    assert result.final_rwp == pytest.approx(15.0)
+    (text,) = sent
+    assert "hkl_Is" in text and "\n   str" not in text and " site " not in text
+    assert "MVW(" not in text and "scale " not in text
+    assert "TCHZ_Peak_Type(!pku" in text, "ピーク形状が動くと構造の不足を形状で埋めてしまう"
+    assert "PbSO4_a " not in text.replace("!PbSO4_a ", ""), "格子を解放している"
+
+
+def test_a_failed_attainable_rwp_does_not_fail_the_refinement(run):
+    result = run([30.0, 20.0, 18.0, 15.0, 16.0], pawley=RuntimeError("boom"), final_checks=True)
+    assert result.final_rwp == pytest.approx(15.0)
+    assert result.final_checks["pawley"]["performed"] is False
+    assert "boom" in result.final_checks["pawley"]["reason"]
+
+
+def test_the_per_histogram_cell_offsets_are_fixed_too(monkeypatch, tmp_path):
+    """joint の格子のずれ ε は ``freeze_others`` が残す — 動けば格子の不足を形状で埋める。"""
+    from tsumugin.topas.flags import apply_stage
+
+    doc = apply_stage(_tchz_doc(2), RefinementStage("S", {"cell": True, "hydrostatic_strain": True}))
+    names = [
+        eps.name for hist in doc.histograms for terms in hist.phase_terms.values()
+        for eps in (terms.cell_strain or {}).values()
+    ]
+    assert names, "前提: ε が張られている"
+    sent = []
+
+    def fake(inp_text, **kwargs):
+        sent.append(inp_text)
+        return _Run(9.0)
+
+    monkeypatch.setattr(eng, "run_tc", fake)
+
+    class _Spec:
+        cell_layers = None
+
+    out = eng._pawley_comparison(doc, tmp_path, [_Spec(), _Spec()], 10.0, timeout=1.0)
+    assert out["performed"] is True, out
+    assert all(f"prm !{name} " in sent[0] for name in names)

@@ -944,8 +944,11 @@ def apply_stage(
         # 【名前を付ける】: 無名の ``@`` は次段へ値を持ち越せない (#218)。
         # 【既にあれば解放し直す】: `freeze_others` が ``!`` を付けた行を「既にある」として
         #   据え置くと二度と動かない (選択配向と同じ罠)。
+        # 【実測の軸発散は動かさない】: 既にある行は装置の値 (`instrument_profile`)。
         histograms = [
-            _toggle_axial(h, True)
+            h
+            if h.fixed_axial
+            else _toggle_axial(h, True)
             if any(line.startswith(_AXIAL_MACRO) for line in h.preamble)
             else h.with_updates(preamble=(*h.preamble, f"{_AXIAL_MACRO}axial_h{i}, 5.0)"))
             for i, h in enumerate(histograms)

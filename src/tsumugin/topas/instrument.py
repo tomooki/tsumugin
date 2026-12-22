@@ -58,7 +58,13 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from ..autorietveld.model import BackgroundPeak, Geometry, HistogramSpec, Radiation
+from ..autorietveld.model import (
+    AXIAL_PROFILE_KEY,
+    BackgroundPeak,
+    Geometry,
+    HistogramSpec,
+    Radiation,
+)
 from .inp import _NUMBER, Param, TopasHistogram
 
 __all__ = [
@@ -466,7 +472,8 @@ HISTOGRAM_SPEC_FIELDS: "dict[str, tuple[str, str]]" = {
     "instrument_profile": (
         "honored",
         "TCHZ をこの値 (GSAS の U,V,W,X,Y を換算) で全段固定し、試料の広がりは CS_L/Strain_L が担う。"
-        "CW のみ。Zero は出発値・SH/L は写せない (軸発散は peak_shape 段が合わせる)",
+        "CW のみ。Zero は出発値。軸発散は Simple_Axial_Model [mm] があればそれで固定し、無ければ "
+        "peak_shape 段が合わせる (GSAS の SH/L は別の量なので写せない)",
     ),
     "profile_bounds": (
         "refused", "装置パラメータの物理拘束 (GSAS parmMin/parmMax) は GSAS 経路だけが張る",
@@ -612,6 +619,12 @@ def _check_measured_profile(
             f"ヒストグラム {index}: instrument_profile に U,V,W,X,Y の 0 でない値がありません "
             f"(キー: {sorted(values)})。このまま固定すると装置の幅が 0 になります"
         )
+    axial = values.get(AXIAL_PROFILE_KEY)
+    if axial is not None and not (math.isfinite(axial) and axial > 0.0):
+        raise TopasInputError(
+            f"ヒストグラム {index}: instrument_profile の {AXIAL_PROFILE_KEY}={axial!r} は正の長さ "
+            "[mm] ではありません"
+        )
 
 
 def histogram_to_topas(
@@ -735,6 +748,10 @@ def histogram_to_topas(
             seed, note = repair_tchz_seed(seed, two_theta_span)
             if note:
                 seed_notes = (f"ヒストグラム {index} の instrument_profile: {note}",)
+        axial = measured.values.get(AXIAL_PROFILE_KEY)
+        if axial is not None:
+            # 【軸発散も装置の値】: 動かすとサイズの広がりを低角の非対称で説明し始める。
+            preamble.append(f"Simple_Axial_Model(!axial_h{index}, {float(axial)!r})")
     elif seed_profile and not instrument.is_tof and instrument.profile:
         seed = gsas_cw_profile_to_tchz(instrument.profile) or None
         if seed and two_theta_span is not None:
@@ -755,6 +772,7 @@ def histogram_to_topas(
         preamble=tuple(preamble),
         profile_seed=seed,
         fixed_profile=measured is not None,
+        fixed_axial=measured is not None and AXIAL_PROFILE_KEY in measured.values,
         seed_notes=seed_notes,
         two_theta_span=two_theta_span,
         background=Param(0.0, refine=True),

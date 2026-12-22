@@ -857,3 +857,30 @@ def test_measured_resolution_without_any_width_is_refused(tmp_path, synthetic_da
 
     with pytest.raises(TopasInputError, match="instrument_profile"):
         _converted_with(tmp_path, synthetic_data, {"Zero": 0.01, "SH/L": 0.02})
+
+
+def test_a_measured_axial_length_is_fixed_and_never_released(tmp_path, synthetic_data):
+    """R9: 軸発散も装置の値。動かすと試料の広がりを低角の非対称で説明し始める。"""
+    from tsumugin.autorietveld.model import RefinementStage
+    from tsumugin.topas.flags import apply_stage
+
+    from .test_flags import _tchz_doc
+
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Simple_Axial_Model": 7.5})
+    assert hist.fixed_axial and "Simple_Axial_Model(!axial_h0, 7.5)" in hist.preamble
+    doc = _tchz_doc(1).with_updates(histograms=(hist,))
+    released = apply_stage(doc, RefinementStage("S", {"profile_asymmetry": True}))
+    assert "Simple_Axial_Model(!axial_h0, 7.5)" in released.histograms[0].preamble
+
+
+def test_gsas_sh_l_does_not_fix_the_axial_length(tmp_path, synthetic_data):
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "SH/L": 0.02})
+    assert not hist.fixed_axial and not any("Axial" in line for line in hist.preamble)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+def test_a_measured_axial_length_must_be_positive(tmp_path, synthetic_data, bad):
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="Simple_Axial_Model"):
+        _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Simple_Axial_Model": bad})
