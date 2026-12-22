@@ -13,6 +13,7 @@ from tsumugin.topas.finalize import (
     occupancy_adp_correlations,
     reset_peak_shape,
     retest_stages,
+    size_strain_warnings,
 )
 from tsumugin.topas.inp import Param
 
@@ -115,6 +116,24 @@ def test_only_strong_occupancy_adp_pairs_are_reported():
         ("P_O_occ", "P_O_beq", -92), ("P_occ_g0", "P_beq_g1", 85),
         ("P_occsum_g0_1", "P_beq_all", 88),
     )
+
+
+def test_size_without_a_measured_resolution_is_not_quotable():
+    doc = _apply({"size_strain": True}, _tchz_doc(1))
+    (text,) = size_strain_warnings(doc)
+    assert "instrument_profile" in text
+    assert size_strain_warnings(_tchz_doc(1)) == ()
+
+
+def test_saturated_size_and_strain_are_reported_as_unseen():
+    doc = _tchz_doc(1)
+    doc = doc.with_updates(histograms=(doc.histograms[0].with_updates(fixed_profile=True),))
+    doc = _apply({"size_strain": True}, doc)
+    assert size_strain_warnings(doc) == ()
+    seen = size_strain_warnings(
+        doc.with_updates(carried_values={"csl_P_h0": 7142.0, "strl_P_h0": 1e-4})
+    )
+    assert len(seen) == 2 and "7142" in seen[0] and "下限" in seen[1]
 
 
 # ---------------- 実行経路 ----------------

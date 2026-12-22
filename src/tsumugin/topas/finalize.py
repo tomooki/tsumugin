@@ -37,6 +37,7 @@ __all__ = [
     "occupancy_adp_correlations",
     "reset_peak_shape",
     "retest_stages",
+    "size_strain_warnings",
 ]
 
 FALSE_MINIMUM_LABEL = "F1 偽極小の検査"
@@ -54,6 +55,12 @@ _RESET_STRAIN = 1e-3
 #: 出発格子からの移動の警告 (長さは相対、角度は度)。誤りとは限らない (温度差・固溶) ので警告のみ。
 CELL_LENGTH_DRIFT = 0.01
 CELL_ANGLE_DRIFT_DEG = 1.0
+
+#: これより大きい結晶子サイズは広がりとして見えない [nm]。
+INSENSITIVE_SIZE_NM = 500.0
+
+#: ``topas.inc`` の ``Strain_L`` が張る下限。ここに居る値は「歪みが無い」でなく「見えない」。
+_STRAIN_FLOOR = 1e-4
 
 #: 占有率と ADP の相関を報告する下限 (|相関| の %)。
 OCCUPANCY_ADP_CORRELATION = 80
@@ -137,6 +144,37 @@ def cell_drift_warnings(
                 f"{name}: 格子が出発値から大きく動きました ({', '.join(moved)})。温度・組成の差で"
                 "説明できるか、別の相・誤った指数付けでないかを確かめてください"
             )
+    return tuple(warnings)
+
+
+def size_strain_warnings(doc: TopasDocument) -> tuple[str, ...]:
+    """精密化したサイズ/歪みの値を**そのまま物理量と読めない**ときの警告。
+
+    - 装置分解能を実測で与えていない: TCHZ は試料のデータに合わせた幅なので、サイズは
+      「その幅を超えた分」でしかない
+    - サイズが `INSENSITIVE_SIZE_NM` 超・歪みが下限: 広がりが検出限界以下。値は決まっていない
+    """
+    warnings = []
+    for index, hist in enumerate(doc.histograms):
+        for phase_name, terms in hist.phase_terms.items():
+            size, strain = (
+                (param, float(doc.carried_values.get(param.name, param.value)))
+                if param is not None and param.refine and param.name else None
+                for param in (terms.size_lorentzian, terms.strain_lorentzian)
+            )
+            where = f"{phase_name} (ヒストグラム {index})"
+            if (size or strain) and not hist.fixed_profile:
+                warnings.append(
+                    f"{where}: 装置分解能 (instrument_profile) を与えずにサイズ/歪みを解きました。"
+                    "値は試料に合わせた TCHZ を超えた分だけで、結晶子サイズ・微小歪みとして引用できません"
+                )
+            if size and size[1] > INSENSITIVE_SIZE_NM:
+                warnings.append(
+                    f"{where}: 結晶子サイズ {size[1]:.0f} nm は粉末回折の感度の外です "
+                    f"(> {INSENSITIVE_SIZE_NM:.0f} nm)。「サイズ広がりは見えない」とだけ読んでください"
+                )
+            if strain and strain[1] <= 1.01 * _STRAIN_FLOOR:
+                warnings.append(f"{where}: 微小歪みが下限に張り付きました — 歪み広がりは見えていません")
     return tuple(warnings)
 
 

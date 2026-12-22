@@ -80,6 +80,7 @@ from .finalize import (
     occupancy_adp_correlations,
     reset_peak_shape,
     retest_stages,
+    size_strain_warnings,
 )
 from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
 from .inp import (
@@ -879,6 +880,7 @@ def run_topas_rietveld(
             )
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
+        final_warnings.extend(size_strain_warnings(doc))
         final_warnings.extend(cell_drift_warnings(starting_cells, refined_cells))
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
