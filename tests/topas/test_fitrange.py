@@ -83,7 +83,7 @@ def run(monkeypatch, synthetic_cif, synthetic_data):
     d_min = 1.5405 / (2 * math.sin(math.radians(middle / 2)))
     monkeypatch.setattr("tsumugin.topas.fitrange.MIN_LINES", 1)
 
-    def go(rwps, *restricted):
+    def go(rwps, *restricted, final_checks=None):
         sent = []
         values = iter(rwps)
 
@@ -102,11 +102,11 @@ def run(monkeypatch, synthetic_cif, synthetic_data):
             recipe=[
                 RefinementStage(
                     f"S{i}",
-                    {"background": {"coeffs": 6}, **({"restrict_d_min": d_min} if r else {})},
+                    {"background": {"coeffs": 6}, "profile": True, **({"restrict_d_min": d_min} if r else {})},
                 )
                 for i, r in enumerate(restricted)
             ],
-            save_gpx=False,
+            save_gpx=False, final_checks=final_checks,
         )
         return result, sent
 
@@ -132,3 +132,10 @@ def test_a_restricted_rwp_is_never_reported_as_the_result(run):
     """全域で一度も受理されなければ失敗 — 一部のデータの Rwp を全体の値と名乗らない。"""
     result, _ = run([8.0, RuntimeError("x")], True, False)
     assert math.isinf(result.final_rwp) and math.isinf(result.final_gof)
+
+
+def test_final_checks_do_not_turn_a_restricted_fit_into_a_result(run):
+    """検査は全域で走る — 始めると範囲が変わっただけで、比較なしに採用されてしまう。"""
+    result, sent = run([8.0, 7.0, 40.0], True, True, final_checks=True)
+    assert len(sent) == 2 and math.isinf(result.final_rwp)
+    assert result.final_checks["false_minimum"]["performed"] is False

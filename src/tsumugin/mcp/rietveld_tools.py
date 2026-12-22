@@ -1301,8 +1301,9 @@ def list_refinement_backends() -> dict:
     引数 ``backend`` を**持たず**、``instrument`` spec の ``"backend"`` キーで選ぶ (#249)。
     吸収層 ``absorber_layers`` は GSAS-II 専用 (TOPAS では error)。FR-318 の ``charge_constraint`` は
     両エンジンで効く (TOPAS の lock_fractions は scale × 胞体積で単位胞の数の比を張る)。
-    ヒストグラムの ``absorption`` (0 以外の初期値) / ``instrument_profile`` / ``profile_bounds`` /
-    ``bank`` (2 以降) も TOPAS は読まないので、精密化の前に ``TopasInputError`` の error dict になる。
+    ヒストグラムの ``absorption`` (0 以外の初期値) / ``profile_bounds`` / ``bank`` (2 以降) も TOPAS は
+    読まないので、精密化の前に ``TopasInputError`` の error dict になる。``instrument_profile``
+    (実測の装置分解能) は両エンジンで効く (CW のみ。TOF に与えると TOPAS は error)。
 
     返り値: ``{"backends": {"gsasii": {"available": bool, "hint": str},
     "topas": {"available": bool, "tc_path": str|null, "home": str|null, "hint": str}},

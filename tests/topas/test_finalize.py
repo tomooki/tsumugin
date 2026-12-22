@@ -125,6 +125,18 @@ def test_size_without_a_measured_resolution_is_not_quotable():
     assert size_strain_warnings(_tchz_doc(1)) == ()
 
 
+@pytest.mark.parametrize("together", [True, False])
+def test_size_released_with_the_same_shaped_tchz_term_is_reported(together):
+    """段の中でも後の段でも、``y/cosθ`` とサイズを同時に解けば値は決まらない。"""
+    if together:
+        doc = _apply({"size_strain": True, "profile_lorentzian": True}, _tchz_doc(1))
+    else:
+        doc = _apply({"profile_lorentzian": True}, _apply({"size_strain": True}, _tchz_doc(1)))
+    assert any("X, Y" in text for text in size_strain_warnings(doc))
+    frozen = _apply({"size_strain": True}, _apply({"profile_lorentzian": True}, _tchz_doc(1)))
+    assert not any("X, Y" in text for text in size_strain_warnings(frozen))
+
+
 def test_saturated_size_and_strain_are_reported_as_unseen():
     doc = _tchz_doc(1)
     doc = doc.with_updates(histograms=(doc.histograms[0].with_updates(fixed_profile=True),))

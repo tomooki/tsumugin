@@ -667,7 +667,9 @@ def run_topas_rietveld(
             nonlocal reset_names
             for stage in stages:
                 yield stage, None
-            if not run_final or not math.isfinite(prev_rwp):
+            # 全域で受理された段が無いなら始めない: 検査は全域で走るので、範囲が変わっただけで
+            #   比較なしに採用されてしまう (狭い範囲の Rwp とは比べられない)。
+            if not run_final or not math.isfinite(prev_rwp) or fitted_range:
                 return
             fine = frozenset(
                 i for i, h in enumerate(histograms) if h.radiation is Radiation.XRAY_SYNCHROTRON
@@ -1123,7 +1125,7 @@ def _final_check_report(
     if check is None:
         false_minimum: dict[str, object] = {
             "performed": False,
-            "reason": "解放中の TCHZ・サイズ/歪みの項が無い (または受理した段が無い)",
+            "reason": "解放中の TCHZ・サイズ/歪みの項が無い (または全域で受理した段が無い)",
         }
     else:
         before = [s.rwp for s in stage_results[: stage_results.index(check)] if not s.reverted]

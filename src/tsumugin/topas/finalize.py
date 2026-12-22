@@ -166,6 +166,16 @@ def size_strain_warnings(doc: TopasDocument) -> tuple[str, ...]:
                 for param in (terms.size_lorentzian, terms.strain_lorentzian)
             )
             where = f"{phase_name} (ヒストグラム {index})"
+            both = [
+                key.upper() for _, key in released_tchz_names(terms.peak_type or "")
+                if (key == "x" and strain) or (key == "y" and size)
+            ]
+            if both:
+                warnings.append(
+                    f"{where}: サイズ/歪みと同じ角度依存の TCHZ {', '.join(both)} (TOPAS の記号) を"
+                    "同時に解きました。和しか決まらないので、個々の値は引用できません "
+                    "(size_strain を profile_lorentzian の後の別の段に分けてください)"
+                )
             if (size or strain) and not hist.fixed_profile:
                 warnings.append(
                     f"{where}: 装置分解能 (instrument_profile) を与えずにサイズ/歪みを解きました。"
