@@ -658,8 +658,6 @@ def run_topas_rietveld(
                 yield stage, None
             if not run_final or not math.isfinite(prev_rwp):
                 return
-            for stage in retest_stages(stages, tuple(stage_results)):
-                yield stage, None
             fine = frozenset(
                 i for i, h in enumerate(histograms) if h.radiation is Radiation.XRAY_SYNCHROTRON
             )
@@ -669,6 +667,8 @@ def run_topas_rietveld(
                     label=FALSE_MINIMUM_LABEL,
                     note="ピーク形状を狭い値へ戻して解き直し、Rwp が下がれば採用する",
                 ), start
+            for stage in retest_stages(stages, tuple(stage_results)):
+                yield stage, None
 
         for index, (stage, start_doc) in enumerate(planned()):
             before = doc

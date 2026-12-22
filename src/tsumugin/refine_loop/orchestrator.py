@@ -192,6 +192,7 @@ def _default_gsas_runner(
     seed_profile: bool | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
+    final_checks: bool | None = None,
 ) -> Runner:
     """AnalysisInput を精密化エンジンで実行する既定 runner (エンジンは遅延 import)。
 
@@ -218,6 +219,10 @@ def _default_gsas_runner(
         ``TSUMUGIN_GPX_DIR`` → 観測データ隣接 ``<data_dir>/tsumugin_gpx/`` の順で決まる
         (2026-08-20 規定「全解析で保存する」)。両エンジンで**同じ引数名**
     :param save_gpx: 保存の opt-out (既定 True = 保存する)
+    :param final_checks: **TOPAS 経路のみ**。段列の後の再試験と偽極小の検査
+        (`topas.finalize`)。None (既定) = 回す — この runner は既定レシピを自分で組んで渡すので、
+        エンジン側の「recipe が None のときだけ」に任せると ② からは一度も回らない。False で省く。
+        GSAS 経路は未実装なので True/False のどちらもエラー (seed_profile と同じ扱い)
     """
     from tsumugin.autorietveld.backends import normalize_backend, resolve_backend
 
@@ -230,6 +235,12 @@ def _default_gsas_runner(
             "seed_profile は TOPAS 経路の引数です (GSAS-II は常に装置ファイルの U,V,W から"
             "始めるので、種付けする/しないを選べません)。黙って無視すると「頼んだのに"
             "効いていない」が結果に現れないため停止します。指定を外してください。"
+        )
+
+    if final_checks is not None and normalize_backend(backend) != "topas":
+        raise ValueError(
+            "final_checks (戻した段の再試験・偽極小の検査) は TOPAS 経路の引数です。"
+            "GSAS-II 経路では行われません — 指定を外してください (偽極小は multistart で確かめます)。"
         )
 
     def runner(inp: AnalysisInput) -> AutoRietveldResult:
@@ -251,6 +262,8 @@ def _default_gsas_runner(
             if seed_profile is not None and normalize_backend(backend) == "topas"
             else {}
         )
+        if normalize_backend(backend) == "topas":
+            extra["final_checks"] = True if final_checks is None else final_checks
         return engine(
             list(inp.histograms), list(inp.phases), recipe=recipe, max_cyc=max_cyc,
             stability=stability,  # type: ignore[arg-type]

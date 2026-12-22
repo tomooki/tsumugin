@@ -214,6 +214,9 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         #   (見出し付きタブ区切り: x, yobs, ycalc, ydiff, weight, ycalc_nonphase, ycalc[相]…)。
         #   ① にあっても ② に無ければ ③ は受け取れない。空 = 書き出していない (保存しない解析等)。
         "exported_cifs": dict(result.exported_cifs or {}),
+        # 【段列の後の最終検査 (TOPAS)】: 戻した段の再試験・偽極小の検査・占有率と ADP の相関。
+        #   空 = 回していない (GSAS 経路・系列・final_checks=false)。「検査して問題なし」とは違う。
+        "final_checks": dict(result.final_checks or {}),
         "fit_pattern_paths": list(result.fit_pattern_paths),
         # 【電池セルの層補正 (cell_layers, TOPAS 専用)】: 入射面の変位 s₀ [mm] (ヒストグラム順; 層の
         #   無いヒストグラムは null) は系列の固定値 (``cell_layers.entry_displacement_mm`` +
@@ -735,6 +738,7 @@ def auto_rietveld(
     seed: int = 0,
     backend: str = "gsasii",
     seed_profile: bool | None = None,
+    final_checks: bool | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
     template: Mapping[str, object] | None = None,
@@ -787,6 +791,11 @@ def auto_rietveld(
         (特に ``false``) で精密化した結果へ改訂を回すときは ``refine_with_revisions`` に
         **同じ値を渡すこと** — 渡し忘れると既定 (種付けあり) のフィットになり、Rwp の変化が
         改訂の効果に見えてしまう。
+    :param final_checks: **``backend="topas"`` 専用**。段列の後に、偽極小の検査
+        (ピーク形状を狭い値へ戻して解き直し、Rwp が下がれば採用) と、途中で戻した段の再試験を回す。
+        **既定 null = 回す** (tc.exe が 1 回以上増える)。``false`` で省く。結果は返り値の
+        ``final_checks`` と ``stage_results`` の ``F1``/``F2`` の行。系列ツールでは回さない
+        (フレームごとに段が増えないように)。``backend="gsasii"`` に渡すとエラー。
     :param max_cyc: 各段階の最大精密化サイクル (エンジンへ転送。既定 12 は非回帰)。
         ``runner`` を明示注入した場合はそちらの責務になり本引数は無視される。
     :param gpx_dir: **精密化成果物の保存先の根** (2026-08-20 規定「全解析で保存する」)。
@@ -939,6 +948,14 @@ def auto_rietveld(
         # 【探索経路は seed_profile も運べない】: 探索は候補ごとに runner を組むので、ここで
         #   黙って落とすと**種付けなしで探索した結果**が返る。単独経路では同じ引数が
         #   ValueError になるのに探索経路だけ沈黙する、という非対称を作らない。
+        if final_checks and searching:
+            return {
+                "error": (
+                    "final_checks と search/multistart の併用は未対応です (探索は GSAS-II 経路で回り、"
+                    "偽極小は multistart 自身が確かめます)。どちらか一方にしてください。"
+                ),
+                "error_type": "UnsupportedBackendCombination",
+            }
         if seed_profile and searching:
             return {
                 "error": (
@@ -975,6 +992,7 @@ def auto_rietveld(
         run = runner or _default_gsas_runner(
             seed, max_cyc=max_cyc, stability=opts, backend=backend,
             seed_profile=seed_profile, gpx_dir=gpx_dir, save_gpx=save_gpx,
+            final_checks=final_checks,
         )
     except (TsumuginError, ValueError) as exc:
         # 未知バックエンド名 / エンジン未導入 / バックエンド専用引数の誤用。
@@ -1010,6 +1028,7 @@ def refine_with_revisions(
     seed: int = 0,
     backend: str = "gsasii",
     seed_profile: bool | None = None,
+    final_checks: bool | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
     runner: Runner | None = None,
@@ -1062,6 +1081,7 @@ def refine_with_revisions(
         run = runner or _default_gsas_runner(
             seed, max_cyc=max_cyc, stability=opts, backend=backend,
             seed_profile=seed_profile, gpx_dir=gpx_dir, save_gpx=save_gpx,
+            final_checks=final_checks,
         )
     except (TsumuginError, ValueError) as exc:
         # 未知バックエンド名 / エンジン未導入 / バックエンド専用引数の誤用。

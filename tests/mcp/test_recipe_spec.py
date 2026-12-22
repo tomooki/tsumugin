@@ -139,7 +139,7 @@ def test_element_rank_flags_accept_bool_and_int(flag):
     [
         ("coords", "heavy_first"),
         ("occupancy", "heavy_first"),
-        ("uiso", "shared"),
+        ("coords", "shared"),
         ("uiso", "by_element"),
         ("uiso", "individual"),
     ],
@@ -193,3 +193,31 @@ def test_freeze_others_rejects_an_empty_list():
     with pytest.raises(ValueError) as err:
         stage_from_dict({"label": "s", "flags": {"freeze_others": []}})
     assert "true" in str(err.value), "正しい綴り (true) を示して ③ が自力で直せるようにする"
+
+
+def test_shared_uiso_is_accepted_and_histogram_keys_survive_json():
+    """③ は JSON しか送れない — 番号のキーは文字列で届く。"""
+    import json
+
+    spec = {
+        "label": "s",
+        "flags": {
+            "uiso": "shared", "profile": {0: ["W"]}, "displacement": {1: ["Shift"]},
+            "background": {"coeffs": 6, "by_index": {1: 12}},
+        },
+    }
+    flags = stage_from_dict(json.loads(json.dumps(spec))).flags
+    assert flags["uiso"] == "shared"
+    assert flags["profile"] == {0: ["W"]} and flags["displacement"] == {1: ["Shift"]}
+    assert flags["background"]["by_index"] == {1: 12}
+
+
+@pytest.mark.parametrize("flags", [{"uiso": "shared"}, {"profile": {0: ["W"]}}])
+def test_gsas_refuses_topas_only_values_before_refining(flags):
+    """GSAS で回すと段だけが戻り「試したが悪化した」に見える。"""
+    from tsumugin.autorietveld.engine import run_auto_rietveld
+    from tsumugin.autorietveld.model import RefinementStage
+    from tsumugin.errors import InvalidPhaseSpecError
+
+    with pytest.raises(InvalidPhaseSpecError, match="TOPAS"):
+        run_auto_rietveld([], [], recipe=[RefinementStage("s", flags)])

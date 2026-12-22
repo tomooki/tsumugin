@@ -112,6 +112,8 @@ def _check_flag_value(label: str, name: str, value: object) -> None:
     if name in _ELEMENT_RANK_FLAGS:
         if isinstance(value, bool) or isinstance(value, int):
             return
+        if name == "uiso" and value == "shared":
+            return  # 全原子で 1 つの ADP (TOPAS 経路。GSAS は engine 入口が拒否する)
         extra = ""
         if isinstance(value, str) and value in _UNIMPLEMENTED_DECLARATIONS:
             extra = (
@@ -187,6 +189,23 @@ def _check_flag_value(label: str, name: str, value: object) -> None:
         )
 
 
+def _with_histogram_keys(name: str, value: object) -> object:
+    """ヒストグラム番号の写像のキーを int へ戻す (JSON のキーは必ず文字列になる)。
+
+    番号に読めないキーはそのまま残す — エンジン入口がその値を名指して拒否する。
+    """
+    if not isinstance(value, Mapping):
+        return value
+    if name == "background" and isinstance(value.get("by_index"), Mapping):
+        return {**value, "by_index": _with_histogram_keys("profile", value["by_index"])}
+    if name not in ("profile", "displacement"):
+        return value
+    return {
+        int(key) if isinstance(key, str) and key.isdecimal() else key: item
+        for key, item in value.items()
+    }
+
+
 def stage_from_dict(d: Mapping[str, object]) -> RefinementStage:
     """段階 1 つの JSON dict を `RefinementStage` へ変換する (③ からの spec 入力用)。
 
@@ -223,6 +242,7 @@ def stage_from_dict(d: Mapping[str, object]) -> RefinementStage:
         )
     # 【値の検証】: 名前が正しくても値が engine の語彙外だと例外にならず**別の手順に化ける**
     #   (上の `_check_flag_value` 参照)。名前順に見て決定論的な順序でエラーを出す。
+    flags = {name: _with_histogram_keys(name, value) for name, value in flags.items()}
     for flag_name in sorted(flags):
         _check_flag_value(label, flag_name, flags[flag_name])
     note = d.get("note", "")

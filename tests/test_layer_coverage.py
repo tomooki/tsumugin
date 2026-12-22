@@ -553,6 +553,11 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "相ごとの装置プロファイル U,V,W,X,Y (GSAS の語彙と単位, #294, TOPAS のみ)。TOPAS は TCHZ を"
         "相ごとに持つので、相で値が違うときは `hist_profile` に U..Y が載らずここにしか無い",
     ),
+    "final_checks": (
+        "final_checks",
+        "段列の後の最終検査 (偽極小・戻した段の再試験・占有率と ADP の相関, TOPAS のみ)。空 = 回して"
+        "いない、で「検査して問題なし」と区別する",
+    ),
     "fit_pattern_paths": (
         "fit_pattern_paths",
         "計算パターン (Ycalc と相ごとの寄与) のファイル (ヒストグラム順, #294, TOPAS のみ)。fit の図"

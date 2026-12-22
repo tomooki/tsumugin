@@ -334,6 +334,27 @@ def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:
             raise InvalidPhaseSpecError(f"段 {st.label!r} のフラグ値: " + " / ".join(problems))
 
 
+def refuse_topas_only_flag_values(stages: Sequence[RefinementStage]) -> None:
+    """TOPAS 経路だけが読む段フラグの値を、GSAS の精密化の前に止める。
+
+    ``uiso: "shared"`` は GSAS では段の中で例外になり「その段だけ revert」に見え、``profile`` の
+    写像はヒストグラム番号をパラメータ名として読む — どちらも頼んだ手順にならない。
+
+    :raises InvalidPhaseSpecError: 上記の値を含む段があるとき
+    """
+    for st in stages:
+        problems = []
+        if st.flags.get("uiso") == "shared":
+            problems.append('uiso="shared" (全原子で 1 つの ADP)')
+        if isinstance(st.flags.get("profile"), Mapping):
+            problems.append("profile の写像 (ヒストグラム別の解放)")
+        if problems:
+            raise InvalidPhaseSpecError(
+                f"段 {st.label!r} の {' / '.join(problems)} は TOPAS 経路だけが読めます。"
+                "backend='topas' を使うか、true / 係数名の列で指定してください"
+            )
+
+
 def _finalize(
     stages: Sequence[RefinementStage], histograms: Sequence[HistogramSpec]
 ) -> tuple[RefinementStage, ...]:

@@ -45,6 +45,14 @@ def test_nothing_is_retested_when_the_model_did_not_change_since(later):
     assert retest_stages(stages, results) == ()
 
 
+def test_an_adopted_reset_makes_the_last_stage_worth_retesting():
+    """偽の極小から抜けた後なら、最後に戻した段も結果が変わりうる (garnet −2% の実例)。"""
+    stages = (_stage("A"), _stage("B"))
+    results = (_result("A"), _result("B", reverted=True))
+    assert retest_stages(stages, results) == ()
+    assert len(retest_stages(stages, (*results, _result(FALSE_MINIMUM_LABEL)))) == 1
+
+
 @pytest.mark.parametrize("flags", [{"uiso": "shared"}, {"freeze_others": True, "coords": True}])
 def test_stages_that_remove_freedom_are_not_retested(flags):
     stages = (_stage("A"), _stage("B", **flags), _stage("C"))
@@ -153,13 +161,13 @@ def test_an_explicit_recipe_runs_only_its_own_stages(run):
 def test_final_checks_retest_the_reverted_stage_and_look_for_a_better_minimum(run):
     result = run([30.0, 20.0, 25.0, 15.0, 14.0, 12.0], final_checks=True)
     assert [s.label for s in result.stage_results[4:]] == [
-        f"{RETEST_PREFIX}S2", FALSE_MINIMUM_LABEL,
+        FALSE_MINIMUM_LABEL, f"{RETEST_PREFIX}S2",
     ]
     assert result.final_rwp == pytest.approx(12.0)
     checks = result.final_checks
-    assert checks["retested"] == [{"stage": "S2", "adopted": True, "rwp": 14.0}]
+    assert checks["retested"] == [{"stage": "S2", "adopted": True, "rwp": 12.0}]
     assert checks["false_minimum"]["adopted"] is True
-    assert (checks["false_minimum"]["rwp_before"], checks["false_minimum"]["rwp_after"]) == (14, 12)
+    assert (checks["false_minimum"]["rwp_before"], checks["false_minimum"]["rwp_after"]) == (15, 14)
 
 
 def test_a_reset_that_does_not_lower_rwp_is_not_adopted_but_is_recorded(run):
