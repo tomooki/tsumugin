@@ -5,7 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tsumugin.insitu.acceptance import autocorrelation_time, phase_addition_significance
+from tsumugin.insitu.acceptance import (
+    autocorrelation_time,
+    phase_addition_significance,
+    significance_of_results,
+)
 
 X = np.arange(10.0, 70.0, 0.02)
 K = 12
@@ -147,3 +151,22 @@ def test_points_without_sigma_are_excluded():
     r1[:10] = 1e9
     sig = phase_addition_significance(r0, r1, s, extra_params=K)
     assert sig is not None and sig.n_points == 990 and sig.chi2_ratio == pytest.approx(1 / 1.21)
+
+
+@pytest.mark.parametrize("reverted_n", [0, 70])
+def test_extra_params_come_from_the_last_accepted_stage(reverted_n):
+    """TOPAS の revert した最終段は試した母数か 0 (失敗) を持つ — 残差の状態の母数ではない。"""
+    from tsumugin.autorietveld.model import AutoRietveldResult, StageResult, ValidityReport
+
+    def result(resid, *stages):
+        return AutoRietveldResult(
+            stage_results=tuple(StageResult(f"S{i}", 10.0, 1.0, n, True, reverted=rev) for i, (n, rev) in enumerate(stages)),
+            final_rwp=10.0, final_gof=1.0, refined_cells={}, validity=ValidityReport(passed=True),
+            residual_two_theta=tuple(X), residual_intensity=tuple(resid), residual_sigma=(1.0,) * X.size,
+        )
+
+    r = np.random.default_rng(10).normal(size=X.size)
+    before = result(1.1 * r, (30, False), (reverted_n, True))
+    after = result(r, (50, False), (reverted_n, True))
+    sig = significance_of_results(before, after, assumed_params=K)
+    assert sig is not None and sig.extra_params == 20

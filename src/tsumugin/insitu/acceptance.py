@@ -170,14 +170,16 @@ def significance_of_results(
     """2 つの精密化結果 (同じフレームの追加前・後) から有意性を測る。測れないときは None。
 
     残差は**先頭のヒストグラム**のもの (`AutoRietveldResult.residual_*` の定義)。母数の増分は両者の
-    最終段の ``n_params`` の差と ``assumed_params`` の**大きい方** — 差をそのまま使うと、追加後だけ
-    段が revert されたとき差が小さく (負にも) なり罰が消える。
+    ``n_params`` の差と ``assumed_params`` の**大きい方** — 差をそのまま使うと、追加後だけ段が revert
+    されたとき差が小さく (負にも) なり罰が消える。``n_params`` は revert されなかった最後の段から取る
+    (TOPAS の revert した段は試した母数、失敗した段は 0 を持ち、残差の状態と合わない)。
     """
     if not before.residual_two_theta or before.residual_two_theta != after.residual_two_theta:
         return None
     counted = 0
-    if before.stage_results and after.stage_results:
-        counted = after.stage_results[-1].n_params - before.stage_results[-1].n_params
+    accepted = [[s.n_params for s in r.stage_results if not s.reverted] for r in (before, after)]
+    if all(accepted):
+        counted = accepted[1][-1] - accepted[0][-1]
     return phase_addition_significance(
         before.residual_intensity, after.residual_intensity, before.residual_sigma,
         extra_params=max(int(counted), int(assumed_params), 1),

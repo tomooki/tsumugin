@@ -413,7 +413,8 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 - `rejected_by` は棄却の理由 (`fraction` / `new_cell` / `validity` / `rwp_gain` / `not_significant` /
   `significance_unavailable` = 残差が無く測れない / `bic`)。`significance` が `null` なら測れていない
 
-`phase_trials` に候補が無いなら、試行の前に落ちている (`min_identify_score` の足切りなど)。
+`phase_trials` に候補が無いなら、試行の前に落ちている (`min_identify_score` の足切りなど)。この欄は
+`sequential_rietveld` だけが返す (`anchored_sequential` は候補を試行しない)。
 
 ### 3′. **転移を含む operando は `anchored_sequential` を既定にする** (M10)
 
