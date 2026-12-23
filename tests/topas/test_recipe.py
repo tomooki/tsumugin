@@ -176,11 +176,12 @@ def test_empty_histograms_still_produces_the_opening_stage():
 def test_recipe_length_does_not_depend_on_the_phase_count(n_phases):
     """**相数で段は増えない** — 相分率は S0 の ``scale`` で既に自由だから。
 
-    X 線単相/多相: scale+bg / W / cell+disp / peak shape / coords / 共有 ADP / uiso / 全域 / U,V = 9。
+    X 線単相/多相: scale+bg / W / cell+disp / peak shape / 重い原子の座標 / coords /
+    共有 ADP / uiso / 全域 / U,V = 10。
     占有率段は宣言があるときだけ増える (別テスト)。
     """
     stages = build_topas_recipe([_hist()], [_phase(f"P{i}") for i in range(n_phases)])
-    assert len(stages) == 9, [s.label for s in stages]
+    assert len(stages) == 10, [s.label for s in stages]
 
 
 # ---------------- 温度差の吸収 (#173) ----------------
@@ -324,3 +325,15 @@ def test_the_axial_term_is_not_released_when_it_was_measured():
     assert "profile_asymmetry" not in _order(build_topas_recipe([known], [_phase()]))
     assert "profile_asymmetry" in _order(build_topas_recipe([known, _hist()], [_phase()]))
     assert "profile_asymmetry" in _order(build_topas_recipe([_measured()], [_phase()]))
+
+
+def test_heavy_atoms_move_before_the_rest_only_when_every_histogram_is_xray():
+    """R27。中性子では酸素なども強く散乱する — 後回しにすると joint が悪化した (実 PbSO4)。"""
+    def coords(*hists):
+        return [s.flags["coords"] for s in build_topas_recipe(hists, [_phase()]) if "coords" in s.flags]
+
+    assert coords(_hist()) == ["heavy", True]
+    assert coords(_hist(), _hist()) == ["heavy", True]
+    assert coords(_hist(), _cw_neutron(None)) == [True]
+    assert coords(_cw_neutron(None)) == [True]
+    assert coords(_tof()) == [True]

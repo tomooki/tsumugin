@@ -202,17 +202,19 @@ def test_shared_uiso_is_accepted_and_histogram_keys_survive_json():
     spec = {
         "label": "s",
         "flags": {
-            "uiso": "shared", "profile": {0: ["W"]}, "displacement": {1: ["Shift"]},
+            "uiso": "shared", "coords": "heavy", "profile": {0: ["W"]}, "displacement": {1: ["Shift"]},
             "background": {"coeffs": 6, "by_index": {1: 12}},
         },
     }
     flags = stage_from_dict(json.loads(json.dumps(spec))).flags
-    assert flags["uiso"] == "shared"
+    assert flags["uiso"] == "shared" and flags["coords"] == "heavy"
     assert flags["profile"] == {0: ["W"]} and flags["displacement"] == {1: ["Shift"]}
     assert flags["background"]["by_index"] == {1: 12}
 
 
-@pytest.mark.parametrize("flags", [{"uiso": "shared"}, {"profile": {0: ["W"]}}, {"restrict_d_min": 1.3}])
+@pytest.mark.parametrize("flags", [
+    {"uiso": "shared"}, {"profile": {0: ["W"]}}, {"restrict_d_min": 1.3}, {"coords": "heavy"},
+])
 def test_gsas_refuses_topas_only_values_before_refining(flags):
     """GSAS で回すと段だけが戻り「試したが悪化した」に見える。"""
     from tsumugin.autorietveld.engine import run_auto_rietveld

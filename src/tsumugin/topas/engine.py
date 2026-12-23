@@ -83,7 +83,13 @@ from .finalize import (
     size_strain_warnings,
 )
 from .fitrange import restricted_limits
-from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
+from .flags import (
+    _CELL_DISPLACEMENT,
+    apply_stage,
+    check_stage_flags,
+    drop_redundant_heavy_coords,
+    free_cell_axes,
+)
 from .inp import (
     DEFAULT_SCALE,
     Param,
@@ -629,6 +635,19 @@ def run_topas_rietveld(
                 ledger.append(
                     "m12_topas_unreleased_coords", {"atoms": unreleased, "backend": _BACKEND}
                 )
+
+        # 【重い原子を先に解く段】: 分けられない構造では何も足さないので、相が読めたここで落とす。
+        kept = drop_redundant_heavy_coords(stages, doc.phases)
+        if len(kept) != len(stages) and ledger is not None:
+            ledger.append(
+                "m12_topas_stage_dropped",
+                {
+                    "stages": [s.label for s in stages if s not in kept],
+                    "reason": "重い原子とそれ以外に座標を分けられない構造",
+                    "backend": _BACKEND,
+                },
+            )
+        stages = kept
 
         stage_results: list[StageResult] = []
         inf_cause: str | None = None  # rwp を inf にした原因 (revert 理由の記録用)

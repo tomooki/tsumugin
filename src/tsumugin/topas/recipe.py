@@ -20,6 +20,7 @@ R25・R30 を実データで検証して採用):
   低角の強度のずれを構造が吸う
 - 結晶子サイズ/微小歪みは TCHZ と**同時に解放しない** (同じ角度依存で和しか決まらない)。
   実測の装置分解能 (`HistogramSpec.instrument_profile`) があるヒストグラムだけに張る
+- X 線だけの解析では、座標は強度を支配する重い原子から (R27)、次に全原子
 - ADP は全原子で 1 個 → 原子別
 - 構造が合うまでは d ≥ 1.34 Å (Cu Kα で 2θ ≤ 70°) だけで合わせ、最後に全域へ広げる
   (R13・R14・R83)。出発格子の誤差への頑健性のためで、良い出発点では結果は変わらない
@@ -42,7 +43,7 @@ from ..autorietveld.model import AXIAL_PROFILE_KEY, HistogramSpec, PhaseSpec, Re
 from ..autorietveld.recipe import has_temperature_difference
 
 from .fitrange import DEFAULT_RESTRICT_D_MIN
-from .flags import SHARED_UISO
+from .flags import HEAVY_COORDS, SHARED_UISO
 
 __all__ = ["build_topas_recipe"]
 
@@ -162,6 +163,18 @@ def build_topas_recipe(
             )
         )
 
+    if histograms and all(h.radiation.is_xray for h in histograms):
+        # 【重い原子から】 (R27): X 線の強度を支配する原子の位置が合わないうちに軽い原子を
+        #   動かすと、重い原子のずれを軽い原子が吸う。中性子が混ざるときは分けない — 酸素など
+        #   X 線で弱い原子も中性子では強く散乱し、後回しにすると逆に悪化しうる (T3-joint 実測)。
+        #   分けられない構造では engine が落とす (`drop_redundant_heavy_coords`)。
+        stages.append(
+            RefinementStage(
+                label="S4a coords_heavy",
+                flags={"coords": HEAVY_COORDS},
+                note="散乱の強い原子 (原子番号が相の最大の半分以上) の座標だけ",
+            )
+        )
     stages.append(
         RefinementStage(label="S4 coords", flags={"coords": True}, note="原子座標 (自由軸のみ)")
     )

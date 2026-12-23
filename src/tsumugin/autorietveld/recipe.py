@@ -346,6 +346,8 @@ def refuse_topas_only_flag_values(stages: Sequence[RefinementStage]) -> None:
         problems = []
         if st.flags.get("uiso") == "shared":
             problems.append('uiso="shared" (全原子で 1 つの ADP)')
+        if st.flags.get("coords") == "heavy":
+            problems.append('coords="heavy" (重い原子の座標だけ)')
         if isinstance(st.flags.get("profile"), Mapping):
             problems.append("profile の写像 (ヒストグラム別の解放)")
         if "restrict_d_min" in st.flags:

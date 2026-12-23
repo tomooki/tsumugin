@@ -40,6 +40,7 @@ from ..autorietveld.model import (
     PREFERRED_ORIENTATION_MAX_ORDER,
     SPHERICAL_HARMONIC_ORIGINS,
     RefinementStage,
+    atomic_number,
     element_rank_labels,
 )
 from ..errors import TsumuginError
@@ -59,7 +60,9 @@ from .inp import (
 __all__ = [
     "FREEZE_KEEP_NAMES",
     "NOT_APPLICABLE_FLAGS",
+    "HEAVY_COORDS",
     "SHARED_UISO",
+    "drop_redundant_heavy_coords",
     "SUPPORTED_FLAGS",
     "UnsupportedStageFlagError",
     "apply_stage",
@@ -165,6 +168,12 @@ _RANK_FLAGS = ("coords", "uiso", "occupancy")
 
 #: ``uiso`` 段で「解放する原子の ADP を 1 個に束ねる」値 (GSAS 経路は未実装で ValueError)。
 SHARED_UISO = "shared"
+
+#: ``coords`` の値: 散乱の強い (重い) 原子の座標だけを解放する (TopasAId の規則 R27)。
+HEAVY_COORDS = "heavy"
+
+#: 「重い」の下限 — 相の中で最大の原子番号に対する比。
+HEAVY_Z_FRACTION = 0.5
 
 #: ``displacement`` の写像で受け付ける GSAS のキー。試料の位置ずれ (反射の ``Shift``・透過の
 #: ``DisplaceX``/``DisplaceY``) は v1 では一律にゼロ点 ze で近似する (以前からの扱い)。
@@ -468,7 +477,9 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
         if name not in SUPPORTED_FLAGS:
             continue
         if name in _RANK_FLAGS:
-            if value is True or _is_int(value) or (name == "uiso" and value == SHARED_UISO):
+            if value is True or _is_int(value) or (name == "uiso" and value == SHARED_UISO) or (
+                name == "coords" and value == HEAVY_COORDS
+            ):
                 continue
             if value is False:
                 bad(name, drop_false.format(name) + " (GSAS は全原子を解放します)")
@@ -476,7 +487,8 @@ def _value_problems(flags: "Mapping[str, object]", n_histograms: int) -> "list[s
                 bad(
                     name,
                     "bool true (全解放) か int (重い方から N 番目の元素) だけを読めます"
-                    f" (uiso だけは {SHARED_UISO!r} = 全原子で 1 つ、も読めます。heavy_first/by_element/"
+                    f" (uiso は {SHARED_UISO!r} = 全原子で 1 つ、coords は {HEAVY_COORDS!r} = 重い原子だけ、"
+                    "も読めます。heavy_first/by_element/"
                     "individual は展開が未実装の宣言値で、GSAS も ValueError で止めます)",
                 )
         elif name in ("scale", "cell", "hydrostatic_strain", "cell_displacement"):
@@ -701,6 +713,41 @@ def _dissolve_beq_pool(
     )
 
 
+def _heavy_coord_labels(phase: TopasPhase) -> "frozenset[str]":
+    """``coords: "heavy"`` が解放する原子 — 原子番号が相の最大の半分以上で、自由軸を持つもの。
+
+    最大は**相の全原子**から採る (対称で固定された重原子を外すと、軽い原子が「重い」に化ける)。
+    同じ位置を共有する組は 1 人でも該当すれば全員 (位置は 1 つしか無い)。
+    """
+    z = {s.label: atomic_number(s.element) for s in phase.sites}
+    floor = HEAVY_Z_FRACTION * max(z.values(), default=0)
+    chosen = {label for label, number in z.items() if number and number >= floor}
+    for group in phase.position_groups:
+        if chosen & set(group):
+            chosen |= set(group)
+    return frozenset(chosen & set(_rank_candidates(phase, "coords")))
+
+
+def drop_redundant_heavy_coords(
+    stages: "Sequence[RefinementStage]", phases: "Sequence[TopasPhase]"
+) -> "tuple[RefinementStage, ...]":
+    """重い原子と残りに分けられない構造で、``coords: "heavy"`` の段を落とす。
+
+    重い原子に自由な座標が無い (何も動かない) か、自由な原子が全員重い側 (次の ``coords: true`` と
+    同じ段) なら、段は何も足さない。後に ``coords: true`` の段が無い・他のフラグも運ぶ段は残す。
+    """
+    heavy = [_heavy_coord_labels(p) for p in phases]
+    everyone = [set(_rank_candidates(p, "coords")) for p in phases]
+    if any(heavy) and any(h != e for h, e in zip(heavy, everyone)):
+        return tuple(stages)
+    return tuple(
+        stage for i, stage in enumerate(stages)
+        if stage.flags.get("coords") != HEAVY_COORDS
+        or set(stage.flags) - {"coords", "restrict_d_min"}
+        or not any(later.flags.get("coords") is True for later in stages[i + 1:])
+    )
+
+
 def _release_atoms(
     phase: TopasPhase, flag: str, value: object, stage_label: str
 ) -> TopasPhase:
@@ -713,6 +760,8 @@ def _release_atoms(
     """
     if flag == "uiso" and value == SHARED_UISO:
         return _pool_beq(phase)
+    if flag == "coords" and value == HEAVY_COORDS:
+        return _release_sites(phase, coords=True, only=_heavy_coord_labels(phase))
     kind = _SITE_KIND[flag]
     switch = _GROUP_SWITCH.get(flag)
     if value is True:
