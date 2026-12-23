@@ -136,6 +136,31 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
 - **異方性の `size_strain` (`"uniaxial"` / `"generalized"`) は TOPAS では回らない** (意図した制限)。
   TOPAS 版は等方の `CS_L`/`Strain_L` だけで、異方型を指定した段は精密化の前に
   `error_type: "UnsupportedStageFlagError"` で止まる。異方的な線幅が要るなら GSAS 経路で回す。
+- **TOPAS の既定の段列** (2026-12-22 から): 低角 (d ≥ 1.34 Å) だけで scale+背景 → 幅 → 格子+ゼロ点
+  → ピーク形状 → 座標 → (宣言があれば占有率) → 全原子共有の ADP → 原子別 ADP、`full_range` 段で全域へ
+  広げ、最後に X 線の U,V を戻す。続けて最終検査 (`F1`/`F2` の行) が走る。
+  - **`full_range` 段で Rwp が上がるのは正常** (合わせるデータが増えた)。`note` に「フィット範囲を変更」と
+    出る。その前後の Rwp を比べない
+  - **`size_strain` は既定では出ない**。TCHZ の x·tanθ・y/cosθ と歪み・サイズは同じ式なので、装置
+    分解能を測っていない解析では値が決まらない。⚠ **それより前の TOPAS 結果の結晶子サイズ・微小歪みは
+    引用しない**。必要なら下の `instrument_profile` を与えて回し直す
+  - **`final_checks` を読む** (返り値。`false` で省ける・GSAS に渡すとエラー):
+    `pawley.gap` = 構造モデルを直せば縮みうる Rwp、`pawley.rwp` = 形状・背景・雑音で決まる残り。
+    **gap が小さい (目安 0.3 ポイント) のに Rwp が高いなら、原子を動かしても無駄** — 背景・ピーク
+    形状・欠けた相を疑う。gap が大きいなら構造側 (選択配向・占有率・欠けた原子・空間群) を疑う。
+    `occupancy_adp_correlations` に載った占有率は、ADP を妥当な値で固定した解析と比べてから使う。
+    `false_minimum.adopted=true` は途中の解が偽の極小だったことを意味する (採用済み・対処不要)
+  - 自分で段を書くとき: `{"uiso": "shared"}` (全原子で 1 つの ADP)・
+    `{"profile": {"0": ["W"], "1": ["U","V","W"]}}` (ヒストグラム別)・`{"restrict_d_min": 1.34}`
+    (**その段だけ** d がこれより長い反射に絞る。書かない段は全域)。3 つとも TOPAS 専用。
+    **最後の段まで `restrict_d_min` を付けたままにしない** — 全域で受理された段が無い解析は失敗
+    (Rwp = null) として返る
+- **`instrument_profile` (標準試料で測った装置分解能) が使える** (2026-12-22 から; CW のみ)。与えると
+  TCHZ を全段固定し、既定の段列が `size_strain` を出す = **サイズ/歪みを引用できる唯一の経路**。
+  作り方: 標準試料を `auto_rietveld(backend="topas")` で回し、結果の `hist_profile[i]` から
+  `U,V,W,X,Y,Zero,Simple_Axial_Model` を抜いて `{"instrument_profile": {"values": {…}}}` に入れる
+  (GSAS の `calibrate_instrument` の値も使えるが、`SH/L` は TOPAS の軸発散と別の量なので写らず、
+  軸発散は解き直す)。結果の警告に「感度の外」「下限」と出たサイズ/歪みは「見えない」とだけ書く。
 - **実験室 X 線の偏光因子は装置ファイルの `Polariz.` から組む** (2026-12-02)。`Polariz.:0.5`
   (モノクロメータ無し・Kβ フィルタのみ) → `LP_Factor(0)`、グラファイトモノクロメータ相当
   (≈0.555) → 26.4°、`Polariz.:1` → Lorentz のみ。GSAS-II と同じ式になる。`Polariz.` が無い
@@ -204,7 +229,7 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
 - **ヒストグラムの指定 (`histograms[]`) のうち TOPAS が読まないものは精密化の前に
   `error_type: "TopasInputError"` で止まる** (エラー文がヒストグラムの索引と欄を名指す。該当する欄は
   1 度に全部並ぶ): `absorption` (吸収の**初期値** — 0 以外。TOPAS の `absorption` 段は µR=0.5 から
-  始める) / `instrument_profile` (標準試料で実測した装置分解能での固定, #38) / `profile_bounds`
+  始める) / `profile_bounds`
   (装置パラメータの物理拘束) / `bank` (2 以降 — TOPAS はバンクを選べない。省略・1 は通る) /
   `absorber_layers` (operando セルの吸収層)。これらが要る解析は **GSAS で回す** (`bank` は
   そのバンクだけのファイルにして渡してもよい)。**複数バンクのファイル** (BANK が 2 本以上の FXYE・
@@ -244,6 +269,9 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
     0.3% 程度) ので、段が「効いた」ことと合わせて必ず値を見ること。
   - `absorption` は**反射光学系 (Bragg-Brentano) では失敗する** — 円筒吸収の式を平板試料に
     当てないため。透過/Debye-Scherrer で使うこと。
+  - `size_strain` は**その相・ヒストグラムの TCHZ を同時に凍結する** (両方を解くと値が決まらない)。
+    `instrument_profile` 無しで段を足すと、固定されるのは**測った装置分解能でなくその時点の合わせ込み**
+    なので、値は引用できない (警告が出る)。
   - `size_strain` は **TOF ヒストグラムには張らない** (角度分散のモデルなので TOF には
     対応物が無い)。混在 joint では非 TOF にだけ張り、全 TOF なら失敗する。TOF の粒径/
     微小歪みは `tof_profile` (幅の d/d² 項) が担う。
@@ -491,6 +519,8 @@ Rwp 停滞→構造/空間群を確認 (ReviseStructure 候補)、占有率発�
 | 選択配向が疑われる系統的 obs>calc | `{"preferred_orientation": 4}` (SH order) |
 | 試料吸収が強い (透過配置の弱吸収試料) | `{"absorption": true}` |
 | サイズ/微小歪みの型を変える (異方) | `{"size_strain": "uniaxial"}` / `"generalized"` (X 線限定・**GSAS 経路のみ** — TOPAS は等方だけ) |
+| 出発格子が実際と 2〜3% ずれているかもしれない (TOPAS の既定は対応済み。自分で段を書くとき) | `{"restrict_d_min": 1.34, …}` (**TOPAS 経路のみ**) |
+| 原子別の ADP が負・発散する | `{"uiso": "shared"}` (**TOPAS 経路のみ**) |
 
 **追加段階も revert ガードが効く** — 悪化すれば当該段階だけ棄却され、他段階には影響しない
 (既定レシピと同じ安全網)。まず 1 段だけ足して試し、`stages[*].reverted` で効いたか確認する。

@@ -342,6 +342,9 @@ def test_unimplemented_declaration_values_are_blocked_at_the_mcp_boundary():
     ]
     assert declared, "宣言値を含む段が 1 つも無い = 検査が空回り"
     for stage in declared:
+        if stage.flags.get("uiso") == "shared":
+            # TOPAS 経路が実装した (GSAS は engine 入口 `refuse_topas_only_flag_values` が拒否する)
+            continue
         with pytest.raises(ValueError):
             stage_from_dict(stage_to_dict(stage))
 

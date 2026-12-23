@@ -585,3 +585,118 @@ def test_coords_release_the_lead_of_a_tied_site_and_leave_its_dependents_as_equa
     (released,) = out.phases[0].sites
     assert (released.x.refine, released.y.refine, released.z.refine) == (True, False, False)
     assert " x P_K1_x 0.3 y =P_K1_x; z =P_K1_x; " in out.render()
+
+
+# ---------------- ヒストグラム別の profile 指定 ----------------
+
+
+def _tchz_doc(n: int = 2) -> TopasDocument:
+    def hist(i: int) -> TopasHistogram:
+        line = f"TCHZ_Peak_Type(!pku{i}, 0.0, !pkv{i}, 0.0, !pkw{i}, 0.003, !pkx{i}, 0.0, !pky{i}, 0.03)"
+        return _hist(preamble=(), phase_terms={"P": PhaseHistogramTerms(peak_type=line)})
+
+    return TopasDocument(histograms=tuple(hist(i) for i in range(n)), phases=(_phase(),))
+
+
+def test_profile_mapping_releases_each_histogram_separately():
+    """joint では放射源で始める項が違う (X 線は W だけ・中性子は U,V,W)。"""
+    doc = _apply({"profile": {0: ["W"], 1: ["U", "V", "W"]}}, _tchz_doc())
+    first, second = (h.phase_terms["P"].peak_type for h in doc.histograms)
+    assert "!pku0" in first and "!pkv0" in first and "(!pku0" in first and " pkw0" in first
+    assert "(pku1" in second and " pkv1" in second and " pkw1" in second and "!pky1" in second
+
+
+def test_profile_mapping_leaves_unlisted_histograms_alone():
+    doc = _apply({"profile": {1: ["W"]}}, _tchz_doc())
+    assert "!pkw0" in doc.histograms[0].phase_terms["P"].peak_type
+    assert "!pkw1" not in doc.histograms[1].phase_terms["P"].peak_type
+
+
+@pytest.mark.parametrize("value", [{}, {2: ["W"]}, {0: []}, {0: ["Zero"]}, {"0": ["W"]}])
+def test_profile_mapping_that_cannot_be_read_is_refused(value):
+    from tsumugin.topas.flags import check_stage_flags
+
+    with pytest.raises(UnsupportedStageFlagError):
+        check_stage_flags(RefinementStage(label="S", flags={"profile": value}), 2)
+
+
+# ---------------- サイズ/歪みと TCHZ を同時に解放しない ----------------
+
+
+def _peak(doc, i=0) -> str:
+    return doc.histograms[i].phase_terms["P"].peak_type
+
+
+def test_size_strain_freezes_the_tchz_terms_of_the_same_histogram():
+    """``CS_L`` は y/cosθ、``Strain_L`` は x·tanθ と同じ式 — 両方の解放は値を決めない。"""
+    released = _apply({"profile": True, "profile_lorentzian": True}, _tchz_doc(1))
+    assert "!pk" not in _peak(released).replace("!pkz", "")
+    out = _apply({"size_strain": True}, released)
+    for key in "uvwxy":
+        assert f"!pk{key}0" in _peak(out)
+    terms = out.histograms[0].phase_terms["P"]
+    assert terms.size_lorentzian.refine and terms.strain_lorentzian.refine
+
+
+def test_measured_resolution_is_never_released():
+    doc = _tchz_doc(1)
+    doc = doc.with_updates(histograms=(doc.histograms[0].with_updates(fixed_profile=True),))
+    out = _apply({"profile": True, "profile_lorentzian": True}, doc)
+    assert _peak(out) == _peak(doc)
+
+
+def test_size_strain_goes_only_where_the_resolution_is_measured():
+    doc = _tchz_doc(2)
+    first, second = doc.histograms
+    doc = doc.with_updates(histograms=(first, second.with_updates(fixed_profile=True)))
+    out = _apply({"size_strain": True}, _apply({"profile": True}, doc))
+    assert out.histograms[0].phase_terms["P"].size_lorentzian is None
+    assert "!pkw0" not in _peak(out, 0), "広がりを TCHZ が担うヒストグラムを凍結した"
+    assert out.histograms[1].phase_terms["P"].size_lorentzian.refine
+
+
+# ---------------- 共有 ADP ----------------
+
+
+def test_shared_uiso_uses_one_parameter_for_every_atom():
+    out = _apply({"uiso": "shared"})
+    text = out.with_updates(results_path="r.txt").render()
+    assert text.count("prm P_beq_all ") == 1
+    assert text.count("beq =P_beq_all;") == 2
+    assert text.count('"beq\\tP\\t') == 2, "精密化した共有 ADP の出版値が欠けた"
+
+
+def test_individual_uiso_starts_from_the_shared_value():
+    """配らないと CIF の値から始まり、共有段の結果が黙って捨てられる。"""
+    pooled = _apply({"uiso": "shared"}).with_updates(
+        carried_values={"P_beq_all": 2.5, "P_Pb_beq": 9.0, "P_a": 8.1}
+    )
+    out = _apply({"uiso": True}, pooled)
+    assert [s.beq.value for s in out.phases[0].sites] == [2.5, 2.5]
+    assert all(s.beq.refine for s in out.phases[0].sites)
+    assert dict(out.carried_values) == {"P_a": 8.1}
+    assert out.with_updates(results_path="r.txt").render_with_report()[1] == ()
+
+
+def test_shared_uiso_respects_frozen_atoms_and_absorbs_equal_groups():
+    phase = _phase(beq_release_labels=("O",))
+    out = _apply({"uiso": "shared"}, _doc(phase=phase))
+    assert out.phases[0].beq_pool == ("O",)
+    grouped = _apply({"uiso": "shared"}, _doc(phase=_phase(beq_equiv_groups=(("Pb", "O"),))))
+    text = grouped.with_updates(results_path="r.txt").render()
+    assert "P_beq_g0" not in text and "prm P_beq_all " in text
+    back = _apply({"uiso": True}, grouped.with_updates(carried_values={"P_beq_all": 3.0}))
+    assert "prm P_beq_g0 3.0" in back.with_updates(results_path="r.txt").render()
+
+
+def test_shared_uiso_with_every_atom_frozen_releases_nothing():
+    phase = _phase(beq_release_labels=())
+    assert _apply({"uiso": "shared"}, _doc(phase=phase)).phases[0].beq_pool == ()
+
+
+@pytest.mark.parametrize("flag", ["coords", "occupancy"])
+def test_shared_is_only_a_uiso_value(flag):
+    from tsumugin.topas.flags import check_stage_flags
+
+    with pytest.raises(UnsupportedStageFlagError):
+        check_stage_flags(RefinementStage(label="S", flags={flag: "shared"}), 1)
