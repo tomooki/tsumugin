@@ -327,12 +327,13 @@ def test_the_axial_term_is_not_released_when_it_was_measured():
     assert "profile_asymmetry" in _order(build_topas_recipe([_measured()], [_phase()]))
 
 
-def test_heavy_atoms_move_before_the_rest_when_xrays_are_present():
-    """R27。中性子だけなら原子番号は散乱の強さでないので分けない。"""
+def test_heavy_atoms_move_before_the_rest_only_when_every_histogram_is_xray():
+    """R27。中性子では酸素なども強く散乱する — 後回しにすると joint が悪化した (実 PbSO4)。"""
     def coords(*hists):
         return [s.flags["coords"] for s in build_topas_recipe(hists, [_phase()]) if "coords" in s.flags]
 
     assert coords(_hist()) == ["heavy", True]
-    assert coords(_hist(), _cw_neutron(None)) == ["heavy", True]
+    assert coords(_hist(), _hist()) == ["heavy", True]
+    assert coords(_hist(), _cw_neutron(None)) == [True]
     assert coords(_cw_neutron(None)) == [True]
     assert coords(_tof()) == [True]
