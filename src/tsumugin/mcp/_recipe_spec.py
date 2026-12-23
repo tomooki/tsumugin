@@ -116,6 +116,8 @@ def _check_flag_value(label: str, name: str, value: object) -> None:
             return
         if name == "uiso" and value == "shared":
             return  # 全原子で 1 つの ADP (TOPAS 経路。GSAS は engine 入口が拒否する)
+        if name == "coords" and value == "heavy":
+            return  # 重い原子の座標だけ (TOPAS 経路。同上)
         extra = ""
         if isinstance(value, str) and value in _UNIMPLEMENTED_DECLARATIONS:
             extra = (

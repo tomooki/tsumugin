@@ -700,3 +700,84 @@ def test_shared_is_only_a_uiso_value(flag):
 
     with pytest.raises(UnsupportedStageFlagError):
         check_stage_flags(RefinementStage(label="S", flags={flag: "shared"}), 1)
+
+
+# ---------------- 重い元素の座標から先に (R27) ----------------
+
+
+def _released_axes(doc) -> "dict[str, str]":
+    return {
+        s.label: "".join(a for a in "xyz" if getattr(s, a).refine)
+        for p in doc.phases for s in p.sites
+    }
+
+
+def _site(label, element, axes=("x", "y", "z")):
+    return TopasSite(label, element, Param(0.1), Param(0.2), Param(0.3), free_coord_axes=axes)
+
+
+def test_heavy_coords_release_only_atoms_with_at_least_half_the_largest_z():
+    """Ca (20)・P (15) は先、F (9)・O (8) は後。境界は Z_max/2 ちょうどを含む。"""
+    phase = _phase(sites=tuple(
+        _site(x, x) for x in ("Ca", "P", "Ne", "F", "O")
+    ))
+    out = _apply({"coords": "heavy"}, _doc(phase=phase))
+    assert _released_axes(out) == {"Ca": "xyz", "P": "xyz", "Ne": "xyz", "F": "", "O": ""}
+    assert _released_axes(_apply({"coords": True}, out))["O"] == "xyz"
+
+
+def test_heaviest_atom_counts_even_when_symmetry_fixes_it():
+    """自由軸の無い Pb を基準から外すと S や O が「重い元素」に化ける。"""
+    phase = _phase(sites=(_site("Pb", "Pb", ()), _site("S", "S"), _site("O", "O")))
+    out = _apply({"coords": "heavy"}, _doc(phase=phase))
+    assert set(_released_axes(out).values()) == {""}
+
+
+def test_heavy_coords_respect_frozen_atoms_and_keep_shared_positions_together():
+    phase = _phase(
+        sites=(_site("Fe", "Fe"), _site("Al", "Al"), _site("Mn", "Mn"), _site("O", "O")),
+        frozen_coord_labels=("Mn",), position_groups=(("Fe", "O"),),
+    )
+    out = _apply({"coords": "heavy"}, _doc(phase=phase))
+    released = {k for k, v in _released_axes(out).items() if v}
+    assert released == {"Fe", "Al", "O"}, "共有位置の相手を置き去りにした、または凍結を無視した"
+
+
+@pytest.mark.parametrize("flag", ["uiso", "occupancy"])
+def test_heavy_is_only_a_coords_value(flag):
+    from tsumugin.topas.flags import check_stage_flags
+
+    with pytest.raises(UnsupportedStageFlagError):
+        check_stage_flags(RefinementStage(label="S", flags={flag: "heavy"}), 1)
+
+
+@pytest.mark.parametrize(
+    "sites, kept",
+    [
+        ((_site("Pb", "Pb"), _site("O", "O")), True),
+        ((_site("Pb", "Pb", ()), _site("O", "O")), False),  # 重い原子に自由軸が無い
+        ((_site("Si", "Si"), _site("O", "O")), False),  # 全員が重い側 = 次の段と同じ
+    ],
+)
+def test_heavy_stage_is_dropped_when_it_cannot_split_the_atoms(sites, kept):
+    """残すと何も変えない段が「重い元素を先に解いた」という顔で段列に残る。"""
+    from tsumugin.topas.flags import drop_redundant_heavy_coords
+
+    stages = (
+        RefinementStage("a", {"coords": "heavy"}), RefinementStage("b", {"coords": True}),
+    )
+    out = drop_redundant_heavy_coords(stages, (_phase(sites=sites),))
+    assert [s.label for s in out] == (["a", "b"] if kept else ["b"])
+
+
+def test_heavy_stage_is_kept_when_nothing_later_releases_the_coordinates():
+    from tsumugin.topas.flags import drop_redundant_heavy_coords
+
+    phase = _phase(sites=(_site("Si", "Si"), _site("O", "O")))
+    alone = (RefinementStage("a", {"coords": "heavy"}),)
+    assert drop_redundant_heavy_coords(alone, (phase,)) == alone
+    mixed = (
+        RefinementStage("a", {"coords": "heavy", "scale": True}),
+        RefinementStage("b", {"coords": True}),
+    )
+    assert drop_redundant_heavy_coords(mixed, (phase,)) == mixed, "他の解放まで捨てた"
