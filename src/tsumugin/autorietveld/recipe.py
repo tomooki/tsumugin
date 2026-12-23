@@ -501,6 +501,9 @@ def build_recipe(
     # X 線は Lorentzian (X,Y) + Zero を別段階で追加解放する (実験室/放射光は Lorentzian 支配的;
     # U,V,W のみでは実測ピーク形状に合わず高止まり — CaTeO3 実測 43%→13%)。悪化時は本段階ごと
     # revert され U,V,W は保持 (T3/T4 非回帰)。中性子/TOF は engine 側でスキップ。
+    # ⚠ X,Y は size_strain の Size,Mustrain と同じ関数で、両方が残ると和しか決まらない (実測 |ρ|=1)。
+    # それでも両方置くのは、片方を外すと Rwp か validity が悪化するデータがあるため。値は engine が
+    # 「引用できない」と警告する (`microstructure.py`、docs/benchmark/gsas-width-degeneracy)。
     lorentzian_stage = RefinementStage(
         label="profile_lorentzian",
         flags={"profile_lorentzian": True},

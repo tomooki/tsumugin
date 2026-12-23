@@ -33,6 +33,10 @@ source = "各ベンチの索引。個別の由来は各エントリを参照"
 provenance = "public"
 source = "Jana2020 Cookbook Example 02.6 'CaTeO3 cyclic'"
 
+[entries."gsas-width-degeneracy"]
+provenance = "public"
+source = "GSAS-II 公式チュートリアル (fluoroapatite / garnet / PbSO4 / NAC+CaF2) と Jana2020 Cookbook Example 02.6 'CaTeO3 cyclic'"
+
 [entries."fit-then-judge-quasi"]
 provenance = "public"
 source = "fit-then-judge P0 §3.1 (U10) 準 hold-out の事例表の照合スクリプト (出発 CIF = GSAS-II チュートリアル / 参照 = COD)"

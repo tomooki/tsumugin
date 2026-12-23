@@ -134,6 +134,29 @@ def test_cell_strain_reaches_layer_two_output():
 
 
 
+def test_unquotable_size_and_strain_reach_layer_two_next_to_the_values():
+    """③ は `hap_size` だけを見れば引用してしまう — 引用できない理由が同じ返り値に出る。"""
+    from tsumugin.autorietveld.microstructure import WidthHistogram, microstructure_warnings
+    from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
+    from tsumugin.mcp.rietveld_tools import _result_to_dict
+
+    warnings = microstructure_warnings(
+        {"0:0:Size;i": -1.2e16, ":0:X": 0.1}, ((0, "A"),), (WidthHistogram(index=0, hid=0),)
+    )
+    result = AutoRietveldResult(
+        stage_results=(), final_rwp=6.7, final_gof=2.0, refined_cells={},
+        validity=ValidityReport(passed=True, checks=(), warnings=warnings),
+        hap_size={"A": {"hist0": 0.001}}, hap_size_esd={"A": {"hist0": None}},
+    )
+    payload = _result_to_dict(
+        result, AnalysisInput(histograms=(), phases=(), background_coeffs=6, extra_stages=())
+    )
+    json.dumps(payload, allow_nan=False)
+    assert payload["hap_size"] == {"A": {"hist0": 0.001}}
+    text = "\n".join(payload["validity"]["warnings"])
+    assert "和しか決まりません" in text and "感度の外" in text and "instrument_profile" in text
+
+
 def test_series_fixed_values_reach_layer_two_output_in_the_input_shape():
     """代表フレームの値 (ゼロ点・選択配向・サイズ) は ② の出力に**系列の固定値へそのまま渡せる形**で出る (#249)。"""
     from tsumugin.autorietveld.model import (
