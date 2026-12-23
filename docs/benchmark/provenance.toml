@@ -170,3 +170,11 @@ note = """
 追跡するのは生成・精密化スクリプト (calib_admissibility.py) と結果の行 (rows_*.json: 真の wt・推定 wt・esd・結晶子サイズ・ΔBIC・admissibility の理由)。
 パターン・gpx はスクリプトの出力先に再生成する (コミットしない)。実測データは含まない。
 """
+
+[entries."phase-acceptance"]
+provenance = "public"
+source = "CaTeO3 系列 030/180 = Jana2020 Cookbook 02.6、CuCr2O4+CuO 系列 00/26/53 = GSAS-II チュートリアル (parametric sequential)、ZnO+FeS2 / ZnO+CaO = GSAS-II calc-only + Poisson 雑音の合成、偽相の一部は Materials Project の構造"
+note = """
+追跡するのは精密化・判定のスクリプト、README、結果の行 (rows.json: Rwp・分率・ΔBIC などの要約値) だけ。
+パターン・残差・gpx・Materials Project の CIF はスクリプトの出力先に再生成する (コミットしない)。
+"""

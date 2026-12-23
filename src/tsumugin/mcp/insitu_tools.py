@@ -929,7 +929,8 @@ def sequential_rietveld(
         AutoRietveldResult)。JSON 境界越しには渡せない。明示指定時は ``instrument`` より優先する
         (後方互換)。None かつ ``instrument`` も None なら engine 既定 GSAS runner
     :param phase_finder: 新相探索器 (注入可能、既定 MP 駆動)
-    :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``
+    :returns: 系列構造化結果 (`seq_result_to_dict`)。新相の試行は棄却も含めて ``phase_trials`` に、受理の根拠は
+        その ``acceptance`` にある。instrument spec 不正は ``{"error", "error_type"}``
     """
     from ..insitu.engine import check_phase_id_with_cell_layers, run_sequential_rietveld
 
