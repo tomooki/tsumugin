@@ -81,4 +81,17 @@ GSAS-II は保存するときに Size を [0.001, 10] µm へ丸める。丸め�
 サイズ/歪みだけが試料の幅を担うので、警告は出ない。
 
 警告の条件は `src/tsumugin/autorietveld/microstructure.py`、実データの恒久テストは
-`tests/autorietveld/test_microstructure_warnings_gsas.py`。
+`tests/autorietveld/test_microstructure_warnings_gsas.py`
+(公開データ T2 garnet だけを使う)。
+
+## 4. 準 hold-out に触れた記録
+
+T1・T3x・C1・C2 は fit-then-judge の準 hold-out で (`docs/design/fit-then-judge/p0-preregistration.md` §3.1)、
+P0 §3.4 は P2 の完了前にそのファイルを開くことを禁じている (例外は既存経路のゴールデン)。この実測の時点で
+P2 は未完了だった (実行の ledger は 35 事例中 7 件)。**ここの表は規則を確かめる前に測ったもので、例外に当たらない。**
+
+- 回したのは既存経路 (`run_auto_rietveld`) とその段列を変えたものだけで、テンプレート・判定の部品は回していない。
+- P2 で凍結したファイルは変えていない。既定レシピも変えていないので、P2 の基準経路の fit も変わらない
+  (結果の `validity.warnings` に文が増えるだけ)。
+- 判断を T2 だけで見ても結論は同じである: 相関は ±1.0000、X,Y だけにすると 4.33 → 5.04% で validity が落ちる。
+  「X,Y を既定から外さない」根拠だけは C1 に依る。
