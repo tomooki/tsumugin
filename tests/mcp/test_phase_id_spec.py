@@ -74,6 +74,7 @@ _ALL_FIELDS_SPEC: dict[str, object] = {
     # 既定 0.0 (正スコアを要求) と**違う値**を置く — 転送されていなければ既定に戻り fail する。
     # `float | None` なので `null` も通る (ゲート無効) が、ここは転送の検証なので float を使う。
     "min_identify_score": 0.05,
+    "significance_acceptance": True,
 }
 
 #: 期待される PhaseIdConfig (spec と 1:1。`elements` だけ tuple 化される)。

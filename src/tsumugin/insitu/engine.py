@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 from ..reference.model import ReferencePhase
 from ..sequential.changepoint import ChangepointConfig, detect_changepoint
 from ..store.ledger import Ledger
+from .acceptance import significance_of_results
 from ._warmstart import call_runner, runner_accepts_initial_fractions
 from .charge import alkali_fields, plan_frame_constraint
 from .model import (
@@ -375,6 +376,7 @@ def _run_sequential_rietveld(
     # 再探索する (M1: 単調上昇する転移で相を捉えるのに必須)。changepoint 発火は毎回許可する。
     last_search_rwp: float | None = None
 
+    ledger_start = len(ledger.entries)
     ledger.append("m9_seq_start", {"n_frames": n, "initial_phases": [p.phase_name for p in phases]})
 
     for i in range(n):
@@ -514,6 +516,9 @@ def _run_sequential_rietveld(
         warnings=tuple(warnings),
         ledger=ledger,
         gpx_dir=series_ctx.run_dir if series_ctx.enabled else "",
+        phase_trials=tuple(
+            dict(e.payload) for e in ledger.entries[ledger_start:] if e.kind == "m9_phaseid_trial"
+        ),
     )
 
 
@@ -694,34 +699,69 @@ def _model_bic(gof: float, n_obs: int, n_phases: int, base_params: int, per_phas
     return gof * gof * dof + p * math.log(no)
 
 
-def _accept_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_result=None) -> bool:
-    """新相受理判定 (③ 受理閾値): 分率 ∧ 新相セル健全 ∧ (任意) 妥当性 ∧ スコア改善 (bic or 相対 Rwp)。
+def _judge_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_result=None) -> dict:
+    """新相の受理を判定し、**判定の根拠ごと**返す (ledger・`evidence`・② の `phase_trials` が共有する)。
 
-    共通ガード: (1) 新相分率 > frac_min、(2) 新相セル非崩壊、(3) require_validity 時のみ全相妥当性。
-    転移域では旧相のセル急変で全相 validity が fail するが新相追加の是非とは独立なので既定では課さない。
+    共通ガード: 新相の分率 > frac_min ∧ 新相のセルが非崩壊 ∧ (require_validity 時のみ) 全相の妥当性。
+    転移域では旧相のセル急変で全相 validity が fail するが、新相追加の是非とは独立なので既定では課さない。
 
-    スコア基準 (Issue #23 層1): **bic_acceptance (既定)** なら base(N相) vs trial(N+1相) を bic で比較し
-    ``trial_bic < base_bic`` で採用。Rwp はパラメータ増で単調減少し余分な相が常に「改善」に見えるため、
-    bic のパラメータ罰で本当に説明力がある相のみ採る。base_result 不在時は相対 Rwp にフォールバック。
+    改善の判定 (`PhaseIdConfig` の設定で決まる。``criterion`` に入る):
+
+    - ``"rwp_gain"`` (既定): 相対 Rwp 改善 > ``min_rwp_gain``。
+    - ``"significance"``: ``significance_acceptance=True``。上に**加えて**、残差の自己相関を考慮した
+      ΔBIC (`acceptance`) が追加を支持すること。測れなければ棄却する (黙って 1% だけに戻さない)。
+    - ``"bic"``: ``bic_acceptance=True``。点数をそのまま使う bic (自己相関を見ない)。
+
+    どの基準でも有意性は測れる限り記録する (``significance``; 測れなければ None)。既定で判定に使わない
+    理由は設計メモ (docs/design/phase-acceptance-significance)。
     """
+    rejected: list[str] = []
+    if not new_frac > pid.frac_min:
+        rejected.append("fraction")
     new_cell = trial.refined_cells.get(new_name)
-    new_cell_ok = new_cell is not None and min(
-        float(new_cell[0]), float(new_cell[1]), float(new_cell[2])
-    ) > 1.0
-    validity_ok = trial.validity.passed if pid.require_validity else True
-    if not (new_frac > pid.frac_min and new_cell_ok and validity_ok):
-        return False
+    if new_cell is None or not min(float(v) for v in new_cell[:3]) > 1.0:
+        rejected.append("new_cell")
+    if pid.require_validity and not trial.validity.passed:
+        rejected.append("validity")
 
+    gain = (base_rwp - trial_rwp) / base_rwp if base_rwp > 0 else 0.0
+    sig = (
+        significance_of_results(base_result, trial, assumed_params=pid.bic_per_phase_params)
+        if base_result is not None
+        else None
+    )
     if pid.bic_acceptance and base_result is not None:
+        criterion = "bic"
         n_base = max(len(base_result.phase_fractions), len(base_result.refined_cells), 1)
         base_bic = _model_bic(base_result.final_gof, base_result.n_obs, n_base,
                               pid.bic_base_params, pid.bic_per_phase_params)
         trial_bic = _model_bic(trial.final_gof, trial.n_obs, n_base + 1,
                                pid.bic_base_params, pid.bic_per_phase_params)
-        return trial_bic < base_bic - 1e-9
+        if not trial_bic < base_bic - 1e-9:
+            rejected.append("bic")
+    else:
+        criterion = "significance" if pid.significance_acceptance else "rwp_gain"
+        if not gain > pid.min_rwp_gain:
+            rejected.append("rwp_gain")
+        if pid.significance_acceptance:
+            if sig is None:
+                rejected.append("significance_unavailable")
+            elif not sig.significant:
+                rejected.append("not_significant")
+    return {
+        "accepted": not rejected,
+        "criterion": criterion,
+        "rejected_by": rejected,
+        "rwp_gain": finite_or_none(gain),
+        "significance": None if sig is None else sig.to_dict(),
+    }
 
-    rwp_gain = (base_rwp - trial_rwp) / base_rwp if base_rwp > 0 else 0.0
-    return rwp_gain > pid.min_rwp_gain
+
+def _accept_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_result=None) -> bool:
+    """`_judge_new_phase` の可否だけ。"""
+    return bool(
+        _judge_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_result)["accepted"]
+    )
 
 
 def _try_add_phase(
@@ -730,8 +770,8 @@ def _try_add_phase(
 ) -> "tuple[AutoRietveldResult, PhaseAppearance | None, str | None]":
     """新相候補を同定・追加して再精密化し、受理基準を満たす**最良候補**を採用する (可逆・提案≠適用)。
 
-    受理基準 (③ 受理閾値, 過剰適合ガード): (1) 新相の相分率 > frac_min ∧ (2) Rwp が**相対**で
-    min_rwp_gain 超改善 ∧ (3) 新相セルが健全 (非崩壊) ∧ (4) require_validity 時のみ全相妥当性。
+    受理基準 (③ 受理閾値, 過剰適合ガード): (1) 新相の相分率 > frac_min ∧ (2) 改善の基準
+    (`_judge_new_phase`; 既定は相対 Rwp > min_rwp_gain) ∧ (3) 新相セルが健全 (非崩壊) ∧ (4) require_validity 時のみ全相妥当性。
     **旧相ドリフトの妥当性 fail で新相を巻き添え棄却しない** (転移域では旧相 alpha のセルが急変し
     valid=False になるが、それは delta 追加の是非とは無関係; 実データで frame 150 の delta 受理を確認)。
     junk 候補は Rwp が下がらず (frame 90 の O₂: Rwp 悪化) 弾かれる。**同定スコアゲート
@@ -822,8 +862,9 @@ def _try_add_phase(
             continue
         trial_rwp = float(trial.final_rwp)
         new_frac = float(trial.phase_fractions.get(cand_spec.phase_name, 0.0))
-        accepted = _accept_new_phase(trial, cand_spec.phase_name, base_rwp, trial_rwp,
-                                     new_frac, pid, base_result)
+        acceptance = _judge_new_phase(trial, cand_spec.phase_name, base_rwp, trial_rwp,
+                                      new_frac, pid, base_result)
+        accepted = acceptance["accepted"]
         ledger.append(
             "m9_phaseid_trial",
             {
@@ -831,6 +872,7 @@ def _try_add_phase(
                 "phase_id": str(meta.get("phase_id", "")),
                 "rwp_before": base_rwp, "rwp_after": trial_rwp,
                 "fraction": new_frac, "accepted": bool(accepted),
+                "acceptance": acceptance,
                 # 【棄却の切り分け (Issue #20 続き)】: 相分率 ~0 で棄却された候補が「残差を説明
                 #   できない相」なのか「セルがずれていて説明**できなかった**相」なのかは、
                 #   rwp/fraction だけでは区別できない。物質化時の等方 strain と異方セル補正の
@@ -845,7 +887,7 @@ def _try_add_phase(
         )
         # 受理基準を満たす中で最小 Rwp の候補を保持する (Dara 順でなく Rietveld フィットで選ぶ)。
         if accepted and (best is None or trial_rwp < float(best[0].final_rwp)):
-            best = (trial, cand_spec, meta)
+            best = (trial, cand_spec, {**meta, "acceptance": acceptance})
 
     refused_warn = (
         f"frame {frame_idx}: 候補 {refused} は原子ラベルが重複して精密化できず棄却"

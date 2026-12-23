@@ -371,6 +371,7 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 | `require_full_element_system` | `true` | 候補を**全元素系**の相に限定する化学ガード。副生成物 (二元分解相等) を許すときだけ `false` |
 | `require_validity` | `false` | 受理に全相の物理妥当性を要求。**転移域では旧相のセルが急変して fail し新相を巻き添えで弾く**ので既定 off。安定域だけを解くなら `true` |
 | `min_rwp_gain` | 0.01 | 受理に要する**相対** Rwp 改善 (1%)。junk 候補が通るなら上げる |
+| `significance_acceptance` | `false` | 上に**加えて**、残差の自己相関を考慮した有意性も要求する。偽相の自動追加を止めたいときだけ `true`。**真の少数相も落とす** (手順 3 の「受理の根拠」) ので、`true` にしたら棄却された候補を必ず読む |
 | `snr_trigger` | 20.0 | 残差 S/N の探索発火閾値。**データセット固有** — 純単相の残差でも未モデル分で ~17σ 出る系があった。常時発火するなら上げる (0 で無効) |
 | `max_new_phases` | 0 (無制限) | 想定相数が厳密に既知で探索を打ち切りたいときだけ |
 | `warm_start_known_phases` | `true` | 現行相を**精密化格子で**残差から先に減算してから新相を探す。少数新相の検出感度が上がる |
@@ -395,6 +396,25 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 第一容疑にする (MP(DFT) は軸別に数 % ずれ、Rietveld の収束半径 ~2% を超えると追えない)。
 補正は必ず残差に対して行う — 生パターンへ整合させると FoM が支配相のピークに占められ、
 少数相のセルはむしろ悪化する (実測 CaTeO3 delta: 最大軸誤差 3.4%→4.2%)。
+
+**受理の根拠を読む**。自動追加は Rwp が相対 1% 下がれば通るので、主相が合っていないフレームでは偽相も通る
+(実測 CaTeO3 180: 実在しない Ca3TeO6 が Rwp を 18.7% 下げた)。試行した候補の全件が **`phase_trials`** に
+**棄却も含めて**返る。受理した相の根拠は `appearances[].evidence.acceptance` と同じもの:
+
+- `acceptance.significance.significant = false` なのに `accepted = true` → **偽相を疑う**。
+  化学 (元素・温度・既知の反応) と、前後のフレームで相分率が滑らかに続くかを確かめてから採る。
+  `delta_bic` は負が「追加を支持」
+- 逆に `significant = false` は「相が無い」証拠ではない。セルが数 % ずれた真の相も、主相の鋭い線が合っていない
+  パターンの 1–2 wt% の相も false になる (実測 CuO)。`rwp_gain` が大きいのに false なら、まずセルのずれを疑う
+  (`prealign_basis`)
+- `significant = true` も「その相である」証拠ではない。別の相でも残差を鋭く説明すれば true になる
+- `significance.trial_fit_worse = true` → 相の有無ではなく**試行の精密化が失敗している** (相を足したのに合い方が
+  悪くなった)。少数相のセルの段が崩れたことが多いので、`auto_freeze_minor_cells` (例 0.2) を付けて回し直す
+- `rejected_by` は棄却の理由 (`fraction` / `new_cell` / `validity` / `rwp_gain` / `not_significant` /
+  `significance_unavailable` = 残差が無く測れない / `bic`)。`significance` が `null` なら測れていない
+
+`phase_trials` に候補が無いなら、試行の前に落ちている (`min_identify_score` の足切りなど)。この欄は
+`sequential_rietveld` だけが返す (`anchored_sequential` は候補を試行しない)。
 
 ### 3′. **転移を含む operando は `anchored_sequential` を既定にする** (M10)
 
@@ -743,6 +763,7 @@ scale/wt_frac/wt_frac_esd) + **`gpx_path`** (そのフレームの fit) — `sca
 **なぜ受理基準で自動採用が許されるか**: 相追加は「未指数ピークを説明し ∧ 相分率が有意 ∧ 全体 Rwp を
 改善し ∧ 妥当性を壊さない」ときのみ受理し、外れれば可逆に棄却される (提案≠適用)。ただし化学的に
 不自然な相 (元素系外・準安定すぎ) は ③ が退けるべき — 受理基準は残差の説明力しか見ないため。
+受理されていても `acceptance.significance.significant = false` の相は、そのまま採らずに確かめる (手順 3)。
 
 **なぜ相集合の完全性は受理基準で担保できないか**: 受理基準は「**追加された相が残差を説明するか**」
 しか見ない。本解析の失敗は相が追加された誤りではなく**相が欠けている誤り**であり、欠落相は

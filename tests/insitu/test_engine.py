@@ -1797,3 +1797,105 @@ def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
             PhaseSpec(structure_path="Al.cif", phase_name="Al")], None)
     assert captured["histograms"][0].geometry is Geometry.DEBYE_SCHERRER
     assert captured["histograms"][0].radiation is Radiation.XRAY_LAB
+
+
+# ---------------------------------------------------------------------------
+# 受理の有意性 (残差の自己相関を考慮した ΔBIC) — 固定 1% と判定が食い違う両方向
+# ---------------------------------------------------------------------------
+
+_ALPHA_CELL = {"alpha": (14.8, 6.8, 8.0, 90, 90, 90)}
+_TWO_CELLS = {**_ALPHA_CELL, "new_x": (5.0, 5.0, 5.0, 90, 90, 90)}
+
+
+def _residual_pair(case):
+    """(追加前の残差, 追加後の残差, x, σ)。minor = 真の少数相 / smooth = 偽相が滑らかな合わせ残しを吸う。"""
+    import numpy as np
+
+    rng = np.random.default_rng(11)
+    x = np.arange(5.0, 65.0, 0.004)
+    sigma = np.full(x.size, 10.0)
+    noise = rng.normal(scale=10.0, size=x.size)
+    if case == "minor":
+        lines = sum(11.0 * np.exp(-0.5 * ((x - c) / 0.05) ** 2) for c in (22, 31, 38, 44, 52, 61))
+        return noise + lines, noise, x, sigma
+    wave = 60.0 * np.sin(2 * np.pi * x / 25.0)
+    return noise + wave, noise + 0.95 * wave, x, sigma
+
+
+def _fit_pair(case):
+    import numpy as np
+
+    r0, r1, x, s = _residual_pair(case)
+    rwp0 = 20.0
+    rwp1 = rwp0 * float(np.sqrt(np.sum(r1**2) / np.sum(r0**2)))
+    base = _result(rwp0, _ALPHA_CELL, {"alpha": 1.0}, residual=(x, r0, s), n_obs=x.size)
+    trial = _result(rwp1, _TWO_CELLS, {"alpha": 0.9, "new_x": 0.1}, residual=(x, r1, s), n_obs=x.size)
+    return base, trial
+
+
+@pytest.mark.parametrize(("case", "significant"), [("minor", True), ("smooth", False)])
+def test_significance_disagrees_with_fixed_one_percent_both_ways(case, significant):
+    """★真の少数相 (改善 <1%) を支持し、偽相 (改善 >1%) を支持しない。固定 1% はどちらも逆に答える。"""
+    from tsumugin.insitu.engine import _judge_new_phase
+
+    base, trial = _fit_pair(case)
+    args = (trial, "new_x", base.final_rwp, trial.final_rwp, 0.1)
+    default = _judge_new_phase(*args, PhaseIdConfig(elements=("Ca",)), base)
+    assert default["criterion"] == "rwp_gain" and default["accepted"] is not significant, default
+    assert default["significance"]["significant"] is significant  # 判定に使わなくても観測値は残る
+
+    strict = _judge_new_phase(
+        *args, PhaseIdConfig(elements=("Ca",), significance_acceptance=True, min_rwp_gain=0.0), base
+    )
+    assert strict["criterion"] == "significance" and strict["accepted"] is significant, strict
+    assert strict["rejected_by"] == ([] if significant else ["not_significant"])
+
+
+def test_significance_is_required_on_top_of_min_rwp_gain():
+    """有意性を要求しても min_rwp_gain は黙って無視されない。"""
+    from tsumugin.insitu.engine import _judge_new_phase
+
+    base, trial = _fit_pair("minor")
+    got = _judge_new_phase(trial, "new_x", base.final_rwp, trial.final_rwp, 0.1,
+                           PhaseIdConfig(elements=("Ca",), significance_acceptance=True), base)
+    assert got["rejected_by"] == ["rwp_gain"] and got["significance"]["significant"] is True
+
+
+def test_unmeasurable_significance_is_none_and_does_not_pass_when_required():
+    """残差が無ければ None と報告する。有意性を要求していれば 1% だけの判定に黙って戻さず棄却する。"""
+    from tsumugin.insitu.engine import _judge_new_phase
+
+    base = _result(20.0, _ALPHA_CELL, {"alpha": 1.0})
+    trial = _result(19.7, _TWO_CELLS, {"alpha": 0.9, "new_x": 0.1})
+    args = (trial, "new_x", 20.0, 19.7, 0.1)
+    got = _judge_new_phase(*args, PhaseIdConfig(elements=("Ca",)), base)
+    assert (got["significance"], got["accepted"]) == (None, True)
+    strict = PhaseIdConfig(elements=("Ca",), significance_acceptance=True)
+    assert _judge_new_phase(*args, strict, base)["rejected_by"] == ["significance_unavailable"]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_series_reports_the_trial_with_its_acceptance(required):
+    """既定は偽相 (改善 >1%) を採るが「有意でない」と載せる。要求すれば棄却し、理由ごと残る。"""
+    alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
+    cand = PhaseSpec(structure_path="x.cif", phase_name="new_x")
+    base, trial = _fit_pair("smooth")
+
+    def runner(frame, phases, initial_cells):
+        if len(phases) > 1:
+            return trial
+        return _result(9.0, _ALPHA_CELL, {"alpha": 1.0}) if frame.axis_value < 340 else base
+
+    def finder(frame, elements, exclude, workdir, known_phases=()):
+        return [(cand, {"source": "mp", "formula": "X"})]
+
+    pid = PhaseIdConfig(elements=("Ca",), significance_acceptance=required)
+    res = run_sequential_rietveld(_frames(3), [alpha], runner=runner, phase_finder=finder,
+                                  config=SequentialConfig(phase_id=pid))
+    assert len(res.phase_trials) == 1
+    acceptance = res.phase_trials[0]["acceptance"]
+    assert acceptance["accepted"] is not required
+    assert acceptance["significance"]["significant"] is False
+    assert len(res.appearances) == (0 if required else 1)
+    if not required:
+        assert res.appearances[0].evidence["acceptance"] == acceptance
