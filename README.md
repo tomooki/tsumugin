@@ -360,6 +360,9 @@ is not endorsed by any of them.
 
 [BSD 3-Clause](LICENSE) — Copyright © 2026 Tomooki Hosaka.
 
+The plugin bundles three workflow documents from [TopasAId](https://github.com/johnsoevans/topasaid) (MIT); see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 Note on optional dependencies: Tsumugin itself contains no copyleft code, and every optional backend
 is a lazy import that you install separately. One of them, `galvani` (BioLogic `.mpr` reader, in the
 `echem` extra), is **GPLv3**. Using it from your own installation is unaffected by this, but if you
