@@ -281,6 +281,8 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
             }
             for a in result.appearances
         ],
+        # 試行精密化まで進んだ候補の全件 (**棄却された相も**)。`acceptance.rejected_by` が棄却の理由。
+        "phase_trials": [_jsonable(t) for t in result.phase_trials],
         "warnings": list(result.warnings),
         # 系列全体の成果物置き場 (索引 manifest.jsonl がここにある)。"" = 保存無効。
         "gpx_dir": str(result.gpx_dir),
@@ -293,6 +295,10 @@ def _jsonable(v: object) -> object:
         return finite_or_none(v)
     if isinstance(v, (str, int, bool)) or v is None:
         return v
+    if isinstance(v, Mapping):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
     return str(v)
 
 
@@ -815,6 +821,8 @@ def sequential_rietveld(
           少数相フレームでは prealign が支配相のピークにロックして誤セルを返すことがある —
           そのときの唯一の escape hatch (Issue #20)
         - ``rerank_top_k``: 上位 K 候補を異方格子整合で再スコア (既定 5, 0 で無効)
+        - ``significance_acceptance``: ``min_rwp_gain`` に**加えて**、残差の自己相関を考慮した有意性も
+          要求するか (既定 False = 観測値として返すだけ)。真の少数相も落とすことがある
         - ``min_rwp_gain``: 新相受理に要する**相対** Rwp 改善 (既定 0.01 = 1%)
         - ``require_validity`` / ``require_full_element_system``: 受理の物理・化学ガード
           (既定 False / True)
