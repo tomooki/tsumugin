@@ -334,6 +334,29 @@ def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:
             raise InvalidPhaseSpecError(f"段 {st.label!r} のフラグ値: " + " / ".join(problems))
 
 
+def refuse_topas_only_flag_values(stages: Sequence[RefinementStage]) -> None:
+    """TOPAS 経路だけが読む段フラグの値を、GSAS の精密化の前に止める。
+
+    ``uiso: "shared"`` は GSAS では段の中で例外になり「その段だけ revert」に見え、``profile`` の
+    写像はヒストグラム番号をパラメータ名として読む — どちらも頼んだ手順にならない。
+
+    :raises InvalidPhaseSpecError: 上記の値を含む段があるとき
+    """
+    for st in stages:
+        problems = []
+        if st.flags.get("uiso") == "shared":
+            problems.append('uiso="shared" (全原子で 1 つの ADP)')
+        if isinstance(st.flags.get("profile"), Mapping):
+            problems.append("profile の写像 (ヒストグラム別の解放)")
+        if "restrict_d_min" in st.flags:
+            problems.append("restrict_d_min (その段だけのフィット範囲)")
+        if problems:
+            raise InvalidPhaseSpecError(
+                f"段 {st.label!r} の {' / '.join(problems)} は TOPAS 経路だけが読めます。"
+                "backend='topas' を使うか、true / 係数名の列で指定してください"
+            )
+
+
 def _finalize(
     stages: Sequence[RefinementStage], histograms: Sequence[HistogramSpec]
 ) -> tuple[RefinementStage, ...]:
@@ -717,7 +740,7 @@ def build_serious_recipe(
     例 ``("shared", "by_element", "individual")`` で「全原子 1 変数 → 元素ごと → 個別」。
     None (既定) なら従来の 1 段 (個別) のまま = 非回帰。
 
-    **engine 側の契約 (REQ-SAR-305, 未実装)**: ``uiso`` の値が ``"shared"`` なら全原子の Uiso を、
+    **engine 側の契約 (REQ-SAR-305; ``"shared"`` は TOPAS 経路だけ実装済み)**: ``uiso`` の値が ``"shared"`` なら全原子の Uiso を、
     ``"by_element"`` なら同一元素の Uiso を `add_EquivConstr` で等値にしてから解放する。
     より緩い tier へ進む段では**前段の等値拘束を外す**こと (残ると緩和にならない)。
     ⚠ restraint (ソフト拘束) では代用できない (`UISO_TIERS` の注記参照)。

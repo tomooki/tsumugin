@@ -31,7 +31,7 @@ from typing import Mapping, Sequence
 
 from ..autorietveld.model import AXIAL_PROFILE_KEY, PhaseSpec
 from .inp import PhaseHistogramTerms, TopasDocument
-from .instrument import tchz_to_gsas_cw_profile
+from .instrument import gsas_cw_profile_to_tchz, tchz_to_gsas_cw_profile
 from .parse import _NUM, named_refined_esds_from_out
 
 __all__ = [
@@ -42,6 +42,7 @@ __all__ = [
     "is_fixed_zero_line",
     "profile_maps",
     "source_symops",
+    "width_size_bounds_nm",
     "with_pattern_outputs",
 ]
 
@@ -312,6 +313,45 @@ def profile_maps(
         refined_rows.append({k: free for k, (_, free, _) in entries.items()})
         esd_rows.append({k: err for k, (_, _, err) in entries.items()})
     return tuple(profiles), tuple(refined_rows), tuple(esd_rows), per_phase
+
+
+def width_size_bounds_nm(
+    phase_profile: "Mapping[str, Mapping[str, Mapping[str, float]]]",
+    spans: "Sequence[tuple[float, float] | None]",
+    wavelengths: "Sequence[float | None]",
+) -> "dict[str, dict[str, float]]":
+    """相名 → ``"h<索引>"`` → **幅を全部サイズのせいにしたとき**の結晶子サイズ [nm] = 真の値の下限。
+
+    装置と歪みの広がりを引いていないので、結晶子サイズとして引用する量ではない。「幅が数 nm 相当」
+    = 背景の山を吸った相を見つけるため (`insitu.anchor.admissibility`) に使う: 既定の段列は
+    サイズを解かない (TCHZ と縮退する) ので、これが無いとその検査に入力が無い。測定範囲の
+    数点で幅を見て最大を採る (どの角度の値も下限なので、最大が最も締まった下限)。
+    """
+    out: dict[str, dict[str, float]] = {}
+    for name, per_hist in phase_profile.items():
+        for key, profile in per_hist.items():
+            index = int(key[1:])
+            span, wavelength = spans[index], wavelengths[index]
+            if span is None or wavelength is None:
+                continue
+            tchz = gsas_cw_profile_to_tchz(profile)
+            best = 0.0
+            for step in range(5):
+                theta = math.radians((span[0] + (span[1] - span[0]) * step / 4) / 2)
+                if not 0.0 < theta < math.pi / 2:
+                    continue
+                tan, cos = math.tan(theta), math.cos(theta)
+                gauss2 = abs(
+                    tchz.get("u", 0.0) * tan * tan + tchz.get("v", 0.0) * tan + tchz.get("w", 0.0)
+                )
+                lorentz = abs(tchz.get("x", 0.0) * tan + tchz.get("y", 0.0) / cos)
+                fwhm = 0.5346 * lorentz + math.sqrt(0.2166 * lorentz**2 + gauss2)
+                if fwhm > 0.0:
+                    # ``CS_L`` と同じ定義 (形状因子 1): 幅 [rad] = λ / (L·cosθ)
+                    best = max(best, 0.1 * wavelength / (math.radians(fwhm) * cos))
+            if best > 0.0:
+                out.setdefault(name, {})[key] = best
+    return out
 
 
 # ---------------------------------------------------------------- 精密化後の構造 (CIF)

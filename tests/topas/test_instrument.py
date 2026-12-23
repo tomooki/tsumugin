@@ -816,3 +816,71 @@ def test_tof_peak_type_skips_alpha_beta_when_difc_is_missing():
     )
     assert "TOF_Exponential" not in line
     assert "pv_fwhm" in line
+
+
+# ---------------- 実測の装置分解能 (HistogramSpec.instrument_profile) ----------------
+
+
+def _converted_with(tmp_path, synthetic_data, values, **kw):
+    from dataclasses import replace
+
+    from tsumugin.autorietveld.model import Geometry, HistogramSpec, InstrumentProfile, Radiation
+    from tsumugin.topas.instrument import histogram_to_topas
+
+    data, prm = synthetic_data
+    spec = replace(
+        HistogramSpec(
+            data_path=str(data), instrument_path=str(prm), radiation=Radiation.XRAY_LAB,
+            geometry=Geometry.BRAGG_BRENTANO, data_format="XYE",
+        ),
+        instrument_profile=InstrumentProfile(values=values), **kw,
+    )
+    return histogram_to_topas(spec, workdir=tmp_path, seed_profile=False)
+
+
+def test_measured_resolution_fixes_every_width_term(tmp_path, synthetic_data):
+    """値の無い項は 0。汎用初期値 (y = 0.03) を混ぜると装置でない幅を固定する。"""
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Y": 3.0})
+    assert hist.fixed_profile
+    assert hist.profile_seed["w"] == pytest.approx(10.0 * inst.GSAS_SIGMA_TO_TCHZ)
+    assert hist.profile_seed["x"] == pytest.approx(0.03)  # GSAS の Y → TOPAS の x
+    assert hist.profile_seed["y"] == 0.0 and hist.profile_seed["u"] == 0.0
+
+
+def test_measured_zero_is_the_starting_zero(tmp_path, synthetic_data):
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Zero": 0.031})
+    assert any(line.startswith("prm !ze0 0.031 ") for line in hist.preamble)
+
+
+def test_measured_resolution_without_any_width_is_refused(tmp_path, synthetic_data):
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="instrument_profile"):
+        _converted_with(tmp_path, synthetic_data, {"Zero": 0.01, "SH/L": 0.02})
+
+
+def test_a_measured_axial_length_is_fixed_and_never_released(tmp_path, synthetic_data):
+    """R9: 軸発散も装置の値。動かすと試料の広がりを低角の非対称で説明し始める。"""
+    from tsumugin.autorietveld.model import RefinementStage
+    from tsumugin.topas.flags import apply_stage
+
+    from .test_flags import _tchz_doc
+
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Simple_Axial_Model": 7.5})
+    assert hist.fixed_axial and "Simple_Axial_Model(!axial_h0, 7.5)" in hist.preamble
+    doc = _tchz_doc(1).with_updates(histograms=(hist,))
+    released = apply_stage(doc, RefinementStage("S", {"profile_asymmetry": True}))
+    assert "Simple_Axial_Model(!axial_h0, 7.5)" in released.histograms[0].preamble
+
+
+def test_gsas_sh_l_does_not_fix_the_axial_length(tmp_path, synthetic_data):
+    hist = _converted_with(tmp_path, synthetic_data, {"W": 10.0, "SH/L": 0.02})
+    assert not hist.fixed_axial and not any("Axial" in line for line in hist.preamble)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+def test_a_measured_axial_length_must_be_positive(tmp_path, synthetic_data, bad):
+    from tsumugin.errors import TopasInputError
+
+    with pytest.raises(TopasInputError, match="Simple_Axial_Model"):
+        _converted_with(tmp_path, synthetic_data, {"W": 10.0, "Simple_Axial_Model": bad})
