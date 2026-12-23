@@ -186,6 +186,11 @@ result = run_auto_rietveld([hx, ht1, ht2], phases)
     `gate:size_clamp` で revert)。修正前の GSAS T4 12.76% は保存 gpx に存在しない状態の値だった
     (再評価 27.4%)。`size_pinned` の Size と、負の等方 Mustrain (validity 警告) は**物理値として報告しない**。
 
+**TOPAS の既定の段列と最終検査 (2026-12-22)**: 低角 (d ≥ 1.34 Å) だけで合わせてから全域へ広げる
+(`full_range` 段で Rwp が上がるのは正常)。結晶子サイズ・微小歪みは `instrument_profile` を与えたとき
+だけ段が出る — 無い解析の値は引用しない。`final_checks.pawley.gap` が小さいのに Rwp が高ければ構造でなく
+背景・ピーク形状・欠けた相を疑う。読み方の詳細は `analyze` skill の「TOPAS の既定の段列」。
+
 **TOPAS の精密化後の値 (#294)**: `auto_rietveld(backend="topas")` の結果は、精密化後の構造を
 `exported_cifs[相]` (CIF)、装置プロファイルを `hist_profile[i]` (`U,V,W,X,Y` は GSAS の語彙と単位・
 `Zero`・軸発散 `Simple_Axial_Model` [mm]; 相ごとに違えば `phase_profile`)、計算パターンを

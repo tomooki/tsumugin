@@ -497,3 +497,21 @@ def test_layer_two_tools_forward_an_unspecified_seed_profile_as_none(monkeypatch
     out = getattr(tools, tool)(*args, backend="topas")
     assert out.get("error") == "stop after capturing", out
     assert seen["seed_profile"] is None
+
+
+def test_final_checks_run_by_default_on_topas_and_can_be_turned_off():
+    """runner はレシピを自分で組むので、エンジンの既定に任せると ② からは一度も回らない。"""
+    assert _captured_engine_kwargs("topas")["final_checks"] is True
+    assert _captured_engine_kwargs("topas", final_checks=False)["final_checks"] is False
+    assert "final_checks" not in _captured_engine_kwargs("gsasii")
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_final_checks_on_gsas_is_an_error(value):
+    out = auto_rietveld([], [], final_checks=value)
+    assert "final_checks" in out["error"]
+
+
+def test_final_checks_with_search_is_refused():
+    out = auto_rietveld([], [], final_checks=True, search=["polish"])
+    assert "final_checks" in out["error"]

@@ -79,11 +79,11 @@ The strongest available check is whether two independent implementations land on
 
 | Dataset | GSAS-II | TOPAS | Pass criterion |
 |---|---|---|---|
-| Fluoroapatite | 9.83 % | **10.45 %** | ≤ 12 % ✅ |
+| Fluoroapatite | 9.83 % | **10.78 %** | ≤ 12 % ✅ |
 | Y–Fe garnet | 4.33 % | **5.54 %** | ≤ 6.5 % ✅ |
-| PbSO₄ (X-ray only) | 11.0 % | **8.11 %** | — ✅ |
-| PbSO₄ joint | 6.66 % | 8.29 % | ≤ 8 % ⚠️ |
-| NAC + CaF₂ | ~12.8 % | 30.9 % | ≤ 15 % ❌ |
+| PbSO₄ (X-ray only) | 11.0 % | **8.55 %** | — ✅ |
+| PbSO₄ joint | 6.66 % | **7.53 %** | ≤ 8 % ✅ |
+| NAC + CaF₂ | ~12.8 % | **9.59 %** | ≤ 15 % ✅ (R-factor only: both engines give a negative U_iso for CaF₂) |
 
 For the garnet, both engines independently refine the octahedral site to Fe ≈ 0.58 / Al ≈ 0.42; both
 give the same PbSO₄ cell to four decimals. Details — including the seven TOPAS-side defects this
@@ -317,8 +317,8 @@ CI** (neither is redistributable), so run `-m gsas` and `-m topas` locally befor
 Stated plainly, because a benchmark table without them is misleading:
 
 - **TOF multi-phase refinement is not competitive yet.** NAC + CaF₂ reaches ~12.8 % (GSAS-II) against
-  a 6.83 % published value, and 30.9 % on the TOPAS backend. TOF peak-shape modelling is the limiting
-  factor.
+  a 6.83 % published value and 9.6 % on the TOPAS backend, and both engines refine a non-physical
+  (negative) U_iso for CaF₂.
 - **The TOPAS backend cannot use real CIFs in the hypothesis-search layer.** It refuses such input
   rather than silently substituting a simplified structure; real-structure work goes through
   `auto_rietveld(backend="topas")` instead.

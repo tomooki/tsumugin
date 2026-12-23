@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "TopasRecords",
     "background_values_from_out",
+    "correlations_from_out",
     "limit_hits_from_out",
     "named_refined_esds_from_out",
     "named_refined_values_from_out",
@@ -160,6 +161,40 @@ def _parameter_text(out_text: str) -> str:
     """``.out`` のうちパラメータが書かれた部分 (末尾の相関行列 ``C_matrix_normalized`` を除く)。"""
     head, _, _ = out_text.partition("C_matrix_normalized")
     return head
+
+
+_CORRELATION_ROW = re.compile(r"^(\S+)\s+(\d+):(.*)$")
+_CORRELATION_WIDTH = 4
+
+
+def correlations_from_out(
+    out_text: str, *, threshold: int = 90
+) -> "tuple[tuple[str, str, int], ...]":
+    """``C_matrix_normalized`` から |相関| ≥ ``threshold`` [%] の対 ``(名前, 名前, 相関)`` を返す。
+
+    列は**固定幅 4 桁** — 負の 3 桁 (``-100``) は隣とくっつく (``-79-100``) ので空白で分けない。
+    行列が無い (``do_errors`` なし)・行の数と列の数が合わない (書式が違う) ときは空 — 半端に
+    読んだ相関を返さない。
+    """
+    _, _, tail = out_text.partition("C_matrix_normalized")
+    rows = [m for line in tail.splitlines() if (m := _CORRELATION_ROW.match(line.strip()))]
+    names = [m.group(1) for m in rows]
+    pairs = []
+    for i, match in enumerate(rows):
+        cells = match.group(3).rstrip()
+        # 行番号の ``:`` の後に区切りの空白が 1 つ入るので、右端から数える。
+        width = _CORRELATION_WIDTH * len(rows)
+        if len(cells) < width or cells[:-width].strip():
+            return ()
+        cells = cells[-width:]
+        for j in range(i):
+            try:
+                value = int(cells[_CORRELATION_WIDTH * j : _CORRELATION_WIDTH * (j + 1)])
+            except ValueError:
+                return ()
+            if abs(value) >= threshold:
+                pairs.append((names[j], names[i], value))
+    return tuple(pairs)
 
 
 def named_refined_values_from_out(out_text: str) -> dict[str, float]:

@@ -297,3 +297,32 @@ def test_named_refined_values_do_not_reach_across_line_breaks():
     from tsumugin.topas.parse import named_refined_values_from_out
 
     assert named_refined_values_from_out("   lam\n   -0.5`_0.1\n") == {}
+
+
+# ---------------- 相関行列 ----------------
+
+_MATRIX = """
+C_matrix_normalized
+{
+                             1   2   3
+P_O_occ                  1:  100 -93-100
+P_O_beq                  2:  -93 100  12
+ze0                      3: -100  12 100
+}
+"""
+
+
+def test_correlations_are_read_from_the_fixed_width_columns():
+    """負の 3 桁は隣とくっつく (``-93-100``) — 空白で分けると列がずれる。"""
+    from tsumugin.topas.parse import correlations_from_out
+
+    assert correlations_from_out("r_wp 1\n" + _MATRIX, threshold=90) == (
+        ("P_O_occ", "P_O_beq", -93), ("P_O_occ", "ze0", -100),
+    )
+
+
+def test_a_matrix_that_does_not_line_up_gives_no_correlations():
+    from tsumugin.topas.parse import correlations_from_out
+
+    assert correlations_from_out(_MATRIX.replace(" -93-100", " -93"), threshold=90) == ()
+    assert correlations_from_out("r_wp 1\n", threshold=90) == ()

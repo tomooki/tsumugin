@@ -85,6 +85,7 @@ from .blas import blas_thread_report, with_blas_threads
 from .recipe import (
     build_recipe,
     check_flag_false_values,
+    refuse_topas_only_flag_values,
     check_phase_scoped_flags,
     validate_correlation_groups,
 )
@@ -2908,6 +2909,7 @@ def run_auto_rietveld(
     refuse_polar_origin_with_ranked_coords(phases, stages)
     check_phase_scoped_flags(stages, phases)
     check_flag_false_values(stages)
+    refuse_topas_only_flag_values(stages)
     refused = [
         st.label for st in stages
         if "cell_displacement" in st.flags

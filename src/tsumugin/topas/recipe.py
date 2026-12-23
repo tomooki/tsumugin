@@ -10,8 +10,24 @@ TOPAS はそうではない。TOPAS の ``TCHZ_Peak_Type`` は装置ファイル
 42.7 → 50.7 と悪化して revert され、最終 23.6% で頭打ちになる。プロファイルを先に解放すると
 同じデータで 12% 台まで落ちる。
 
-したがって TOPAS の既定順序は **背景/スケール → プロファイル → 格子 → 構造** とする。
-これはバックエンドの出自の違いに由来する**実質的な差**であり、レシピを共有できない箇所である
+したがって TOPAS の既定順序は **背景/スケール → ピーク幅 → 格子 → ピーク形状 → 構造 → 残りの幅の項**
+とする。**単純な形から始めて最後に戻す** (2026-12-22; TopasAId の Rietveld 規則 R6-R8・R15・
+R25・R30 を実データで検証して採用):
+
+- X 線の Gaussian は最初 ``w`` (定数) だけ。``u``/``v`` は構造が合ってから戻す。最初から 3 項を
+  解くと、幅² ≥ 0 の下限に沿って滑る谷で止まる (実 PbSO4: 格子が 1.4e-4 ずれた偽の極小)
+- ローレンツ成分と軸発散は**構造より先**に合わせる。非対称を合わせる前に座標・ADP を解くと、
+  低角の強度のずれを構造が吸う
+- 結晶子サイズ/微小歪みは TCHZ と**同時に解放しない** (同じ角度依存で和しか決まらない)。
+  実測の装置分解能 (`HistogramSpec.instrument_profile`) があるヒストグラムだけに張る
+- ADP は全原子で 1 個 → 原子別
+- 構造が合うまでは d ≥ 1.34 Å (Cu Kα で 2θ ≤ 70°) だけで合わせ、最後に全域へ広げる
+  (R13・R14・R83)。出発格子の誤差への頑健性のためで、良い出発点では結果は変わらない
+
+実測 (Rwp %, 以前の順 → この順): T1 10.81 → 10.78 / T2 5.56 → 5.54 / T3-joint 8.39 → 7.52 /
+T4 9.71 → 9.61、revert される段も無くなった (`docs/benchmark/m12-topas/README.md`)。
+
+順序はバックエンドの出自の違いに由来する**実質的な差**であり、レシピを共有できない箇所である
 (共有できる中立層は `RefinementStage` の語彙そのものであって、順序ではない)。
 """
 
@@ -19,11 +35,14 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from ..autorietveld.model import HistogramSpec, PhaseSpec, RefinementStage
+from ..autorietveld.model import AXIAL_PROFILE_KEY, HistogramSpec, PhaseSpec, RefinementStage
 
 # 【GSAS 側の判定をそのまま使う】: 「温度差があるか」は**バックエンドに依らない入力の性質**で、
 #   ここで別実装を持つと 2 つの経路が別々の条件で段を出すようになる。翻訳が違うのは段の**中身**。
 from ..autorietveld.recipe import has_temperature_difference
+
+from .fitrange import DEFAULT_RESTRICT_D_MIN
+from .flags import SHARED_UISO
 
 __all__ = ["build_topas_recipe"]
 
@@ -39,8 +58,11 @@ def build_topas_recipe(
     :param histograms: 観測ヒストグラム仕様 (放射源で分岐する)
     :param phases: 相仕様 (占有率の宣言があれば占有率段を挟む)
     """
-    any_xray = any(h.radiation.is_xray for h in histograms)
-    all_tof = bool(histograms) and all(h.radiation.is_tof for h in histograms)
+    angular = [i for i, h in enumerate(histograms) if not h.radiation.is_tof]
+    measured = [i for i in angular if histograms[i].instrument_profile is not None]
+    #: TCHZ が広がりの全部を担う (= 装置分解能を実測していない) ヒストグラム
+    free_width = [i for i in angular if i not in measured]
+    free_xray = [i for i in free_width if histograms[i].radiation.is_xray]
 
     stages: list[RefinementStage] = [
         RefinementStage(
@@ -50,14 +72,22 @@ def build_topas_recipe(
         )
     ]
 
-    if not all_tof:
-        # 【TOPAS では最優先】: 汎用初期値のピーク幅を実測へ寄せてから格子を触る。
-        #   TOF は装置由来のプロファイルが較正済みなので解放しない (GSAS 経路 T4 の教訓と同じ)。
+    # 【TOPAS では最優先】: 汎用初期値のピーク幅を実測へ寄せてから格子を触る。
+    #   TOF は装置由来のプロファイルが較正済みなので解放しない (GSAS 経路 T4 の教訓と同じ)。
+    #   実測分解能で固定したヒストグラムは TCHZ を動かさず、試料の広がり (サイズ/歪み) で合わせる。
+    width: dict[str, object] = {}
+    if free_width:
+        width["profile"] = {
+            i: ["W"] if histograms[i].radiation.is_xray else ["U", "V", "W"] for i in free_width
+        }
+    if measured:
+        width["size_strain"] = True
+    if width:
         stages.append(
             RefinementStage(
                 label="S1 profile",
-                flags={"profile": True},
-                note="TOPAS は装置ファイルの U,V,W を読まないため先にピーク幅を合わせる",
+                flags=width,
+                note="先にピーク幅を合わせる (X 線は定数項 W だけ; 実測分解能があればサイズ/歪み)",
             )
         )
 
@@ -107,6 +137,31 @@ def build_topas_recipe(
     #   19.2525 / 67.6165 で変わらず)。背景と相分率はこの系では**分けるほど縮退していない**。
     #   再発明を防ぐために負けた案として残す (`docs/benchmark/m12-topas/README.md`)。
 
+    shape: dict[str, object] = {}
+    if free_xray:
+        shape["profile_lorentzian"] = True
+    if any(
+        i not in measured
+        or AXIAL_PROFILE_KEY not in histograms[i].instrument_profile.values  # type: ignore[union-attr]
+        for i in angular
+    ):
+        shape["profile_asymmetry"] = True
+    if len(angular) < len(histograms):
+        # 【TOF の幅も TOPAS では解放する】: GSAS 経路は「TOF 装置プロファイルは較正済みなので
+        #   精密化しない」だったが、**TOPAS は装置ファイルの σ を読まない** — 幅の初期値は
+        #   相対分解能から置いた粗い当て推量である (α/β は装置ファイルから写せるが、幅の
+        #   sig-0/1/2 は関数形が違う)。出発点が違うので**同じ教訓が逆向きに効く**
+        #   (T4 でこの段を外すと TOF 2 本の内訳が目に見えて崩れる)。
+        shape["tof_profile"] = True
+    if shape:
+        stages.append(
+            RefinementStage(
+                label="S3 peak_shape",
+                flags=shape,
+                note="ピーク形状を構造より先に完成させる (X 線のローレンツ成分・軸発散・TOF の幅)",
+            )
+        )
+
     stages.append(
         RefinementStage(label="S4 coords", flags={"coords": True}, note="原子座標 (自由軸のみ)")
     )
@@ -127,60 +182,37 @@ def build_topas_recipe(
                 note="占有率 (中性子は Uiso より先 — 散乱長コントラストが効く)",
             )
         )
-    stages.append(RefinementStage(label="S6 uiso", flags={"uiso": True}, note="等方性 ADP"))
+    stages.append(
+        RefinementStage(
+            label="S6 uiso_shared",
+            flags={"uiso": SHARED_UISO},
+            note="ADP は全原子で 1 個から始める (サイト別は scale・占有率と強く相関する)",
+        )
+    )
+    stages.append(RefinementStage(label="S7 uiso", flags={"uiso": True}, note="等方性 ADP (原子別)"))
 
-    if any_xray and not all_tof:
+    if angular:
+        # 【ここまでは低角だけ、ここから全域】 (`topas.fitrange`): 出発格子が 1〜3% ずれていても
+        #   誤った指数付けで止まらないように。背景は範囲が変わると合わせ直しになる。
+        stages = [
+            RefinementStage(
+                label=s.label, note=s.note, flags={**s.flags, "restrict_d_min": DEFAULT_RESTRICT_D_MIN}
+            )
+            for s in stages
+        ]
         stages.append(
             RefinementStage(
-                label="S7 profile_lorentzian",
-                flags={"profile_lorentzian": True},
-                note="X 線の Lorentzian 成分",
+                label="S8 full_range",
+                flags={"background": {"coeffs": background_coeffs}, "scale": True},
+                note="低角だけで合わせたモデルを全域へ広げる (以後の Rwp はここが基準)",
             )
         )
-
-    if any(h.radiation.is_tof for h in histograms):
-        # 【TOF の幅も TOPAS では解放する】: GSAS 経路は「TOF 装置プロファイルは較正済みなので
-        #   精密化しない」だったが、**TOPAS は装置ファイルの σ を読まない** — 幅の初期値は
-        #   相対分解能から置いた粗い当て推量である (α/β は装置ファイルから写せるが、幅の
-        #   sig-0/1/2 は関数形が違う)。出発点が違うので**同じ教訓が逆向きに効く**。
-        #
-        # 【効果は実測で確認済み】: T4 (決定論実行) で本段を外すと 19.25% → 22.45% に悪化し、
-        #   内訳は TOF の 2 本が 29.0/44.6 → 47.0/46.7 と目に見えて崩れる。
-        #
-        # ⚠ **置き場所は結果に効かない**: X 線プロファイルの前に置いても後ろに置いても
-        #   19.2525% でビット同一だった。当初「前 67.6% / 後 43.5%」という 24 ポイントの差を
-        #   観測したが、それは **tc.exe のスレッド依存の非決定性**であって順序の効果ではなかった
-        #   (`driver` が 1 スレッドに固定するようになった経緯を参照)。順序は**規約**として
-        #   固定しているだけである。
+    if free_xray:
         stages.append(
             RefinementStage(
-                label="S7b tof_profile",
-                flags={"tof_profile": True},
-                note="TOF の d 依存幅 (TOPAS は装置ファイルの σ を読まないため)",
-            )
-        )
-    if not all_tof:
-        stages.append(
-            RefinementStage(
-                label="S8 profile_asymmetry",
-                flags={"profile_asymmetry": True},
-                note="低角の軸発散非対称",
-            )
-        )
-
-    # 【張れる先があるときだけ出す】: ``CS_L``/``Strain_L`` は波長と Bragg 角で書かれた
-    #   **角度分散のモデル**で、TOF には対応物が無い (実 tc.exe は ``Negative FWHM`` で異常
-    #   終了する)。TOF で同じ物理を担うのは上の ``tof_profile`` (幅の d/d² 項) である。
-    #   条件を ``not all_tof`` でなく「非 TOF が 1 本でもある」にするのは、**ヒストグラムが
-    #   空のとき** (`all_tof` は False) に「適用すると必ず `UnsupportedStageFlagError` で
-    #   落ちる段」を出さないため。混在 joint では非 TOF にだけ張る (`flags.apply_stage`)。
-    if any(not h.radiation.is_tof for h in histograms):
-        any_tof = any(h.radiation.is_tof for h in histograms)
-        stages.append(
-            RefinementStage(
-                label="S9 size_strain" + (" (非 TOF のみ)" if any_tof else ""),
-                flags={"size_strain": True},
-                note="微細構造は最後 (プロファイルと強く縮退するため)",
+                label="S9 profile_width",
+                flags={"profile": {i: ["U", "V", "W"] for i in free_xray}},
+                note="省いていた Gaussian の角度依存 (U,V) を戻す — 構造が合ってから",
             )
         )
     return tuple(stages)

@@ -28,7 +28,7 @@ import shutil
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -39,6 +39,7 @@ from ..autorietveld.model import (
     CoordTriple,
     HistogramSpec,
     PhaseSpec,
+    Radiation,
     SPHERICAL_HARMONIC_ORIGINS,
     RefinementStage,
     StageResult,
@@ -71,6 +72,17 @@ from .cell_layers import (
     check_cell_layer_stages,
 )
 from .driver import run_tc
+from .finalize import (
+    FALSE_MINIMUM_LABEL,
+    OCCUPANCY_ADP_CORRELATION,
+    RETEST_PREFIX,
+    cell_drift_warnings,
+    occupancy_adp_correlations,
+    reset_peak_shape,
+    retest_stages,
+    size_strain_warnings,
+)
+from .fitrange import restricted_limits
 from .flags import _CELL_DISPLACEMENT, apply_stage, check_stage_flags, free_cell_axes
 from .inp import (
     DEFAULT_SCALE,
@@ -91,6 +103,7 @@ from .instrument import (
 )
 from .parse import (
     TopasRecords,
+    correlations_from_out,
     limit_hits_from_out,
     parse_out_metrics,
     parse_records,
@@ -104,6 +117,7 @@ from .result_export import (
     is_own_output,
     profile_maps,
     source_symops,
+    width_size_bounds_nm,
     with_pattern_outputs,
 )
 from .structure import (
@@ -413,6 +427,7 @@ def run_topas_rietveld(
     chem_comp_restraints: "Mapping[str, object] | None" = None,
     check_occupancy_uiso: bool = False,
     export_cif_dir: "str | None" = None,
+    final_checks: "bool | None" = None,
 ) -> AutoRietveldResult:
     """実構造の自動 Rietveld を **TOPAS** で実行する。
 
@@ -481,6 +496,10 @@ def run_topas_rietveld(
         成果物を保存しない解析では書かない (消える一時ディレクトリを指すパスを返さない)。
         書いたパスは結果の ``exported_cifs``。計算パターン (Ycalc と相ごとの寄与) も成果物の中へ
         書き、パスを ``fit_pattern_paths`` に載せる (`topas.result_export`)。
+    :param final_checks: 段列の後に、戻した段の再試験と偽極小の検査 (`topas.finalize`) を回すか。
+        **None = 既定のレシピのときだけ回す** — ``recipe`` を渡した解析は書かれた段だけを回す
+        (系列の代表フレームの手順を全フレームへ写すときに段が増えない)。True で必ず回す。
+        結果は ``stage_results`` の ``F1``/``F2`` の行と ``final_checks``
     :returns: `AutoRietveldResult` (``backend="topas"``, ``gpx_path=""``)
     """
     # 【相の指定は構造を読む前に検める】: TOPAS が実装していない指定 (`PHASE_SPEC_FIELDS` の
@@ -496,7 +515,7 @@ def run_topas_rietveld(
         )
     _check_occupancy_range(initial_occupancies)
     # 【ヒストグラムの指定も精密化の前に検める】: TOPAS が読まない指定 (`HISTOGRAM_SPEC_FIELDS` の
-    #   ``refused`` — 吸収層・吸収の初期値・実測の装置分解能・装置パラメータの拘束・2 番目以降の
+    #   ``refused`` — 吸収層・吸収の初期値・装置パラメータの拘束・2 番目以降の
     #   バンク) は黙って捨てずに止める。捨てると誤りが Rwp にも note にも現れない (#249)。
     check_histogram_specs_supported(histograms)
     # 【電池セルの層】 (`HistogramSpec.cell_layers`): 相の割り当て・光学系・放射源もデータを読む前に。
@@ -628,7 +647,43 @@ def run_topas_rietveld(
         best_results = ""
         best_out = ""  # 最後に受理した run の .out (プロファイルの esd の出どころ, #294)
         best_stage: "int | None" = None  # 最後に受理した (tc.exe が走った) 段 — Ycalc の出どころ
-        for index, stage in enumerate(stages):
+        run_final = recipe is None if final_checks is None else final_checks
+        starting_cells = {phase.phase_name: _starting_cell(phase) for phase in doc.phases}
+        reset_names: tuple[str, ...] = ()
+        # 【フィット範囲】 (``restrict_d_min``): 段ごとに決め直す (累積しない)。範囲が変わった段の
+        #   Rwp は前の段と比べられないので、比較の基準を捨てて受理する。
+        full_range = tuple(h.two_theta_limits for h in doc.histograms)
+        wavelengths = [
+            None if h.radiation.is_tof else read_instrument(h.instrument_path).lam1
+            for h in histograms
+        ]
+        fitted_range: "dict[int, tuple[float, float]]" = {}
+
+        def planned() -> "Iterator[tuple[RefinementStage, TopasDocument | None]]":
+            """回す段と、その段を始める文書 (None = 直前に受理した文書)。
+
+            最終検査の段は**それまでの結果を見て**決まるので、列を先に作らず 1 段ずつ出す。
+            """
+            nonlocal reset_names
+            for stage in stages:
+                yield stage, None
+            # 全域で受理された段が無いなら始めない: 検査は全域で走るので、範囲が変わっただけで
+            #   比較なしに採用されてしまう (狭い範囲の Rwp とは比べられない)。
+            if not run_final or not math.isfinite(prev_rwp) or fitted_range:
+                return
+            fine = frozenset(
+                i for i, h in enumerate(histograms) if h.radiation is Radiation.XRAY_SYNCHROTRON
+            )
+            start, reset_names = reset_peak_shape(doc, fine_histograms=fine)
+            if reset_names:
+                yield RefinementStage(
+                    label=FALSE_MINIMUM_LABEL,
+                    note="ピーク形状を狭い値へ戻して解き直し、Rwp が下がれば採用する",
+                ), start
+            for stage in retest_stages(stages, tuple(stage_results)):
+                yield stage, None
+
+        for index, (stage, start_doc) in enumerate(planned()):
             before = doc
             note = ""
             unplaced: tuple[str, ...] = ()
@@ -636,8 +691,22 @@ def run_topas_rietveld(
             # 【分率は段を当てる前の文書で測る】: 直前に受理した段の scale (持ち越し値) が
             #   GSAS の「cell 段適用時点の live な HAP Scale」に当たる。
             auto_frozen = _auto_frozen_cells(doc, stage, auto_freeze_minor_cells)
+            stage_range = (
+                restricted_limits(
+                    doc, histograms, wavelengths, tuple(starting_cells.values()),
+                    float(stage.flags["restrict_d_min"]),  # type: ignore[arg-type]
+                )
+                if "restrict_d_min" in stage.flags else {}
+            )
+            range_changed = stage_range != fitted_range
             try:
-                doc = apply_stage(doc, stage, skip_cell_phases=frozenset(auto_frozen))
+                doc = apply_stage(start_doc or doc, stage, skip_cell_phases=frozenset(auto_frozen))
+                doc = doc.with_updates(
+                    histograms=tuple(
+                        h.with_updates(two_theta_limits=stage_range.get(i, full_range[i]))
+                        for i, h in enumerate(doc.histograms)
+                    )
+                )
                 # 【持ち越し値の行き先】: 名前の付け方が段の間でずれると値が黙って捨てられ、
                 #   出発値から解き直す (#218) が再発する。検出できる事実として ledger に残す。
                 # 【計算パターンの出力行は描画用の文書にだけ足す】 (#294): 持ち越しの対象の
@@ -660,10 +729,17 @@ def run_topas_rietveld(
                 note = f"{type(exc).__name__}: {exc}"[:200]
                 run = None  # type: ignore[assignment]
 
+            if range_changed and math.isfinite(rwp):
+                prev_rwp, prev_gof, prev_nvar = float("inf"), float("inf"), 0
+                fitted_range = stage_range
+                if index:
+                    moved = "フィット範囲を変更 (Rwp は前の段と比べられない)"
+                    note = f"{note}; {moved}" if note else moved
             decision = decide_stage(
                 StageMetrics(prev_rwp, prev_gof, prev_nvar),
                 StageMetrics(rwp, gof, n_params),
-                worsen_eps=worsen_eps,
+                # 偽極小の検査は「下がったら採る」— 許容幅の内側の悪化を採ると解をただ入れ替える。
+                worsen_eps=0.0 if stage.label == FALSE_MINIMUM_LABEL else worsen_eps,
             )
             stage_cause, inf_cause = inf_cause, None
             worsened = decision.reverted
@@ -742,6 +818,25 @@ def run_topas_rietveld(
                     },
                 )
 
+        if fitted_range:
+            # 【全域で一度も受理されなかった】: 狭い範囲の Rwp を全データの値として返さない。
+            prev_rwp, prev_gof = float("inf"), float("inf")
+
+        final_report: dict[str, object] = {}
+        final_warnings: list[str] = []
+        if run_final:
+            final_report = _final_check_report(stage_results, reset_names, best_out)
+            final_report["pawley"] = _pawley_comparison(
+                doc, work, histograms, prev_rwp, timeout=timeout
+            )
+            final_warnings.extend(
+                f"占有率 {c['occupancy']} と ADP {c['adp']} の相関が {c['correlation_percent']}% です — "
+                "占有率を結論に使う前に、ADP を妥当な値で固定した解析と比べてください"
+                for c in final_report["occupancy_adp_correlations"]  # type: ignore[union-attr]
+            )
+            if ledger is not None:
+                ledger.append("m12_topas_final_checks", {**final_report, "backend": _BACKEND})
+
         records = parse_records(best_results)
         weight_fractions = {
             name: value / 100.0 for name, (value, _) in records.keyed.get("wt_frac", {}).items()
@@ -804,7 +899,7 @@ def run_topas_rietveld(
         final_rwp = prev_rwp if math.isfinite(prev_rwp) else float("inf")
         final_gof = next(
             (s.gof for s in reversed(stage_results) if not s.reverted), float("inf")
-        )
+        ) if math.isfinite(final_rwp) else float("inf")
         # 【相集合の完全性の証人の入力】 (2026-12-02): 以前は残差・反射・幅のどれも埋めず、
         #   ``phase_set_completeness`` が常に unevaluated = 出版値が常に空だった。
         #   成果物の保存より前に回す (再評価の INP/出力もプロジェクトに残す)。
@@ -824,6 +919,8 @@ def run_topas_rietveld(
             )
 
         refined_cells = refined_cells_from_records(records, doc, reference_cells)
+        final_warnings.extend(size_strain_warnings(doc))
+        final_warnings.extend(cell_drift_warnings(starting_cells, refined_cells))
         # 【計算パターン】 (#294): 最後に受理した段の出力を作業ディレクトリでまとめ、成果物の
         #   複製に乗せる (保存しない解析では段の出力行自体を描いていない)。
         fit_patterns: tuple[str, ...] = ()
@@ -910,7 +1007,7 @@ def run_topas_rietveld(
                 weight_fractions=weight_fractions,
                 converged=math.isfinite(final_rwp),
                 extra_warnings=(
-                    *unsupported_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
+                    *unsupported_warnings, *final_warnings, *coord_warnings, *_failed_stage_warnings(stage_results)
                 ),
                 extra_checks=_gaussian_width_checks(doc),
             ),
@@ -951,9 +1048,107 @@ def run_topas_rietveld(
             hist_profile_refined=hist_profile_refined,
             hist_profile_esd=hist_profile_esd,
             phase_profile=phase_profile,
+            width_size_bound_nm=width_size_bounds_nm(
+                phase_profile, [h.two_theta_span for h in doc.histograms], wavelengths
+            ),
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
+            final_checks=final_report,
         )
+
+
+def _pawley_comparison(
+    doc: TopasDocument,
+    work: Path,
+    histograms: Sequence[HistogramSpec],
+    final_rwp: float,
+    *,
+    timeout: float,
+) -> "dict[str, object]":
+    """構造の代わりに反射ごとの自由な強度で合わせ、**到達可能な Rwp** を測る (R31・R51)。
+
+    格子・ゼロ点・ピーク形状は採用した解の値で固定し、背景と強度だけを解く。したがって差
+    (``gap``) は強度モデル = 構造・ADP・選択配向などの足りない分で、残り (``rwp``) は形状・背景・
+    雑音の分。**採用する解は変えない** (観測だけ)。失敗しても解析は落とさず理由を残す。
+    """
+    if not math.isfinite(final_rwp):
+        return {"performed": False, "reason": "受理した段が無い"}
+    if any(spec.cell_layers is not None for spec in histograms):
+        return {
+            "performed": False,
+            "reason": "電池セルの層の位置補正は構造の相にしか書けず、同じ位置で比べられない",
+        }
+    try:
+        frozen = apply_stage(doc, RefinementStage("pawley", {"freeze_others": True}))
+        # ``freeze_others`` は joint の格子のずれ ε を残す — ここでは格子を動かさない。
+        fixed = tuple(
+            hist.with_updates(
+                phase_terms={
+                    name: terms.with_updates(
+                        cell_strain={
+                            axis: replace(eps, refine=False)
+                            for axis, eps in terms.cell_strain.items()
+                        }
+                    ) if terms.cell_strain else terms
+                    for name, terms in hist.phase_terms.items()
+                }
+            )
+            for hist in frozen.histograms
+        )
+        run = run_tc(
+            frozen.with_updates(
+                histograms=fixed, pawley=True, do_errors=False, results_path=_PAWLEY_RESULTS
+            ).render(),
+            workdir=work, basename="pawley", results_name=_PAWLEY_RESULTS, timeout=timeout,
+        )
+        rwp, _, _ = _metrics(run.out_text, run.results_text)
+    except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない (理由は結果へ)
+        return {"performed": False, "reason": f"{type(exc).__name__}: {exc}"[:240]}
+    if not math.isfinite(rwp):
+        return {"performed": False, "reason": "Pawley フィットが有限の Rwp を返さなかった"}
+    return {
+        "performed": True,
+        "rwp": rwp,
+        "gap": final_rwp - rwp,
+        "histogram_rwp": list(_histogram_rwp_tuple(run.results_text, len(histograms))),
+    }
+
+
+def _final_check_report(
+    stage_results: "Sequence[StageResult]", reset_names: "Sequence[str]", out_text: str
+) -> "dict[str, object]":
+    """最終検査の結果を JSON に乗る形でまとめる (`AutoRietveldResult.final_checks`)。"""
+    def value(rwp: float) -> "float | None":
+        return rwp if math.isfinite(rwp) else None
+
+    check = next((s for s in stage_results if s.label == FALSE_MINIMUM_LABEL), None)
+    if check is None:
+        false_minimum: dict[str, object] = {
+            "performed": False,
+            "reason": "解放中の TCHZ・サイズ/歪みの項が無い (または全域で受理した段が無い)",
+        }
+    else:
+        before = [s.rwp for s in stage_results[: stage_results.index(check)] if not s.reverted]
+        false_minimum = {
+            "performed": True, "adopted": not check.reverted, "rwp_before": value(before[-1]),
+            "rwp_after": value(check.rwp), "reset": list(reset_names),
+        }
+    return {
+        "retested": [
+            {
+                "stage": s.label.removeprefix(RETEST_PREFIX), "adopted": not s.reverted,
+                "rwp": value(s.rwp),
+            }
+            for s in stage_results if s.label.startswith(RETEST_PREFIX)
+        ],
+        "false_minimum": false_minimum,
+        "occupancy_adp_correlations": [
+            {"occupancy": occ, "adp": adp, "correlation_percent": percent}
+            for occ, adp, percent in occupancy_adp_correlations(
+                correlations_from_out(out_text, threshold=OCCUPANCY_ADP_CORRELATION)
+            )
+        ],
+    }
 
 
 def _cells_from_this_fit(
@@ -1038,6 +1233,8 @@ _PO_EXPANDED_LINE = re.compile(
 
 #: 証人用の再評価が書く結果ファイル (段の ``results.txt`` を上書きしない)。
 _WITNESS_RESULTS = "witness_results.txt"
+#: 到達可能な Rwp を測る Pawley フィットの結果ファイル (`_pawley_comparison`)。
+_PAWLEY_RESULTS = "pawley_results.txt"
 
 
 def _witness_evaluation(

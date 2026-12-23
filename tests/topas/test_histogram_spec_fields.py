@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, fields, replace
 import pytest
 
 from tsumugin.autorietveld.absorption import AbsorberLayer
-from tsumugin.autorietveld.model import Geometry, HistogramSpec, InstrumentProfile, Radiation
+from tsumugin.autorietveld.model import Geometry, HistogramSpec, Radiation
 from tsumugin.errors import TopasInputError
 from tsumugin.topas.instrument import (
     HISTOGRAM_SPEC_FIELDS,
@@ -41,16 +41,15 @@ def test_every_histogram_spec_field_is_classified_for_topas():
         assert kind in {"honored", "refused", "unused"}, name
 
 
-@pytest.mark.parametrize("name", ["absorption", "instrument_profile", "profile_bounds",
+@pytest.mark.parametrize("name", ["absorption", "profile_bounds",
                                   "bank", "absorber_layers"])
 def test_fields_topas_does_not_read_are_refused(name):
-    """TOPAS が読まない 5 欄は ``refused`` (以前は 4 欄が黙って捨てられていた)。"""
+    """TOPAS が読まない 4 欄は ``refused`` (以前は 4 欄が黙って捨てられていた)。"""
     assert HISTOGRAM_SPEC_FIELDS[name][0] == "refused"
 
 
 @pytest.mark.parametrize("changes", [
     {"absorption": 0.7},
-    {"instrument_profile": InstrumentProfile(values={"U": 1.0, "V": -0.5, "W": 2.0})},
     {"profile_bounds": {"U": (0.0, None)}},
     {"bank": 2},
     {"bank": 0},

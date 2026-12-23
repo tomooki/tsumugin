@@ -483,7 +483,8 @@ class FrameRietveldResult:
         #249)。"" = 不明 (属性を持たない注入スタブ)。系列の途中でエンジンが混ざっていないかを
         ③ が検算する手掛かり (エンジンを跨いだ Rwp/BIC は比べられない)。
     :param crystallite_size_nm: 相名→結晶子サイズ [nm] (ヒストグラムが複数なら最大)。**M10
-        (`anchored_sequential`) の経路だけが埋める** (M9 逐次では空)。admissibility (#290) の入力。
+        (`anchored_sequential`) の経路だけが埋める** (M9 逐次では空)。サイズを解かない TOPAS の
+        段列では「幅を全部サイズとみなした下限」 — 判定用で、結晶子サイズとして引用しない。admissibility (#290) の入力。
     :param inadmissible: M10 の admissibility (#290, `AnchorConfig.admissibility=True` のとき) で
         **採用した fit が満たさなかった条件** (``"size:<相>=…"`` / ``"cell_drift:<相>.a=…"`` /
         ``"insignificant:<相>=…"`` / ``"validity_failed"``)。**非空 = 「収束せず」** — 相集合・

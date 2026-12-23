@@ -71,6 +71,11 @@ def scale_param_name(phase_name: str, index: int) -> str:
     return f"{_slug(phase_name)}_scale_h{index}"
 
 
+def beq_pool_name(phase_name: str) -> str:
+    """`TopasPhase.beq_pool` の共有 ``prm`` の名前 (宣言と、段が値を読み戻す側で共有する)。"""
+    return f"{_slug(phase_name)}_beq_all"
+
+
 def _fmt(value: float) -> str:
     """浮動小数を決定論的に整形する (repr は Python の最短往復表現でプラットフォーム非依存)。"""
     return repr(float(value))
@@ -340,6 +345,13 @@ class TopasPhase:
     GSAS の `_resolve_uiso_targets` と同じ規約 (凍結が解放指定に勝つ) で畳んだもの。
     ``()`` を「未指定」と読み替えない — 凍結したつもりで全原子が解放される (#189 の本体)。
     """
+    beq_pool: tuple[str, ...] = ()
+    """**段の間だけ**全員で 1 つの beq を共有する原子 (``uiso: "shared"`` 段)。
+
+    ADP はまず 1 個で合わせ、サイト別にするのはその後 (ADP と scale・占有率の相関が強く、最初から
+    サイト別に解くと 1 原子が背景や分率の誤差を吸う)。`beq_equiv_groups` のうちプールに入る組は
+    吸収される。次に ``uiso`` を true/元素ランクで解放する段が、共有値をサイトへ配って空に戻す
+    (`flags._dissolve_beq_pool`)。"""
     occupancy_equiv_groups: tuple[tuple[str, ...], ...] = ()
     """占有率を等値にする組 (`PhaseSpec.occupancy_equiv_groups`)。組ごとに 1 つの共有 ``prm``。"""
     occupancy_parent_sum_groups: tuple[tuple[str, ...], ...] = ()
@@ -370,6 +382,23 @@ class TopasPhase:
 
     def with_updates(self, **kw: object) -> "TopasPhase":
         return replace(self, **kw)  # type: ignore[arg-type]
+
+    def shared_beq_groups(self) -> "tuple[tuple[str, tuple[str, ...]], ...]":
+        """beq を 1 つの ``prm`` で書く組 ``(prm 名, 原子ラベル…)``。
+
+        `_group_prm_plan` (宣言) と `_grouped_labels` (出版値の判定) が同じ定義を使う。組の番号は
+        プールの有無で変えない — 名前がずれると持ち越し値が黙って捨てられる (#218)。
+        """
+        stem = _slug(self.phase_name)
+        pool = set(self.beq_pool)
+        groups = [
+            (f"{stem}_beq_g{gi}", group)
+            for gi, group in enumerate(self.beq_equiv_groups)
+            if not pool & set(group)
+        ]
+        if pool:
+            groups.append((beq_pool_name(self.phase_name), self.beq_pool))
+        return tuple(groups)
 
     def beq_released(self, label: str) -> bool:
         """uiso 段でこの原子の beq を解放してよいか。"""
@@ -415,6 +444,12 @@ class TopasHistogram:
 
     装置ファイルの Caglioti 係数を `instrument.gsas_cw_profile_to_tchz` で換算したもの。
     """
+    fixed_profile: bool = False
+    """TCHZ が**実測の装置分解能** (`HistogramSpec.instrument_profile`) か。True なら u,v,w,x,y を
+    どの段も解放しない — 試料の広がりは ``CS_L``/``Strain_L`` が担う (両方を解放すると
+    ``x·tanθ`` と ``Strain_L``、``y/cosθ`` と ``CS_L`` が同じ式になり値が決まらない)。"""
+    fixed_axial: bool = False
+    """軸発散 (``Simple_Axial_Model``) も実測値か。True ならどの段も解放しない。"""
     seed_notes: tuple[str, ...] = ()
     """種付けで直した値の説明 (#291: 幅² が測定範囲で負の種)。engine が validity の警告へ載せる。"""
     two_theta_span: "tuple[float, float] | None" = None
@@ -516,7 +551,7 @@ def _grouped_labels(phase: TopasPhase) -> "set[tuple[str, str]]":
         *phase.occupancy_parent_sum_groups,
     ):
         labels.update((label, "occ") for label in group)
-    for group in phase.beq_equiv_groups:
+    for _, group in phase.shared_beq_groups():
         labels.update((label, "beq") for label in group)
     sites = {site.label: site for site in phase.sites}
     for group in phase.position_groups:
@@ -668,8 +703,7 @@ def _group_prm_plan(phases: Sequence[TopasPhase]) -> "tuple[list[str], dict[tupl
                 assign(phase, f"occ.{parent}", parent_expr[parent])
             else:
                 assign(phase, f"occ.{children[-1]}", _difference(shared, names))
-        for gi, group in enumerate(phase.beq_equiv_groups):
-            name = f"{stem}_beq_g{gi}"
+        for name, group in phase.shared_beq_groups():
             seed = sites[group[0]].beq.value if group[0] in sites else 1.0
             # 組の解放は uiso 段 + その組が解放対象であること (`beq_release_labels`)。
             # 組の一部だけ解放対象という指定は `structure_to_topas_phase` が拒否済み。
@@ -764,6 +798,9 @@ class TopasDocument:
     """``cell_displacement`` 段でも解放しない入射面の変位 s₀ の名前 (``refine_displacement=False`` =
     系列で固定する量, `topas.cell_layers.apply_cell_layers`)。"""
     witness_dump: bool = False
+    #: 相を構造でなく**反射ごとの自由な強度** (``hkl_Is`` = Pawley) で書く。格子・ピーク形状は同じ
+    #: ものを使うので、Rwp の差が強度モデル (= 構造) の足りない分になる (`topas.finalize`)。
+    pawley: bool = False
     """設定時、**先頭ヒストグラム**の点ごとの (x, Yobs, Ycalc, σ) を :data:`WITNESS_FIT_FILE` へ、
     各相の計算反射の位置 ``Xo`` を :func:`witness_reflection_file` へ書き出す
     (`engine._witness_evaluation`: 相集合の完全性の証人の入力)。**段の INP には付けない** —
@@ -890,6 +927,17 @@ class TopasDocument:
             f" occ {site.element} {occ} beq {beq}"
         )
 
+    @staticmethod
+    def _size_strain_lines(terms: PhaseHistogramTerms) -> list[str]:
+        """結晶子サイズ・微小歪みの行 (構造でも Pawley でも同じ)。"""
+        return [
+            f"{_INDENT_PHASE}{macro}({_macro_name(param)}, {_fmt(param.value)})"
+            for macro, param in (
+                ("CS_L", terms.size_lorentzian), ("Strain_L", terms.strain_lorentzian)
+            )
+            if param is not None
+        ]
+
     def _str_block(
         self,
         phase: TopasPhase,
@@ -897,7 +945,7 @@ class TopasDocument:
         shared: Mapping[tuple[str, str], str],
         index: int = 0,
     ) -> list[str]:
-        lines = [f"{_INDENT_HIST}str"]
+        lines = [f"{_INDENT_HIST}{'hkl_Is' if self.pawley else 'str'}"]
         name = phase.phase_name
         # 常に引用する (Tutorial INP の作法。空白や記号を含む相名でも壊れない)。
         lines.append(f'{_INDENT_PHASE}phase_name "{name}"')
@@ -914,7 +962,7 @@ class TopasDocument:
                 )
             # 宣言は**使う str ブロックの中**に置く (TOF の幅パラメータと同じ作法)。
             lines.append(f"{_INDENT_PHASE}prm {render_param(eps)}")
-            if self.results_path and eps.refine:
+            if self.results_path and eps.refine and not self.pawley:
                 # 【解放しているときだけ出す】: 固定値まで出すと、revert された段や
                 #   `freeze_others` の後で「精密化した ε が 0 だった」と読めてしまう
                 #   (原子の出版値と同じ規律)。
@@ -944,7 +992,7 @@ class TopasDocument:
                 value = render_param(named)
             lines.append(f"{_INDENT_PHASE}{axis} {value}")
         site_slugs = _site_slugs(phase)
-        for site in phase.sites:
+        for site in () if self.pawley else phase.sites:
             lines.append(self._site_line(phase, site, shared, site_slugs[site.label]))
         if terms.peak_type:
             # ピーク形状は str ブロック内でなければ TOPAS が解決できない (実測)。
@@ -952,6 +1000,9 @@ class TopasDocument:
             lines.extend(
                 f"{_INDENT_PHASE}{part}" for part in terms.peak_type.splitlines() if part
             )
+        if self.pawley:
+            # 反射の一覧は TOPAS が空間群と格子から作る (強度は全て独立な変数)。
+            return lines + self._size_strain_lines(terms)
         scale = terms.scale or Param(DEFAULT_SCALE)
         scale_name = scale_param_name(name, index)
         if self.results_path and not scale.name:
@@ -976,16 +1027,7 @@ class TopasDocument:
             )
         else:
             lines.append(f"{_INDENT_PHASE}scale {render_param(scale)}")
-        if terms.size_lorentzian is not None:
-            lines.append(
-                f"{_INDENT_PHASE}CS_L({_macro_name(terms.size_lorentzian)}, "
-                f"{_fmt(terms.size_lorentzian.value)})"
-            )
-        if terms.strain_lorentzian is not None:
-            lines.append(
-                f"{_INDENT_PHASE}Strain_L({_macro_name(terms.strain_lorentzian)}, "
-                f"{_fmt(terms.strain_lorentzian.value)})"
-            )
+        lines.extend(self._size_strain_lines(terms))
         if terms.preferred_orientation:
             lines.append(f"{_INDENT_PHASE}{terms.preferred_orientation}")
         # 【相分率】: MVW は質量/体積/**重量分率**を返す。Scale ではなく wt% であることが重要

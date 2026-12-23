@@ -887,3 +887,19 @@ def test_source_symops_resolves_the_origin_from_the_cif_loop():
     sg, symops = source_symops(read_structure_cif(str(path)))
     assert sg == "Fddd:2"
     assert symops
+
+
+def test_width_as_size_is_a_lower_bound_that_catches_a_hump():
+    """y/cosθ だけの幅は ``CS_L`` と同じ式 = そのサイズに戻る。数 nm 相当の山は小さく出る。"""
+    from tsumugin.topas.instrument import tchz_to_gsas_cw_profile
+    from tsumugin.topas.result_export import width_size_bounds_nm
+
+    def bound(**tchz):
+        profile = {"P": {"h0": tchz_to_gsas_cw_profile(tchz)}}
+        return width_size_bounds_nm(profile, [(10.0, 90.0)], [1.5406])["P"]["h0"]
+
+    y = math.degrees(0.1 * 1.5406 / 20.0)  # 20 nm
+    assert bound(u=0.0, v=0.0, w=0.0, x=0.0, y=y) == pytest.approx(20.0, rel=1e-3)
+    assert bound(u=0.0, v=0.0, w=0.01, x=0.0, y=y) < 20.0, "装置の幅を足して大きくなった"
+    assert bound(u=0.0, v=0.0, w=9.0, x=0.0, y=0.0) < 5.0
+    assert width_size_bounds_nm({"P": {"h0": {"W": 1.0}}}, [None], [None]) == {}

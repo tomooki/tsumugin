@@ -553,6 +553,11 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "相ごとの装置プロファイル U,V,W,X,Y (GSAS の語彙と単位, #294, TOPAS のみ)。TOPAS は TCHZ を"
         "相ごとに持つので、相で値が違うときは `hist_profile` に U..Y が載らずここにしか無い",
     ),
+    "final_checks": (
+        "final_checks",
+        "段列の後の最終検査 (偽極小・戻した段の再試験・占有率と ADP の相関, TOPAS のみ)。空 = 回して"
+        "いない、で「検査して問題なし」と区別する",
+    ),
     "fit_pattern_paths": (
         "fit_pattern_paths",
         "計算パターン (Ycalc と相ごとの寄与) のファイル (ヒストグラム順, #294, TOPAS のみ)。fit の図"
@@ -643,6 +648,10 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "preferred_orientation",
         "#249: 代表フレームで決めた選択配向を系列の `fixed_preferred_orientation` へそのまま渡す "
         "(相名 → `h<索引>` → {order, coefficients})。TOPAS 経路だけが埋める",
+    ),
+    "width_size_bound_nm": (
+        "width_size_bound_nm",
+        "幅を全部サイズとみなした下限 [nm] (TOPAS)。既定の段列はサイズを解かないので admissibility の入力。",
     ),
     "crystallite_size_nm": (
         "crystallite_size_nm",
