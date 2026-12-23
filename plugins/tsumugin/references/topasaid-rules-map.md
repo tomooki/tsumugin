@@ -141,7 +141,7 @@ TopasAId (Durham University ほか、MIT) がまとめた TOPAS 解析の規則 
 |---|---|---|
 | R57 | 可能 | 選択肢の 1 つ目 (CIF の値で固定) は `phases[].frozen_uiso_labels` に全原子を入れて `auto_rietveld(phases=…, backend="topas")`。2 つ目 (全相で 1 つの ADP) は無い。`{"uiso": "shared"}` は相ごとに 1 つ |
 | R58 | 可能 | 既定では座標を解く。`phases[].frozen_coord_labels` に全原子を入れて `auto_rietveld(phases=…)` |
-| R59 | 実装済み | 出発格子から 0.5% を超えると妥当性が不合格になる (`autorietveld/validity.py::check_validity`) |
+| R59 | 実装済み | 部分的。TOPAS 経路は 1% (R24) を超えたときに警告するだけで、合否は変えない (`topas/finalize.py::cell_drift_warnings`)。0.5% で妥当性を不合格にするのは GSAS 経路。0.5〜1% の移動は `refined_cells` を見て自分で確かめる |
 | R60 | 未対応 | 選べるのは TCHZ と、分解能を固定する形 (R9) だけ。規則が勧める (ii) と (iv) は無い |
 | R61 | 可能 | 候補ごとに 1 回ずつ `auto_rietveld(histograms=…, phases=…, backend="topas")` を回す。範囲は `histograms[].two_theta_limits`、座標と ADP は R57・R58 の指定で固定する。ADP とゼロ点の範囲は変えられない |
 | R62 | 可能 | 候補を 1 相ずつ合わせた Rwp だけで落とさない。残った候補は組にして `auto_rietveld(phases=…)` で確かめる |
@@ -172,13 +172,13 @@ Tsumugin には、ピークを 1 本ずつフィットして指数付け用の�
 | 規則 | 分類 | Tsumugin での扱い |
 |---|---|---|
 | FI1 | 実装済み | 放射線を推測しない点は R1・R2 と同じ (`topas/instrument.py::_emission_lines`)。ピークの面積だけのフィットは無い |
-| FI2 | 不採用 | 理由: 観測データを加工しない方針を採った。相の同定では Kα2 を観測から引かず、計算側のピークに Kα2 を足す |
-| FI3 | 不採用 | 理由: FI2 と同じ。Kα2 を観測データから引かないので、その手順も要らない |
+| FI2 | 不採用 | 理由: 相の同定では、観測から Kα2 を引く代わりに、計算側のピークに Kα2 を足す方式を採っている (`reference/kalpha.py::add_kalpha2_satellites`)。既定では働かず、同定のツールの `kalpha2` 引数で指定する (今は呼べない。SM の節を参照) |
+| FI3 | 不採用 | 理由: FI2 と同じ。観測から Kα2 を引かないので、引く手順も要らない |
 | FI4 | 未対応 | 同定で使うピーク検出は、最大強度の 5% を超える極大を拾うだけ。σ のしきい値も面積も無いので、弱い線を落とす |
 | FI5 | 未対応 | ピークフィットが無い |
 | FI6 | 未対応 | ピークフィットが無い |
 | FI7 | 未対応 | ピークフィットが無い |
-| FI8 | 未対応 | ピークフィットは無い。残差を Rwp ではなく場所で見る考えは、Rietveld の `residual_report` で使える |
+| FI8 | 未対応 | ピークフィットは無い。残差を Rwp ではなく場所で見る考えは、Rietveld の `residual_report(x=…, yobs=…, ycalc=…)` で使える |
 | FI9 | 未対応 | 残差の形から幅の過不足を判定する機能は無い。考え方は Rietveld の残差を読むときにも役立つ |
 | FI10 | 未対応 | ピークフィットが無い |
 | FI11 | 未対応 | ピークフィットが無い |
@@ -217,7 +217,7 @@ Tsumugin に指数付けの機能は無い。格子が分からない相は、�
 | IN13 | 未対応 | 指数付けが無い |
 | IN14 | 未対応 | 指数付けが無い |
 | IN15 | 未対応 | 指数付けが無い |
-| IN16 | 未対応 | 超格子の検査が無い。弱い反射が説明されずに残っていないかは、`residual_report` で見る |
+| IN16 | 未対応 | 超格子の検査が無い。弱い反射が説明されずに残っていないかは、`residual_report(x=…, yobs=…, ycalc=…)` で見る |
 | IN17 | 未対応 | 格子の候補を Pawley で比べる機能が無い。R31 の比較は、採用した解の格子を固定して行うもの |
 | IN18 | 未対応 | 格子の候補を Pawley で比べる機能が無い |
 | IN19 | 未対応 | 消滅則を Pawley で調べる機能が無い |
