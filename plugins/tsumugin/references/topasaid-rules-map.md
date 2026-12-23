@@ -26,7 +26,8 @@ TopasAId (Durham University ほか、MIT) がまとめた TOPAS 解析の規則 
 | 不採用 | 検討したうえで採っていない。理由を添えた |
 | 対象外 | TopasAId の運用やスクリプトに固有で、Tsumugin には当てはまる場面が無い |
 
-断りの無い限り `backend="topas"` の経路の話である。GSAS 経路でだけできるものは、そう書いた。「部分的」と書いた行は、
+断りの無い限り `backend="topas"` の経路の話である。GSAS 経路でだけできるものは、そう書いた。
+⚠ `backend` を省くと GSAS-II で回る。比べる解析どうしでは、必ず同じ `backend` を渡す。「部分的」と書いた行は、
 規則の一部だけを満たす。対応の確認は 2026-12-23 の `main` (PR #308 まで) と、上流のコミット `e28dcff` に対して行った。
 [M12 のベンチマーク](../../../docs/benchmark/m12-topas/README.md)が引く規則番号は、それより前の上流コミット `06ce124b` のもの。
 
@@ -48,8 +49,8 @@ TopasAId (Durham University ほか、MIT) がまとめた TOPAS 解析の規則 
 
 | 規則 | 分類 | Tsumugin での扱い |
 |---|---|---|
-| R1 | 実装済み | 波長を推測しない。装置ファイルに波長が無ければ止まる (`topas/instrument.py::_emission_lines`)。手がかりは `read_pattern_metadata(data_path=…)` と `list_instrument_presets()` で探し、無ければユーザーに聞く。⚠ `propose_data_preprocessing(wavelength=…)` と session を取るツールは、省略すると Cu Kα1 とみなす |
-| R2 | 実装済み | 偏光因子は装置ファイルの `Polariz.` から組み、無ければ止まる (`topas/instrument.py::lab_lp_factor_line`)。角度を推測せずユーザーに聞き、`create_instrument_params(polarization=…)` で書く |
+| R1 | 実装済み | 波長を推測しない。装置ファイルに波長が無ければ止まる (`topas/instrument.py::_emission_lines`)。手がかりは `read_pattern_metadata(data_path=…)` と `list_instrument_presets()` で探し、無ければユーザーに聞く。⚠ `propose_data_preprocessing(wavelength=…)`・`identify_and_add_phase(wavelength=…)`・`sequential_rietveld(phase_id=…)` の `wavelength` と、session を取るツールは、省略すると Cu Kα1 とみなす |
+| R2 | 実装済み | 偏光因子は装置ファイルの `Polariz.` から組み、無ければ止まる (`topas/instrument.py::lab_lp_factor_line`)。角度を推測せずユーザーに聞き、`create_instrument_params(polarization=…)` で書く。⚠ **このツールは `polarization` を省くと既定値 (実験室 0.7・放射光 0.95) を黙って書く**ので、必ず渡す |
 | R3 | 未対応 | 可変スリットの強度補正は無い。可変スリットで測ったデータかをユーザーに確かめ、そうなら強度に由来する値 (ADP・占有率・重量分率) が偏りうると伝える |
 | R4 | 不採用 | 理由: 解析的な Cu Kα の放射プロファイルを実測で比べると、Rwp の差は 0.02〜0.03 ポイントしかない。一方で装置ファイルの波長を上書きし、格子が 6×10⁻⁵ 動く。波長は装置ファイルの値を使う (R1 を優先) |
 | R5 | 実装済み | INP の先頭の統計行は自動で入る (`topas/inp.py::_header`) |
@@ -93,7 +94,7 @@ TopasAId (Durham University ほか、MIT) がまとめた TOPAS 解析の規則 
 | R26 | 可能 | 選択配向は既定では試さない。必要なら `{"preferred_orientation": 4}` の段を足す: `auto_rietveld(stages=…, backend="topas")`。足した段は既定の段列の後ろに付くので、座標より前には試せない |
 | R27 | 実装済み | X 線だけの解析で、原子番号が相の最大の半分以上の原子を先に解く (`topas/flags.py::HEAVY_COORDS`、PR #308 でマージ済み)。効果は小さい。中性子が混ざる解析では分けない |
 | R28 | 未対応 | 部分的。軽い原子は重い原子の後に解くが、全域へ広げる前に解く。規則は「全域へ広げた後」としている。この違いの良し悪しは測っていない |
-| R29 | 可能 | ⚠ **有機・分子性の構造でも、既定では座標を解く。** 固定するなら `phases[].frozen_coord_labels` に全原子を入れて `auto_rietveld(phases=…)`。距離・角度の拘束を渡す引数は MCP に無い (GSAS 経路の Python の関数にはある)。剛体と z-matrix も無い |
+| R29 | 可能 | ⚠ **有機・分子性の構造でも、既定では座標を解く。** 固定するなら `phases[].frozen_coord_labels` に全原子を入れて `auto_rietveld(phases=…, backend="topas")`。距離・角度の拘束を渡す引数は MCP に無い (GSAS 経路の Python の関数にはある)。剛体と z-matrix も無い |
 | R30 | 実装済み | 省いていた Gaussian 幅の U,V を最後に戻す (`topas/recipe.py::build_topas_recipe`) |
 | R31 | 実装済み | 最後に Pawley と同じ考えで到達可能な Rwp を測り、`final_checks.pawley` に出す (`topas/engine.py::_pawley_comparison`)。採用する解は変えない。解析の最初に Pawley で格子を確かめることはできない |
 
@@ -140,16 +141,16 @@ TopasAId (Durham University ほか、MIT) がまとめた TOPAS 解析の規則 
 | 規則 | 分類 | Tsumugin での扱い |
 |---|---|---|
 | R57 | 可能 | 選択肢の 1 つ目 (CIF の値で固定) は `phases[].frozen_uiso_labels` に全原子を入れて `auto_rietveld(phases=…, backend="topas")`。2 つ目 (全相で 1 つの ADP) は無い。`{"uiso": "shared"}` は相ごとに 1 つ |
-| R58 | 可能 | 既定では座標を解く。`phases[].frozen_coord_labels` に全原子を入れて `auto_rietveld(phases=…)` |
+| R58 | 可能 | 既定では座標を解く。`phases[].frozen_coord_labels` に全原子を入れて `auto_rietveld(phases=…, backend="topas")` |
 | R59 | 実装済み | 部分的。TOPAS 経路は 1% (R24) を超えたときに警告するだけで、合否は変えない (`topas/finalize.py::cell_drift_warnings`)。0.5% で妥当性を不合格にするのは GSAS 経路。0.5〜1% の移動は `refined_cells` を見て自分で確かめる |
 | R60 | 未対応 | 選べるのは TCHZ と、分解能を固定する形 (R9) だけ。規則が勧める (ii) と (iv) は無い |
 | R61 | 可能 | 候補ごとに 1 回ずつ `auto_rietveld(histograms=…, phases=…, backend="topas")` を回す。範囲は `histograms[].two_theta_limits`、座標と ADP は R57・R58 の指定で固定する。ADP とゼロ点の範囲は変えられない |
-| R62 | 可能 | 候補を 1 相ずつ合わせた Rwp だけで落とさない。残った候補は組にして `auto_rietveld(phases=…)` で確かめる |
+| R62 | 可能 | 候補を 1 相ずつ合わせた Rwp だけで落とさない。残った候補は組にして `auto_rietveld(phases=…, backend="topas")` で確かめる |
 | R63 | 実装済み | 部分的。系列の解析では、同定のスコアで足切りした残りを全部試し、最も良いものを足す (`insitu/engine.py::_try_add_phase`)。⚠ **受理の判定は規則と違い、既定では Rwp の相対改善 1%。** 有意性で判定する案は PR #309 (未マージ。既定は変えない) にある。単一の測定では自動で試さない |
 | R64 | 実装済み | 部分的。逐次減算の同定は、背景を引いた残差を、生の計数から見積もった雑音と比べる (`reference/iterative.py::identify_pattern`)。Rietveld の候補の検査には使っていない |
 | R65 | 可能 | 残った相を全部入れて `auto_rietveld(phases=…, backend="topas")`。全域への拡張は既定で行う |
 | R66 | 可能 | 自動では戻さない。落とした相を足した組をもう一度 `auto_rietveld(phases=…, backend="topas")` で回して比べる |
-| R67 | 可能 | 自動では消さない。格子の移動とサイズ、重量分率を見て、ユーザーの承認を取ってから `refine_with_revisions(actions=…)` に `RemovePhase` を渡す |
+| R67 | 可能 | 自動では消さない。格子の移動とサイズ、重量分率を見て、ユーザーの承認を取ってから `refine_with_revisions(actions=…, backend="topas")` に `RemovePhase` を渡す |
 | R68 | 対象外 | 報告の書き方。Tsumugin では `warnings` と `judgment_requests` の内容を報告に書く |
 | R69 | 実装済み | 重量分率と esd を `phase_weight_fractions`・`phase_weight_fraction_esd` に出す (`topas/inp.py::_str_block`) |
 | R70 | 未対応 | 試料全体の元素組成は出ない |
@@ -235,7 +236,7 @@ Tsumugin に指数付けの機能は無い。格子が分からない相は、�
 供給元を設定する口が無く、必ず `reference_provider` のエラーが返る (2026-12-23 に確認)。下で「コアの機能」と書いたものは
 コードにはあるが、この 3 つを通しては呼べない。今使えるのは、Materials Project を直接引く
 `identify_and_add_phase(two_theta=…, intensity=…, elements=…, workdir=…)` と、系列の `sequential_rietveld(phase_id=…)` で、
-どちらも Materials Project の API キーが要る。
+どちらも Materials Project の API キーが要る。⚠ どちらも波長を省くと Cu Kα1 で探すので、必ず渡す (R1)。
 
 | 規則 | 分類 | Tsumugin での扱い |
 |---|---|---|
@@ -248,7 +249,7 @@ Tsumugin に指数付けの機能は無い。格子が分からない相は、�
 | SM7 | 対象外 | TopasAId のライブラリのファイル名の規則 |
 | SM8 | 対象外 | TopasAId のライブラリへの取り込みの規則 |
 | SM9 | 対象外 | TopasAId のライブラリの一括計算の規則 |
-| SM10 | 可能 | 波長は測定ごとに `identify_and_add_phase(wavelength=…)` へ渡す。装置の条件は `create_instrument_params(from_data_path=…, out_path=…)` で装置ファイルにする。推測しない (R1) |
+| SM10 | 可能 | 波長は測定ごとに `identify_and_add_phase(wavelength=…)` へ渡す。装置の条件は `create_instrument_params(from_data_path=…, out_path=…, polarization=…)` で装置ファイルにする。波長も偏光も、省くと既定値が黙って使われる (R1・R2)。推測で埋めない |
 | SM11 | 実装済み | 部分的。Materials Project の等価な構造は 1 つにまとめる (`mp/provider.py::_select_representatives`)。セルのずれを許した似た回折図形のまとめは無い |
 | SM12 | 実装済み | コアの機能。足りない線と余分な線の両方に罰を付ける (`reference/scoring.py::dara_peak_score`)。重みは規則と違う |
 | SM13 | 未対応 | 残りが多いときに、格子の範囲を広げて探し直す手順は無い |
@@ -265,7 +266,7 @@ Tsumugin に指数付けの機能は無い。格子が分からない相は、�
 | SM23 | 未対応 | 新相の受理に有意性を使っていない。残差の自己相関を考慮した有意性は PR #309 (未マージ) にあり、そこでも既定の判定は変えない |
 | SM24 | 未対応 | 残差との整合で候補を先に絞る手順は無い |
 | SM25 | 未対応 | 弱い相を残差から拾い直す手順は無い |
-| SM26 | 可能 | 既定では選択配向を入れない。必要なときだけ R43 の段を足す: `auto_rietveld(stages=…)` |
+| SM26 | 可能 | 既定では選択配向を入れない。必要なときだけ R43 の段を足す: `auto_rietveld(stages=…, backend="topas")` |
 | SM27 | 可能 | 相の組を変えたモデルを `compare_structure_models(histograms=…, variants=…)` で比べる (GSAS 経路)。差は σ ではなく BIC。僅差ならユーザーに聞く |
 | SM28 | 未対応 | 良い組への自動の置き換えはしない。相の変更はユーザーの承認を取る |
 | SM29 | 未対応 | 相ごとの信頼度 (High・Medium など) は出ない |
