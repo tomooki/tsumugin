@@ -34,5 +34,7 @@ frontend を触ったときだけ: `cd frontend && npm install && npm run lint &
 - テストをパイプに流さない (`pytest | tee` は終了コードを潰す)。
 - `git add -A` は使わない。変更したファイルを列挙する。
 - 未公開データの数値をリポジトリ・PR・Issue に書かない (`docs/benchmark/README.md` の規約)。
-- 妥当性ゲートや既定レシピなど**結果の数値が動く既定**を変えるときは、先に人に確認する。
+- 妥当性ゲートや既定レシピなど**結果の数値が動く既定**を変えるときは、変更前後の数値と根拠を PR に書く。
+  人に聞くかどうかの基準と、マージの条件は `/issue-work` §8.6。
+- 新規機能の順番は `docs/ROADMAP.md`。
 - Issue を自動で進める手順は `/issue-work`、その設計は `docs/design/issue-auto-loop/architecture.md`。
