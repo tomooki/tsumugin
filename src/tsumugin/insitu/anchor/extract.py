@@ -156,6 +156,7 @@ def _refine_anchor(
         phase_fractions=fracs, confidence=float(confidence), validity_passed=res.validity.passed,
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res), fallback=fallback,
         phase_n_params=dict(getattr(res, "phase_n_params", {})),
+        phase_n_clamped=dict(getattr(res, "phase_n_clamped", {})),
         phase_weight_fractions=wfracs, phase_weight_fraction_esd=wfrac_esd, cell_esd=cesd,
         alkali=alkali, ab_check=ab_check, **_artifact_of(res),  # type: ignore[arg-type]
         **_exports_of(res),  # type: ignore[arg-type]

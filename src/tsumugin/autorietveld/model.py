@@ -1643,3 +1643,7 @@ class AutoRietveldResult:
     #   名前 (``::constr0``) に置き換えるので、有無が拘束の書き方で変わる。相集合の違う fit を bic で
     #   比べるとき、足した相の罰の下限に使う。空 = 数えられなかった (共分散なし/スタブ)。
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
+    # 相名 → 解放したが上下限で止まって、最後の精密化の変数から外れた数 (`clamped_parameters` のうちその
+    #   相のもの。上の ``phase_n_params`` には入らない)。止まった値もデータが選んだものなので、相を足した
+    #   罰に数える — 数えないと、余分な相ほど変数が端で止まりやすい分だけ採られやすくなる。
+    phase_n_clamped: Mapping[str, int] = field(default_factory=dict)

@@ -734,6 +734,7 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     "frozen_parameters": ("frozen_parameters", ""),
     "clamped_parameters": ("clamped_parameters", ""),
     "phase_n_params": ("phase_n_params", ""),
+    "phase_n_clamped": ("phase_n_clamped", ""),
     "final_polish": ("final_polish", ""),
     "coord_jitter_moved": (
         UNEXPOSED,
@@ -913,6 +914,7 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "実際に精密化した変数の数 (#262; M10 のみ)。相集合の比較の bic の母数 — ③ が ΔBIC を検算する",
     ),
     "phase_n_params": ("phase_n_params", "そのうち相ごとの数 (#262; 相分率を除く)。足した相の罰の検算"),
+    "phase_n_clamped": ("phase_n_clamped", "上下限で止まって変数から外れた相ごとの数。足した相の罰に入る"),
     # --- 未露出 (宣言することで「忘れた」ではなく「既知の穴」であることを示す) ---
     "n_obs": (
         UNEXPOSED,

@@ -194,6 +194,7 @@ class Anchor:
         admissibility の入力。既定空 dict (取れない runner/スタブ)。
     :param n_params: 段階 B で実際に精密化した変数の数 (#262; 0 = 不明)。
     :param phase_n_params: そのうち相ごとの数 (相分率を除く)。
+    :param phase_n_clamped: 上下限で止まって変数から外れた、相ごとの数。
     """
 
     frame_index: int
@@ -220,6 +221,7 @@ class Anchor:
     crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
     n_params: int = 0
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
+    phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def phase_names(self) -> tuple[str, ...]:

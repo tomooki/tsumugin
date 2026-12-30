@@ -59,6 +59,7 @@ def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResul
         fit_pattern_paths=tuple(anchor.fit_pattern_paths),
         crystallite_size_nm=dict(anchor.crystallite_size_nm),
         n_params=anchor.n_params, phase_n_params=dict(anchor.phase_n_params),
+        phase_n_clamped=dict(anchor.phase_n_clamped),
     )
 
 

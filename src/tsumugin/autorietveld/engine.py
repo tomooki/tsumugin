@@ -2624,6 +2624,15 @@ def _phase_n_params_map(gpx, g2phases) -> dict[str, int]:
     return out
 
 
+def _phase_n_clamped_map(g2phases, stopped: "Iterable[str]") -> dict[str, int]:
+    """相名 → 上下限で止まって varyList から外れた、その相の変数の数 (`_phase_n_params_map` の残り)。
+
+    :param stopped: 自分が境界に当たった変数だけ (拘束で一緒に止まった相手は独立な変数ではないので渡さない)
+    """
+    owners = [v.split(":")[0] for v in stopped if not v.endswith(":Scale")]
+    return {ph.name: owners.count(str(ph.id)) for ph in g2phases}
+
+
 def _constrained_free_counts(gpx, vary: "Sequence[str]") -> dict[str, int]:
     """相 id → 線形拘束 (占有率の和など) の中に残っている自由な変数の数。
 
@@ -4136,7 +4145,9 @@ def run_auto_rietveld(
         phase_fractions = _phase_fraction_map(g2phases, g2hists)
         # 出版用の不確かさ: 格子 esd と GSAS 自身が算出した重量分率 (±esd)。共分散が無ければ空へ縮退。
         # 改めて解放した Size は落とし、拘束で一緒に止まった占有率は足す。
-        clamped_vars = (clamped_vars & _frozen_variables(gpx)) | set(held_occupancy_esd)
+        clamped_vars &= _frozen_variables(gpx)
+        phase_n_clamped = _phase_n_clamped_map(g2phases, clamped_vars)
+        clamped_vars |= set(held_occupancy_esd)
         cell_esd = _cell_esd_map(g2phases)
         cell_esd, clamped_terms = _mark_clamped_lengths(g2phases, cell_esd, clamped_vars)
         clamped_vars |= clamped_terms
@@ -4200,6 +4211,7 @@ def run_auto_rietveld(
         frozen_parameters=tuple(sorted(frozen_vars)),
         clamped_parameters=tuple(sorted(clamped_vars)),
         phase_n_params=phase_n_params,
+        phase_n_clamped=phase_n_clamped,
         final_polish=final_polish,
         atom_coords=atom_maps.coords,
         atom_coord_esd=atom_maps.coord_esd,

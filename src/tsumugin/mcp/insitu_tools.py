@@ -268,6 +268,7 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 # 【#262】: 実際に精密化した変数の数 (M10 のみ; 0 = 不明 — bic は固定母数へ落ちる)
                 "n_params": int(f.n_params),
                 "phase_n_params": {k: int(v) for k, v in f.phase_n_params.items()},
+                "phase_n_clamped": {k: int(v) for k, v in f.phase_n_clamped.items()},
             }
             for f in result.frames
         ],

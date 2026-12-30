@@ -109,6 +109,8 @@ def test_cell_stopped_by_its_box_is_the_cell_the_rwp_was_computed_with(tmp_path)
     assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
     assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
     assert result.clamped_parameters == ("0::A0", "0::A1")
+    # 独立に止まったのは A0 だけ (A1 は対称性で従う)
+    assert (dict(result.phase_n_params), dict(result.phase_n_clamped)) == ({"x": 1}, {"x": 1})
     assert result.cell_esd["x"][:2] == (None, None) and result.cell_esd["x"][2] > 0.0
     # 境界のどちら側へ出たかは、回し直した後も丸める前の値から判る
     hit = next(e for e in ledger.entries if e.kind == "m7_stage_bound_hit").payload["hits"][0]
