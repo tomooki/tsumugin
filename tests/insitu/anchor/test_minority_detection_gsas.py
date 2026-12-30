@@ -232,3 +232,32 @@ def test_injected_phase_takes_the_given_cell_and_width(detection_spec, tmp_path)
     _, broad = added("size", crystallite_size_um=0.01)
     assert broad.max() < 0.5 * plain.max()
     assert broad.sum() == pytest.approx(plain.sum(), rel=0.1), "線幅だけが変わり、量は変わらない"
+
+
+def test_points_at_or_below_zero_are_kept_so_that_injected_peaks_have_no_holes(detection_spec, tmp_path):
+    """背景を引いて 0 以下になった点は GSAS が重み 0 で読む。足した相のピークがそこに立つなら使う点に戻す。"""
+    import numpy as np
+
+    from tsumugin.autorietveld.model import PhaseSpec
+    from tsumugin.gpxstore import GpxContext, gpx_context
+    from tsumugin.insitu.anchor import DetectionConfig
+    from tsumugin.insitu.anchor.injection import gsas_injector
+
+    s = detection_spec
+    x, y, esd = np.loadtxt(s["frames"][0]["data_path"]).T
+    net = y - np.percentile(y, 30)
+    path = tmp_path / "net.xye"
+    np.savetxt(path, np.column_stack([x, net, esd]), fmt="%.6f")
+    runner = make_gsas_runner(
+        instrument_path=s["instrument"]["path"], radiation=Radiation.XRAY_LAB,
+        geometry=Geometry.DEBYE_SCHERRER, max_cyc=8, background_coeffs=3)
+    frame = FrameSpec(str(path), data_format="XYE")
+    major, minor = (PhaseSpec.from_dict(p) for p in s["phases"])
+    with gpx_context(GpxContext(run_dir=str(tmp_path))):
+        base = runner(frame, (major,), None)
+    got = gsas_injector(frame, base, minor, (0.0, 0.1), str(tmp_path), DetectionConfig(noise_seed=None))
+    assert (net <= 0).sum() > 500
+    for dose in (0.0, 0.1):
+        written = np.loadtxt(got[dose].data_path)
+        assert len(written) == len(x)
+        assert written[:, 2].max() < 1.5 * esd.max(), "誤差が発散していない"
