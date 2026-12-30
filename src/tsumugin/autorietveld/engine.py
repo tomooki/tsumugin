@@ -299,6 +299,9 @@ class _ClampLog:
     :param size_rounds: 書き戻しの丸め (`detect_size_writeback_clamps`) の回ごとの検出
     :param size_pinned: engine が置き直して凍結した Size
     :param unresolved: 置き直せずに残った丸め (空でなければ記録 Rwp の状態を保存できていない)
+    :param held_occupancy_esd: 占有率が 0–1 の境界で止まったため esd を失った占有率 (拘束で結ばれた相手を
+        含む) → **止める前の** esd。回し直した共分散には無いが、データがその占有率をどれだけ決めているかは
+        変わらない。落とすとアルカリ量の誤差伝播 (`insitu.charge`) がその寄与を黙って 0 にする
     :param retries: 初期 λ を上げた再試行で通った精密化の、初回の失敗理由
     """
 
@@ -307,6 +310,7 @@ class _ClampLog:
     size_rounds: list[tuple[SizeWritebackClamp, ...]] = field(default_factory=list)
     size_pinned: list[str] = field(default_factory=list)
     unresolved: tuple[SizeWritebackClamp, ...] = ()
+    held_occupancy_esd: dict[str, float] = field(default_factory=dict)
     retries: list[str] = field(default_factory=list)
 
     @property
@@ -351,6 +355,7 @@ def _refine_once(
         返さない)。False なら ``clamps.unresolved`` を見て呼び手が扱う (段ループの ``gate:size_clamp``)
     """
     log = clamps if clamps is not None else _ClampLog()
+    occupancy_esds: dict[str, float] = {}
     while True:
         frozen_before = _frozen_variables(gpx)
         first_error = _refine_with_retry(gpx, dlg)
@@ -360,10 +365,19 @@ def _refine_once(
         values = read_variable_values(gpx)
         log.unresolved = detect_size_writeback_clamps(values)
         if not dropped and not log.unresolved:
+            if occupancy_esds:
+                left = read_variable_esds(gpx)
+                log.held_occupancy_esd.update(
+                    {n: v for n, v in occupancy_esds.items() if n not in left}
+                )
             return
         if dropped:
             log.bound_raw.update({n: values.get(n, float("nan")) for n in dropped})
             log.bound_rwps.append(_rvals(gpx)[0])
+            if any("::Afrac:" in n for n in dropped):
+                for n, v in read_variable_esds(gpx).items():
+                    if "::Afrac:" in n:
+                        occupancy_esds.setdefault(n, v)
         pinned: list[str] = []
         if log.unresolved:
             found = tuple(_clip_pin_to_box(gpx, c) for c in log.unresolved)
@@ -2589,6 +2603,24 @@ def _cell_esd_map(g2phases) -> dict[str, CellEsd]:
     return out
 
 
+def _with_held_occupancy_esd(
+    maps: AtomMaps, g2phases, held: "Mapping[str, float]"
+) -> AtomMaps:
+    """境界で止まった占有率に、止める前の esd を戻す (`_ClampLog.held_occupancy_esd`)。"""
+    if not held:
+        return maps
+    out = {phase: dict(per_label) for phase, per_label in maps.occupancy_esd.items()}
+    for ph in g2phases:
+        per_label = out.get(ph.name)
+        if per_label is None:
+            continue
+        labels = [atom_row(row, ph.data["General"]["AtomPtrs"]).label for row in ph.data["Atoms"]]
+        for i, label in enumerate(labels):
+            if per_label.get(label) is None and f"{ph.id}::Afrac:{i}" in held:
+                per_label[label] = held[f"{ph.id}::Afrac:{i}"]
+    return _dc_replace(maps, occupancy_esd=out)
+
+
 def _cell_esd_from_covariance(ph) -> CellEsd:
     """保存した格子と最終の共分散から格子の esd を出す (varyList に無い A 項は分散 0)。
 
@@ -3410,6 +3442,7 @@ def run_auto_rietveld(
         #   突き合わせるので、revert で巻き戻った分はそこで落ちる。
         clamped_vars: set[str] = set()
         pinned_sizes: set[str] = set()
+        held_occupancy_esd: dict[str, float] = {}
 
         for stage in stages:
             snap = tmp_path / "snap.gpx"
@@ -3787,6 +3820,7 @@ def run_auto_rietveld(
                 clamped_stages.append(len(stage_results))
                 clamped_vars |= clamps.variables
                 pinned_sizes |= set(clamps.size_pinned)
+                held_occupancy_esd.update(clamps.held_occupancy_esd)
             for extra in note_extras:
                 note = f"{note}; {extra}" if note else extra
 
@@ -3984,13 +4018,16 @@ def run_auto_rietveld(
         final_nobs = _nobs(gpx) if stage_results else 0
         phase_fractions = _phase_fraction_map(g2phases, g2hists)
         # 出版用の不確かさ: 格子 esd と GSAS 自身が算出した重量分率 (±esd)。共分散が無ければ空へ縮退。
-        clamped_vars &= _frozen_variables(gpx)
+        # 改めて解放した Size は落とし、拘束で一緒に止まった占有率は足す。
+        clamped_vars = (clamped_vars & _frozen_variables(gpx)) | set(held_occupancy_esd)
         cell_esd = _cell_esd_map(g2phases)
         cell_esd, clamped_terms = _mark_clamped_lengths(g2phases, cell_esd, clamped_vars)
         clamped_vars |= clamped_terms
         wt_fracs, wt_frac_esd = _weight_fraction_maps(g2phases, g2hists)
         # 原子パラメータ (FR-318 T7/T11: ラベルキー占有率/Uiso/多重度 + 占有率 esd の 2 状態)。
-        atom_maps = _atom_result_maps(g2phases)
+        atom_maps = _with_held_occupancy_esd(
+            _atom_result_maps(g2phases), g2phases, held_occupancy_esd
+        )
         micro = _microstructure_maps(g2phases, g2hists)
         resid_tt, resid_int, resid_sig = _extract_residual(g2hists, histograms)
 
@@ -4249,7 +4286,9 @@ def probe_from_gpx(
         rwp, gof, nvar = _rvals(gpx)
         g2phases, g2hists = gpx.phases(), gpx.histograms()
         refined_cells, _uiso, _occ = _extract_state(g2phases)
-        atom_maps = _atom_result_maps(g2phases)
+        atom_maps = _with_held_occupancy_esd(
+            _atom_result_maps(g2phases), g2phases, clamps.held_occupancy_esd
+        )
         micro = _microstructure_maps(g2phases, g2hists)
         wt_fracs, wt_frac_esd = _weight_fraction_maps(g2phases, g2hists)
         prof_full = _extract_profile(g2hists)
@@ -4271,7 +4310,9 @@ def probe_from_gpx(
             validity=ValidityReport(passed=True),
             n_obs=_nobs(gpx),
             cell_esd=probe_cell_esd,
-            clamped_parameters=tuple(sorted(clamps.variables | clamped_terms)),
+            clamped_parameters=tuple(sorted(
+                clamps.variables | clamped_terms | set(clamps.held_occupancy_esd)
+            )),
             phase_weight_fractions=wt_fracs,
             phase_weight_fraction_esd=wt_frac_esd,
             atom_uiso=atom_maps.uiso,

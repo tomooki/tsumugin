@@ -50,14 +50,17 @@ _SIZE_STRAIN = RefinementStage("size_strain", {"size_strain": True}, "")
 _UISO = RefinementStage("uiso", {"uiso": True}, "")
 
 
-def _run(tmp_path: Path, start_a: float, recipe, stability, *, broad_instrument=False):
+def _run(tmp_path: Path, start_a: float, recipe, stability, *, broad_instrument=False,
+         start_mn: str = "Mn", phase_kw=None):
     from tsumugin.autorietveld.engine import run_auto_rietveld
     from tsumugin.prereg_eval.synth_gsas import SimPhase, simulate_pattern
     from tsumugin.store import Ledger
 
     truth, start = tmp_path / "truth.cif", tmp_path / "start.cif"
     truth.write_text(_CIF.format(a=7.0), encoding="utf-8")
-    start.write_text(_CIF.format(a=start_a), encoding="utf-8")
+    start.write_text(
+        _CIF.format(a=start_a).replace("Mn1 Mn", f"Mn1 {start_mn}"), encoding="utf-8"
+    )
     sim = simulate_pattern(
         [SimPhase(str(truth), "x", 1.0)], instrument="sync_ds", out_dir=str(tmp_path),
         stem="p", max_counts=1e4, seed=1,
@@ -77,7 +80,7 @@ def _run(tmp_path: Path, start_a: float, recipe, stability, *, broad_instrument=
     )
     ledger = Ledger()
     result = run_auto_rietveld(
-        [hist], [PhaseSpec(str(start), "x", format_hint="CIF")], recipe=recipe,
+        [hist], [PhaseSpec(str(start), "x", format_hint="CIF", **(phase_kw or {}))], recipe=recipe,
         stability=stability, max_cyc=8, ledger=ledger, keep_gpx=str(tmp_path / "final.gpx"),
         blas_threads=1,
     )
@@ -134,6 +137,18 @@ def test_a_pinned_size_is_released_again_by_a_later_size_strain_stage(tmp_path):
     clamps = [e.payload["stage"] for e in ledger.entries if e.kind == "m7_stage_size_clamp"]
     assert clamps == ["size_strain", "size_strain again"]  # 2 回目も Size を実際に動かした
     assert "0:0:Size;i" in result.clamped_parameters
+
+
+def test_an_occupancy_stopped_at_one_keeps_the_esd_the_data_gave_it(tmp_path):
+    """上限を超えた占有率は 1.0 で止まる。esd を落とすと、アルカリ量の誤差伝播がその寄与を 0 にする。"""
+    phase_kw = {"free_occupancy_labels": ("Mn1",)}
+    occ = RefinementStage("occ", {"occupancy": True}, "")
+    result, _ = _run(tmp_path, 6.999, (_BG, _CELL, occ), None, start_mn="Cr", phase_kw=phase_kw)
+    assert result.atom_occupancy["x"]["Mn1"] == 1.0
+    assert "0::Afrac:1" in result.clamped_parameters
+    assert 0.0 < result.atom_occupancy_esd["x"]["Mn1"] < 0.2
+    assert result.atom_occupancy_esd["x"]["Fe1"] is None  # 解放していない
+    assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
 
 
 def test_without_a_bound_hit_the_box_changes_nothing(tmp_path):
