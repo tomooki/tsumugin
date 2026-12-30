@@ -14,11 +14,11 @@ import numpy as np
 import pytest
 
 from tsumugin.backends.simulated import SimulatedBackend
+from tsumugin.joint.model import JointHistogram
 from tsumugin.mcp.__main__ import build_session
 from tsumugin.mcp._session_spec import (
     candidate_sets_from_spec,
     engine_notes,
-    histograms_from_spec,
 )
 from tsumugin.mcp.tools import (
     SESSION_TRANSITIONS,
@@ -121,21 +121,37 @@ def test_unexplained_peaks_reach_the_review_queue():
 
 
 @pytest.mark.mcp
-def test_joint_submission_is_kept_for_later_tools():
+def test_json_histograms_are_refused_with_the_tool_to_use():
     call = _Client()
     y = _pattern(4.0)
-    hists = [
-        {"two_theta": GRID.tolist(), "intensity": y, "probe": "xray"},
-        {"two_theta": GRID.tolist(), "intensity": _pattern(5.3)},
-    ]
-    out = call.submit(y, [[_p(4.005, "A")]], histograms=hists)
-    assert out["mode"] == "joint" and out["n_survivors"] == 1
-    # 主パターンには合うが 2 本目に合わないことが応答から読める
-    assert min(out["verified"][0]["histogram_rwp"]) > 30
-    listed = call("list_hypotheses")
-    assert out["escalations"] == listed["escalations"] == ["all_high_r"]
-    assert listed["ranked"][0]["rwp"] < 1.0
-    assert any("主パターン" in w for w in listed["warnings"])
+    hist = {"two_theta": GRID.tolist(), "intensity": y, "probe": "neutron_tof"}
+    out = call.submit(y, [[_p(4.0, "A")]], histograms=[hist])
+    assert out["error_type"] == "ValueError" and "auto_rietveld" in out["error"]
+
+
+def test_joint_results_are_kept_for_direct_callers():
+    y = np.asarray(_pattern(4.0))
+    out, after = SESSION_TRANSITIONS["submit_analysis"](
+        build_session("simulated"),
+        GRID,
+        y,
+        [[_p(4.0, "A")]],
+        histograms=(JointHistogram(two_theta=GRID, intensity=y),),
+    )
+    assert out["mode"] == "joint" and out["verified_ids"] == ["hyp-0000"]
+    assert after.verification is not None and list_hypotheses(after)["n_hypotheses"] == 1
+    # 次の単一パターン投入は、前の joint 検証を引きずらない
+    _, after = SESSION_TRANSITIONS["submit_analysis"](after, GRID, y, [[_p(4.0, "A")]])
+    assert after.verification is None
+
+
+@pytest.mark.parametrize("level", [0.0, 5.0])
+def test_measurement_without_peaks_is_not_clear_to_accept(level):
+    out = submit_analysis(
+        build_session("simulated"), GRID, np.full_like(GRID, level), [[_p(4.0, "A")]]
+    )
+    assert "unknown_phase" in out["escalations"]
+    assert any("フラットパターン" in w for w in out["warnings"])
 
 
 @pytest.mark.mcp
@@ -321,6 +337,10 @@ def test_settings_the_engine_ignores_are_reported(tmp_path):
         [[_p(0.0, "A")]],
         [[_p(float("nan"), "A")]],
         [[_p("x", "A")]],
+        [[_p(4.0, None)]],
+        [[_p(4.0, "A", scale=float("nan"))]],
+        [[_p(4.0, "A", wt_frac=-0.1)]],
+        [[_p(4.0, "A", occupancies={"Ni": float("inf")})]],
     ],
 )
 def test_bad_candidate_sets_are_refused(spec):
@@ -333,23 +353,6 @@ def test_candidate_sets_accept_dicts_and_instances():
     out = candidate_sets_from_spec([[inst], [_p(4.4, "B", structure_ref="b.cif")]])
     assert out[0][0] is inst
     assert out[1][0].structure_ref == "b.cif"
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"probe": "electron"},
-        {"probe": "neutron_tof"},  # 計算に反映されない指定は受けない
-        {"bank_id": 1},
-        {"wavelength": 1.5},
-        {"intensity": [1.0]},
-        {"hist_weight": -1},
-    ],
-)
-def test_bad_histograms_are_refused(change):
-    spec = {"two_theta": [1.0, 2.0], "intensity": [1.0, 2.0], **change}
-    with pytest.raises(ValueError):
-        histograms_from_spec([spec])
 
 
 @pytest.mark.parametrize("tt,y",

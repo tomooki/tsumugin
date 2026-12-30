@@ -1,7 +1,7 @@
 """JSON ↔ ``submit_analysis`` 入力の変換 (Issue #125)。
 
-③ は JSON しか送れないので、相 (``PhaseInstance``)・ヒストグラム (``JointHistogram``)・観測パターンを
-ここで組む。① を直接使う呼び出し (dataclass を渡す) も受ける。
+③ は JSON しか送れないので、相 (``PhaseInstance``) と観測パターンをここで組む。① を直接使う
+呼び出し (dataclass を渡す) も受ける。
 
 知らないキーは無視せず ``ValueError`` にする — たとえば ``structure_ref`` を書き間違えると、エンジンは
 仮の構造で計算して順位まで返してしまう。
@@ -11,28 +11,23 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import get_args
 
 import numpy as np
 
 from ..joint.model import JointHistogram
 from ..model import PhaseInstance
-from ..model.project import Probe
 from ._discriminate_spec import phase_instance_from_dict
 
 __all__ = [
     "candidate_sets_from_spec",
+    "checked_histograms",
     "engine_notes",
-    "histograms_from_spec",
     "pattern_from_spec",
 ]
 
 _LATTICE_KEYS = frozenset({"a", "b", "c", "alpha", "beta", "gamma"})
 _PHASE_KEYS = frozenset(
     {"phase_ref", "lattice", "scale", "wt_frac", "occupancies", "structure_ref"}
-)
-_HISTOGRAM_KEYS = frozenset(
-    {"two_theta", "intensity", "probe", "weights", "hist_weight", "bank_id"}
 )
 
 
@@ -56,6 +51,9 @@ def _phase(spec: object, label: str) -> PhaseInstance:
     if not isinstance(spec, Mapping):
         raise ValueError(f"{label} は dict である必要があります: {type(spec).__name__}")
     _refuse_unknown(label, spec, _PHASE_KEYS)
+    ref = spec.get("phase_ref")
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError(f"{label}.phase_ref は空でない文字列で指定してください: {ref!r}")
     lattice = spec.get("lattice")
     if isinstance(lattice, Mapping):
         _refuse_unknown(f"{label}.lattice", lattice, _LATTICE_KEYS)
@@ -67,6 +65,11 @@ def _phase(spec: object, label: str) -> PhaseInstance:
     values = (cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma)
     if not all(math.isfinite(v) and v > 0 for v in values):
         raise ValueError(f"{label}.lattice は正の有限値で指定してください: {values}")
+    if not (math.isfinite(phase.scale) and phase.scale > 0):
+        raise ValueError(f"{label}.scale は正の有限値で指定してください: {phase.scale!r}")
+    amounts = [*phase.occupancies.values(), *([] if phase.wt_frac is None else [phase.wt_frac])]
+    if not all(math.isfinite(v) and v >= 0 for v in amounts):
+        raise ValueError(f"{label} の occupancies / wt_frac は 0 以上の有限値で指定してください")
     return phase
 
 
@@ -156,43 +159,17 @@ def pattern_from_spec(
     return x, y
 
 
-def _histogram(spec: object, label: str) -> JointHistogram:
-    if isinstance(spec, JointHistogram):
-        return spec
-    if not isinstance(spec, Mapping):
-        raise ValueError(f"{label} は dict である必要があります: {type(spec).__name__}")
-    _refuse_unknown(label, spec, _HISTOGRAM_KEYS)
-    x, y = pattern_from_spec(spec.get("two_theta"), spec.get("intensity"), label=f"{label}.")
-    probe = spec.get("probe", "xray")
-    if probe not in get_args(Probe):
-        raise ValueError(f"{label}.probe は {list(get_args(Probe))} のいずれか: {probe!r}")
-    if probe != "xray" or spec.get("bank_id") is not None:
-        # joint の計算は probe / bank_id を記録するだけで、どのエンジンも計算に使っていない
-        raise ValueError(
-            f"{label}: probe={probe!r} / bank_id はまだ計算に反映されません (X 線・session の波長として"
-            "計算してしまう)。中性子を含む同時精密化は auto_rietveld を使ってください"
-        )
-    weights = spec.get("weights")
-    if weights is not None:
-        _, weights = pattern_from_spec(x, weights, label=f"{label}.weights: ")
-    try:
-        hist_weight = float(spec.get("hist_weight", 1.0))  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{label}: {exc}") from exc
-    if not (math.isfinite(hist_weight) and hist_weight > 0):
-        raise ValueError(f"{label}.hist_weight は正の有限値で指定してください: {hist_weight!r}")
-    return JointHistogram(
-        two_theta=x,
-        intensity=y,
-        weights=weights,  # type: ignore[arg-type]
-        hist_weight=hist_weight,
-    )
+def checked_histograms(value: object) -> tuple[JointHistogram, ...]:
+    """joint 検証に使う ``JointHistogram`` の列。JSON (dict) は ``ValueError`` で断る。
 
-
-def histograms_from_spec(spec: object) -> tuple[JointHistogram, ...]:
-    """joint 検証に使うヒストグラムの列を組む (空は単一パターン解析)。"""
-    if spec is None:
+    この経路の joint 検証は probe・バンク・ヒストグラムの重みを計算に使わず、位置の近い候補も検証前に
+    まとめる。③ から渡せるようにすると、効かない指定のまま検証済みと答えてしまう。
+    """
+    if value is None:
         return ()
-    if not _is_list(spec):
-        raise ValueError("histograms はヒストグラムの列で指定してください")
-    return tuple(_histogram(h, f"histograms[{i}]") for i, h in enumerate(spec))  # type: ignore[arg-type]
+    if not _is_list(value) or not all(isinstance(h, JointHistogram) for h in value):  # type: ignore[attr-defined]
+        raise ValueError(
+            "histograms は JSON では渡せません。複数ヒストグラムの同時精密化は"
+            " auto_rietveld の histograms、構造モデルの比較は compare_structure_models を使ってください"
+        )
+    return tuple(value)  # type: ignore[arg-type]

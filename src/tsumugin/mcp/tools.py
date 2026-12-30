@@ -41,11 +41,11 @@ from ..reference.provider import ReferenceProvider
 from ._kalpha_spec import kalpha2_from_spec
 from ._session_spec import (
     candidate_sets_from_spec,
+    checked_histograms,
     engine_notes,
-    histograms_from_spec,
     pattern_from_spec,
 )
-from ..search.tree import HypothesisTreeSearch, SearchConfig, SearchResult
+from ..search.tree import HypothesisTreeSearch, SearchResult
 from ..selection.engine import FinalSelectionEngine, detect_escalations
 from ..sequential.trajectory import Trajectory
 from ..store.ledger import Ledger
@@ -120,7 +120,7 @@ def submit_analysis(
     intensity: np.ndarray,
     candidate_phase_sets: Sequence[Sequence[PhaseInstance | Mapping[str, object]]],
     *,
-    histograms: Sequence[JointHistogram | Mapping[str, object]] = (),
+    histograms: Sequence[JointHistogram] = (),
     reason: str = "",
 ) -> dict:
     """解析を投入し、候補相集合を順位付けする。結果は以後の session 系ツールが参照する。🔵 REQ-021/022/025
@@ -135,10 +135,10 @@ def submit_analysis(
       "alpha","beta","gamma"}, "structure_ref": CIF パス, "scale", "wt_frac", "occupancies"}``
       (phase_ref / lattice の a,b,c が必須、角度は既定 90)。**実データでは structure_ref を必ず付ける** —
       無いとエンジンは仮の構造で計算する (``warnings`` に載る)
-    :param histograms: joint 検証に使う ``{"two_theta", "intensity", "probe", "weights", "hist_weight",
-      "bank_id"}`` の列。中性子 (probe が xray 以外) と bank_id は計算に反映されないので断る
+    :param histograms: joint 検証用の ``JointHistogram`` (① を直接使うとき専用)。JSON では渡せない —
+      複数ヒストグラムの同時精密化は ``auto_rietveld(histograms=[...])``
     :returns: ``mode`` / ``warnings`` / ``escalations`` / ``submission`` (session 内の投入番号) と、
-      single は ``ranked[]``、joint は ``n_survivors`` / ``verified[]`` (id / rwp / histogram_rwp)。2 回目以降の投入の仮説 id は
+      single は ``ranked[]``、joint は ``n_survivors`` / ``verified_ids``。2 回目以降の投入の仮説 id は
       ``s2-hyp-0000`` の形。不正な入力は
       ``{"error", "error_type"}``
     """
@@ -150,24 +150,6 @@ def submit_analysis(
         histograms=histograms,
         reason=reason,
     )[0]
-
-
-def _escalations(
-    search_result: SearchResult, verification: JointVerificationResult | None
-) -> list[str]:
-    """主パターンの検出結果に、joint 検証で全滅した場合の ``all_high_r`` を足す。
-
-    ``detect_escalations`` は主パターンの数値しか見ないので、主パターンに合い他のヒストグラムに
-    合わない仮説がそのまま採択可に見えてしまう。
-    """
-    found = list(detect_escalations(search_result))
-    verified = () if verification is None else verification.verified
-    if verified and "all_high_r" not in found:
-        threshold = SearchConfig().high_r_threshold
-        # 非有限 (失敗) も高 R とみなす
-        if not any(h.metrics is not None and h.metrics.rwp <= threshold for h in verified):
-            found.insert(0, "all_high_r")
-    return found
 
 
 def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
@@ -195,14 +177,14 @@ def _submit(
     intensity: np.ndarray,
     candidate_phase_sets: Sequence[Sequence[PhaseInstance | Mapping[str, object]]],
     *,
-    histograms: Sequence[JointHistogram | Mapping[str, object]] = (),
+    histograms: Sequence[JointHistogram] = (),
     reason: str = "",
 ) -> tuple[dict, AnalysisSession]:
     """``submit_analysis`` の本体。応答と、結果を載せた次の session を返す。"""
     try:
         two_theta, intensity = pattern_from_spec(two_theta, intensity)
         candidate_phase_sets = candidate_sets_from_spec(candidate_phase_sets)
-        histograms = histograms_from_spec(histograms)
+        histograms = checked_histograms(histograms)
         empty = [i for i, phases in enumerate(candidate_phase_sets) if not phases]
         if empty and not histograms:
             # 相の無い仮説は母数が少ないぶん BIC で正解に勝ちうる
@@ -241,17 +223,6 @@ def _submit(
             "mode": "joint",
             "n_survivors": len(verification.verified),
             "verified_ids": [h.id for h in verification.verified],
-            "verified": [
-                {
-                    "id": h.id,
-                    "rwp": finite_or_none(h.metrics.rwp) if h.metrics is not None else None,
-                    "histogram_rwp": [
-                        finite_or_none(m.rwp)
-                        for m in verification.joint_results[h.id].per_histogram
-                    ],
-                }
-                for h in verification.verified
-            ],
             # 検証の警告に続けて探索の警告 (平坦パターン等) と backend の警告 (GSAS の特殊位置
             #   吸着の記録など — ledger の無い経路の唯一の記録) を載せる。同種の文を畳むのは
             #   backend の警告だけ — 自身の警告は重複除去のみ。backend の警告は探索 → joint 検証の
@@ -266,12 +237,6 @@ def _submit(
                 )
             ),
         }
-        note = (
-            "一覧・比較の数値は主パターン (two_theta / intensity) だけのものです。"
-            "全ヒストグラムでの当てはまりは verified の rwp / histogram_rwp を見てください。"
-        )
-        response["warnings"].append(note)
-        search_result = replace(search_result, warnings=(*search_result.warnings, note))
         n_candidates = len(candidate_phase_sets)
     else:
         # 【単一経路】: 段階精密化 → evidence → ランキング (M0 pipeline へ委譲) 🔵
@@ -321,7 +286,7 @@ def _submit(
             "前の投入の結果を置き換えました。一覧・比較・採択できるのは今回の仮説だけです。"
         )
     response["submission"] = submission
-    response["escalations"] = _escalations(search_result, verification)
+    response["escalations"] = list(detect_escalations(search_result))
 
     # 【理由付き記録】: 投入自体を mcp_submit で追記する (REQ-025) 🔵
     session.ledger.append(
@@ -375,7 +340,7 @@ def list_hypotheses(session: AnalysisSession) -> dict:
     summary = session.search_result.to_summary()
     # 【Issue #125】: accept 前に③がエスカレーションを確認できる唯一の場所。空でなければ
     # 自動 accept せず review queue を確認すべき、というシグナルを ③ に渡す (SKILL.md 手順)。
-    summary["escalations"] = _escalations(session.search_result, session.verification)
+    summary["escalations"] = list(detect_escalations(session.search_result))
     return summary
 
 
@@ -513,7 +478,7 @@ def accept_hypothesis(
         "accepted_by": accepted.accepted_by,
         # 【Issue #125】: accept 対象の SearchResult に対するエスカレーション再計算 (detect_escalations
         #   は純粋関数・副作用ゼロなので同じ result に対し何度呼んでも同じ tuple を返す, NFR-102) 🔵
-        "escalations": _escalations(session.search_result, session.verification),
+        "escalations": list(detect_escalations(session.search_result)),
     }
 
 

@@ -372,7 +372,8 @@ class HypothesisTreeSearch:
 
         一覧・比較・採択・書き出しは ``SearchResult`` を入力に取るので、単一パターン解析の結果も同じ
         形で渡す (Issue #125)。精密化はやり直さず、良好解の抽出と未マッチ集約だけを ``search`` と同じ
-        処理で行う。計算パターンを出せず未マッチを調べられなかったときは、未知相の疑いありとして
+        処理で行う。観測ピークが無い・計算パターンを出せないなどで未マッチを
+        調べられなかったときは、未知相の疑いありとして
         扱い、理由を ``warnings`` に載せる。
         """
         ledger = analysis.ledger
@@ -387,7 +388,9 @@ class HypothesisTreeSearch:
         unmatched = _EMPTY_UNMATCHED
         warnings: tuple[str, ...] = ()
         if not observed:
+            # 空の測定は仮説なしでも残差 0 で合ってしまう。調べられなかったのと同じ扱いにする
             ledger.append("warning", {"reason": "flat_pattern_no_observed_peaks"})
+            unmatched = replace(_EMPTY_UNMATCHED, unknown_phase_flag=True)
             warnings = (_FLAT_PATTERN_WARNING,)
         else:
             good_cluster_ids = self._extract_good_cluster(ranked, ledger)
