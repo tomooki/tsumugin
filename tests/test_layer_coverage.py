@@ -255,7 +255,7 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "identify_pattern",
         "Issue #100 解決: 単相/多相統一の残差減算反復同定を session ツールとして露出 "
         "(identify_phases と同じ reference_provider 経路)。相数を事前指定せず残差 S/N < 5σ まで"
-        "積み上げる。トップレベル __all__ 未 re-export は #105 で別途 (② 到達性には影響なし)",
+        "積み上げる。トップレベル __all__ への搭載は tests/test_toplevel_surface.py が固定 (#105)",
     ),
     "reference.brml (設計 #281 T6)": (
         "export_brml_frames",
