@@ -144,8 +144,8 @@ def background_note(
         return None
     return (
         f"強度の約 {share:.0%} が背景です。仮説の順位付けは背景を合わせないため、正しい相でも Rwp が"
-        "大きくなり all_high_r が出ます。背景を引いたパターンで投入し直すか、当てはまりの良さは"
-        " auto_rietveld で確かめてください。"
+        "大きくなり all_high_r が出ます。背景を引いても測定の重みは戻らないので、Rwp の絶対値で相を"
+        "棄却せず、当てはまりは生データを使う auto_rietveld で確かめてください。"
     )
 
 

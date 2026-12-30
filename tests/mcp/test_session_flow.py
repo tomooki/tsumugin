@@ -22,6 +22,7 @@ from tsumugin.mcp._session_spec import (
 )
 from tsumugin.mcp.tools import (
     SESSION_TRANSITIONS,
+    accept_hypothesis,
     compare_hypotheses,
     list_hypotheses,
     list_review_queue,
@@ -303,6 +304,25 @@ def test_a_candidate_that_failed_to_refine_is_named():
     )
     assert any("hyp-0001" in w and "失敗" in w for w in out["warnings"])
     assert any("hyp-0001" in w for w in list_hypotheses(after)["warnings"])
+    # 精密化していない仮説は採択できない
+    refused = accept_hypothesis(after, "hyp-0001", by="human")
+    assert refused["error"] == "not_refined" and not after.selection.accepted
+
+
+def test_a_candidate_stuck_at_its_starting_point_is_named():
+    import dataclasses
+
+    class _DivergesOnB(SimulatedBackend):
+        def refine(self, model, *, max_cycles: int = 20):
+            result = super().refine(model, max_cycles=max_cycles)
+            if model.phases[0].phase_ref != "B" or not model.free_params:
+                return result
+            return dataclasses.replace(result, chi2=float("inf"), rwp=float("inf"))
+
+    session = dataclasses.replace(build_session("simulated"), backend=_DivergesOnB())
+    out = submit_analysis(session, GRID, _pattern(4.0), [[_p(4.0, "A")], [_p(4.4, "B")]])
+    assert next(r for r in out["ranked"] if r["id"] == "hyp-0001")["rwp"] is not None
+    assert any("hyp-0001" in w and "続けて失敗" in w for w in out["warnings"])
 
 
 def test_background_noise_is_not_an_unknown_phase():

@@ -204,6 +204,7 @@ def _submit(
     prefix = "" if submission == 1 else f"s{submission}-"
 
     verification: JointVerificationResult | None = None
+    guarded: list[str] = []
     if histograms:
         # 【joint 経路】: プライマリパターンで探索 → 生存仮説のみ joint 検証精密化 (FR-245) 🔵
         # 【候補平坦化 (F3)】: search() はフラットな候補相列を取る。多相セットを ps[0] で
@@ -259,6 +260,7 @@ def _submit(
             ),
             prefix,
         )
+        guarded = [prefix + hid for hid, rep in analysis.reports.items() if rep.escalated]
         response = {
             "mode": "single",
             "ranked": [
@@ -292,6 +294,13 @@ def _submit(
         # 失敗は chi2=inf・確率 0 で返るので、黙っていると「比べて負けた」と読めてしまう
         notes.append(
             f"仮説 {failed} は精密化に失敗しました。他の仮説の確率は、これらと比べた結果ではありません。"
+        )
+    guarded = [hid for hid in guarded if hid not in failed]
+    if guarded:
+        # 段が全て失敗しても、初期値の有限な Rwp が残って「比べて負けた」ように見える
+        notes.append(
+            f"仮説 {guarded} は段階精密化が続けて失敗し、途中の状態の数値です。"
+            "順位が低くても、相が無い証拠にはなりません。"
         )
     if notes:
         response["warnings"].extend(notes)
@@ -493,6 +502,13 @@ def accept_hypothesis(
     #   委譲前に探索結果メンバか確認し、未知なら error dict へ変換する (export_gpx/compare と対称) 🔵
     if hypothesis_id not in session.search_result.hypotheses:
         return {"status": "error", "error": "unknown_hypothesis"}
+    if not _refined(session.search_result.hypotheses[hypothesis_id]):
+        return {
+            "status": "error",
+            "error": "not_refined",
+            "error_type": "not_refined",
+            "message": f"{hypothesis_id} は精密化に失敗しているため採択できません。",
+        }
 
     # 【委譲】: FinalSelectionEngine.accept が mode を同一適用し accepted 化を記録する 🔵 REQ-023
     #   (Issue #125: accept 内部でエスカレーション成立時 queue へも通知される)
