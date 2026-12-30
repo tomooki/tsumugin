@@ -55,7 +55,8 @@ class DetectionConfig:
     :param doses: 足す量 (重量分率, 0 < w < 1)。**0 (陰性対照) は必ず足される**。
     :param reference_dose: 少数相の在るアンカーを作るときの量。最大の ``doses`` より多いこと。
     :param noise_seed: 足した強度の計数雑音の種。None で雑音を足さない。
-    :param injected_cell: 足す相の格子 (a,b,c,α,β,γ)。None は構造ファイルの値。
+    :param injected_cell: 足す相の格子 (a,b,c,α,β,γ)。None は、少数相の在る実アンカーの精密化格子 (本番の出発値
+        と同じ)。実アンカーが無ければ構造ファイルの値。
     :param crystallite_size_um: 足す相の結晶子サイズ [µm]。None は主相の fit と同じ。
     :param microstrain: 足す相の微小歪み [×10⁻⁶]。None は主相の fit と同じ。
     """
@@ -122,7 +123,7 @@ class DoseOutcome:
     :param delta_bic: `CrossoverChoice.delta_bic` の 1 行 (少数相あり − なし に符号をそろえてある)
     :param ambiguous: 採否が、受理された段の違いに依っている (`refined` と `refined_uncorrected` の符号が違う)
     :param inadmissible: 採用した fit が満たさなかった admissibility の条件。非空なら採用されていても
-        「収束せず」なので検出に数えない
+        「収束せず」なので検出に数えない (陰性対照では、採用されたこと自体が誤りなので ``"detected"`` にする)
     """
 
     frame: int
@@ -162,6 +163,7 @@ class DetectionLimitResult:
     limit: DetectionLimit
     by_frame: Mapping[int, DetectionLimit]
     outcomes: tuple[DoseOutcome, ...]
+    injected_cells: Mapping[int, "Cell | None"]  # 足した相の格子 (None = 構造ファイルの値)
     base_phases: Mapping[int, tuple[str, ...]]
     synthetic_anchors: Mapping[int, tuple[str, ...]]
     warnings: tuple[str, ...] = ()
@@ -315,6 +317,7 @@ def measure_detection_limit(
             "frames の target_composition (電気化学の組成目標) は検出限界の測定では使いません。本番が "
             "charge_constraint で相分率を拘束しているなら、限界はここで測る値と違います")
     outcomes: list[DoseOutcome] = []
+    cells: dict[int, Cell | None] = {}
     refused: list[Exception] = []
     # 保存しない指定でも、足す強度の計算に主相の .gpx が、精密化に足したパターンが要る。終われば消す。
     with tempfile.TemporaryDirectory(prefix="detection-") as tmp:
@@ -322,7 +325,7 @@ def measure_detection_limit(
             try:
                 outcomes.extend(_measure_target(
                     plan, frames, catalog[minority_phase], runner, cfg, detection, injector,
-                    ctx.run_dir if ctx.enabled else tmp, ctx.enabled,
+                    ctx.run_dir if ctx.enabled else tmp, ctx.enabled, cells,
                 ))
             except (InjectionError, OSError) as exc:  # 1 枚の失敗で、測り終えた他のフレームを捨てない
                 refused.append(exc)
@@ -342,6 +345,7 @@ def measure_detection_limit(
     warnings.extend(_limit_warnings(outcomes))
     return DetectionLimitResult(
         minority_phase=minority_phase, limit=limit, by_frame=by_frame, outcomes=tuple(outcomes),
+        injected_cells=cells,
         base_phases={p.target: tuple(s.phase_name for s in p.base) for p in plans},
         synthetic_anchors={
             p.target: tuple(
@@ -375,6 +379,7 @@ def _limit_warnings(outcomes: Sequence[DoseOutcome]) -> "list[str]":
 def _measure_target(
     plan: _Plan, frames: Sequence[FrameSpec], minority: PhaseSpec, runner: AnchorRunner,
     cfg: AnchorConfig, detection: DetectionConfig, injector: Injector, root: str, keep: bool,
+    cells: "dict[int, Cell | None]",
 ) -> "list[DoseOutcome]":
     target = frames[plan.target]
     doses = detection.doses
@@ -385,6 +390,15 @@ def _measure_target(
         return [DoseOutcome(plan.target, d, FAILED, warnings=note) for d in doses]
     out_dir = os.path.join(root, f"injected_f{plan.target:04d}")
     os.makedirs(out_dir, exist_ok=True)
+    if detection.injected_cell is None and plan.with_ is not None:
+        # 本番の後方パスはこのアンカーの格子から出発する。構造ファイルの格子で足すと、格子の違う相を探させること
+        # になる。アンカー確定と同じ呼び出しなので、精密化は増えない (`_memoized`)
+        with gpx_context(GpxContext(run_dir=root, role="anchor", index=plan.with_)):
+            anchor = call_runner(runner, frames[plan.with_], (*plan.base, minority), None)
+        cell = anchor.refined_cells.get(minority.phase_name)
+        if cell is not None and math.isfinite(anchor.final_rwp):
+            detection = dataclasses.replace(detection, injected_cell=tuple(cell))
+    cells[plan.target] = detection.injected_cell
     if detection.noise_seed is not None:  # フレームどうしの雑音を独立にする
         detection = dataclasses.replace(detection, noise_seed=detection.noise_seed + plan.target)
     wanted = doses if plan.with_ is not None else (*doses, detection.reference_dose)
@@ -433,7 +447,7 @@ def _outcome(plan: _Plan, dose: float, frame: FrameSpec, minority: str, result, 
     elif fr.refine_failed or delta["fixed"] is None:
         status = FAILED  # 片側の fit が失敗した比較は、残った側が不戦勝になるだけで検出の証拠にならない
     else:
-        status = DETECTED if chosen and not fr.inadmissible else NOT_DETECTED
+        status = DETECTED if chosen and (dose == 0.0 or not fr.inadmissible) else NOT_DETECTED
     refined, raw = delta.get("refined"), delta.get("refined_uncorrected")
     return DoseOutcome(
         frame=plan.target, dose=dose, status=status,

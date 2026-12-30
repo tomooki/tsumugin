@@ -12,7 +12,7 @@ from tsumugin.autorietveld.model import AutoRietveldResult, PhaseSpec, StageResu
 from tsumugin.errors import InjectionError
 from tsumugin.insitu.anchor import AnchorConfig, DetectionConfig, measure_detection_limit
 from tsumugin.insitu.anchor.detection import DoseOutcome, summarize_detection
-from tsumugin.insitu.anchor.injection import inject_pattern
+from tsumugin.insitu.anchor.injection import _original_intensity, _used_range, inject_pattern
 from tsumugin.insitu.model import FrameSpec
 
 MAJOR, MINOR, OTHER = (PhaseSpec(f"{n}.cif", n) for n in ("major", "minor", "other"))
@@ -51,6 +51,7 @@ class Bench:
     def injector(self, frame, base, minority, doses, out_dir, cfg):
         assert minority is MINOR
         self.injected.append(tuple(doses))
+        self.cell = cfg.injected_cell
         return {d: dataclasses.replace(frame, data_path=f"{frame.data_path}@{d}") for d in doses}
 
     def measure(self, targets=(2,), table=None, phases=(MAJOR, MINOR), tmp=None, **kw):
@@ -128,6 +129,15 @@ def test_missing_anchor_is_made_from_the_target(table, synthetic):
     assert (f"{FRAMES[2].data_path}@0.3", ("major", "minor")) in bench.calls
 
 
+def test_injected_cell_defaults_to_the_real_anchor_that_the_backward_pass_starts_from():
+    bench = Bench()
+    assert bench.measure().injected_cells == {2: (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    assert bench.cell == (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)
+    given = (5.1, 5.1, 5.1, 90.0, 90.0, 90.0)
+    assert bench.measure(detection=DetectionConfig(injected_cell=given)).injected_cells == {2: given}
+    assert bench.measure(table={}).injected_cells == {2: None}
+
+
 def test_anchors_are_refined_once_not_once_per_dose():
     bench = Bench()
     bench.measure()
@@ -201,7 +211,10 @@ def test_inadmissible_fit_is_not_counted_as_detected():
     res = Bench(target_a=6.0).measure(cfg=AnchorConfig(admissibility=True))
     top = res.outcomes[-1]
     assert top.weight_fraction == pytest.approx(0.2) and top.inadmissible
-    assert {o.status for o in res.outcomes} == {"not_detected"}
+    assert {o.status for o in res.outcomes[1:]} == {"not_detected"}
+    # 何も足していないのに採用されたら、非許容でも陰性対照の失敗
+    res = Bench(target_a=6.0, real=0.05).measure(cfg=AnchorConfig(admissibility=True))
+    assert res.outcomes[0].status == "detected" and res.limit.status == "detected_without_injection"
 
 
 @pytest.mark.parametrize("targets, table, phases, exc, text", [
@@ -278,3 +291,22 @@ def test_constant_esd_still_gets_counting_noise():
     assert np.std(y2 - y) == pytest.approx(math.sqrt(300.0 * k), rel=0.05)
     with pytest.raises(InjectionError, match="雑音"):
         inject_pattern(y - 2000.0, np.full(5000, 5.0), np.full(5000, 300.0), gof=1.0, seed=0)
+
+
+def test_points_disabled_by_a_huge_esd_do_not_set_the_noise():
+    y = np.linspace(100.0, 5000.0, 5000)
+    esd = np.sqrt(y)
+    esd[-6:] = 1e5
+    y2, esd2 = inject_pattern(y, esd, np.full(5000, 300.0), gof=1.0, seed=0)
+    assert np.std(y2 - y) == pytest.approx(math.sqrt(300.0), rel=0.05)
+    assert esd2[:-6] == pytest.approx(np.sqrt(y[:-6] + 300.0), rel=0.02)
+
+
+def test_disabled_points_are_separated_from_negative_ones(tmp_path):
+    """読み込みで y=0 になった点: 元が負なら値を戻し、元が正 (esd 0 で無効化) なら使わない。"""
+    path = tmp_path / "a.xye"
+    path.write_text("10 5 1\n11 -3 1\n12 7 0\n13 5 1\n", encoding="utf-8")
+    x, y = np.array([10.0, 11, 12, 13]), np.array([5.0, 0, 0, 5])
+    got = _original_intensity(FrameSpec(str(path), data_format="XYE"), x, y, y == 0)
+    assert np.array_equal(got, [5.0, -3.0, np.nan, 5.0], equal_nan=True)
+    assert _used_range(x, [(0, 99), [10, 12.5], [10.5, 11.5]]).tolist() == [True, False, True, False]

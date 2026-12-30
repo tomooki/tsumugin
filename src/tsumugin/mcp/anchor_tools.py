@@ -393,7 +393,7 @@ def measure_detection_limit(
     :param detection: ``{"doses": [0.01, 0.02, 0.05, 0.1, 0.15, 0.2], "reference_dose": 0.3, "noise_seed": 0,
         "injected_cell": null, "crystallite_size_um": null, "microstrain": null}`` (既定)。``doses`` は
         **重量分率の分数** (5 wt% = 0.05)。0 (陰性対照) は必ず測る。``injected_cell`` [a,b,c,α,β,γ] は足す相の格子
-        (null = 構造ファイルの値; 在る側の実アンカーの格子と大きく違うなら、その ``refined_cells`` を渡す)。
+        (null = 在る側の実アンカーの精密化格子、実アンカーが無ければ構造ファイルの値)。
         線幅は null なら主相と同じ — **細かい粒子の相なら ``crystallite_size_um`` を渡す** (広い線は検出しにくい)
     :param instrument: `anchored_sequential` と同じ spec。**GSAS-II だけ** (``backend: "topas"`` と、フレームごとの
         ``paths`` は error dict)
@@ -405,7 +405,8 @@ def measure_detection_limit(
         ``bracketed`` = 1 つ下の量で落ちた / ``at_or_below_smallest_dose`` = 限界は最小の量以下 (より少ない量を
         足して測り直せる) / ``not_reached`` = 最大の量でも落ちた / ``detected_without_injection`` = 何も足さなくても
         採用された (その相が在るか、偽相を採る設定) / ``incomplete`` = 測れなかった点があり ``detection_limit`` は
-        上限でしかない。``by_frame`` はフレームごとの同じ 2 値、``outcomes[]`` は 1 点ごとの ``status``
+        上限でしかない。``by_frame`` はフレームごとの同じ 2 値、
+        ``injected_cells`` は足した相の格子 (null = 構造ファイルの値)、``outcomes[]`` は 1 点ごとの ``status``
         (``detected``/``not_detected``/``not_contested``/``failed``)・``delta_bic`` (**少数相あり − なし**、
         負 = ありを採る)・採用した fit の ``weight_fraction``±esd (足した量と比べる)・``ambiguous``・``inadmissible``。
         spec 不正は ``{"error", "error_type"}``
@@ -460,6 +461,7 @@ def measure_detection_limit(
             k: {"detection_limit": v.weight_fraction, "status": v.status} for k, v in result.by_frame.items()
         },
         "outcomes": [dataclasses.asdict(o) for o in result.outcomes],
+        "injected_cells": result.injected_cells,
         "base_phases": result.base_phases,
         "synthetic_anchors": result.synthetic_anchors,
         "detection": dataclasses.asdict(det),

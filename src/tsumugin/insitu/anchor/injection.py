@@ -58,7 +58,11 @@ def inject_pattern(
     known = np.isfinite(esd)
     if not known.any():
         raise InjectionError("観測パターンに重みのある点がありません")
-    y0, var0 = y[known], esd[known] ** 2
+    # 強度の順に区切った中央値で直線を引く (esd を極端に大きくして無効にした点に引かれない)
+    order = np.argsort(y[known], kind="stable")
+    bins = np.array_split(order, min(20, order.size))
+    y0 = np.array([np.median(y[known][b]) for b in bins])
+    var0 = np.array([np.median(esd[known][b] ** 2) for b in bins])
     covariance, spread = float(np.mean((y0 - y0.mean()) * (var0 - var0.mean()))), float(np.var(y0))
     k = covariance / spread if spread > 0 else 0.0
     if not k > 0:
@@ -99,27 +103,42 @@ def _check_cell_symmetry(phase, name: str) -> None:
                 f"{phase.data['General']['SGData']['SpGrp']} の対称性に合いません")
 
 
+def _used_range(x: np.ndarray, limits: "Sequence") -> np.ndarray:
+    """fit に使う点 (GSAS の Limits = [全域, 使用域, *除外区間])。"""
+    lo, hi = limits[1]
+    used = (x >= lo) & (x <= hi)
+    for a, b in limits[2:]:
+        used &= (x < a) | (x > b)
+    return used
+
+
 def _original_intensity(frame: FrameSpec, x: np.ndarray, y: np.ndarray, lost: np.ndarray) -> np.ndarray:
     """読み込みで 0 にされた負の強度を、元のファイルの値へ戻す (GSAS は 0 以下の点を y=0・重み 0 で読む)。
 
-    0 のまま足すと、足していない強度まで主相の無い所に現れ、検出しやすい側へずれる。
+    0 のまま足すと、足していない強度まで主相の無い所に現れ、検出しやすい側へずれる。元の値が正の点は、元データが
+    無効にした点 (esd 0 など)。NaN にして返す。
     """
     from ...reference.io import load_pattern
 
     if frame.absorber_layers:
         raise InjectionError("強度 0 以下の点があるパターンでは、吸収層の補正と相の注入を併用できません")
     try:
-        x0, y0 = load_pattern(frame.data_path, frame.data_format)[:2]
+        try:
+            x0, y0 = load_pattern(frame.data_path, frame.data_format)
+        except ValueError:
+            if frame.data_format.upper() != "GSAS":
+                raise
+            x0, y0 = load_pattern(frame.data_path, "FXYE")  # GSAS 形式の中身が FXYE のバンク
     except (ValueError, OSError) as exc:
         raise InjectionError(f"強度 0 以下の点の元の値を読めません: {exc}") from exc
     order = np.argsort(x0)
     x0, y0 = np.asarray(x0, dtype=float)[order], np.asarray(y0, dtype=float)[order]
     near = np.clip(np.searchsorted(x0, x[lost]), 1, len(x0) - 1)
     near -= (x[lost] - x0[near - 1]) < (x0[near] - x[lost])
-    if np.max(np.abs(x0[near] - x[lost])) > 1e-3 or np.any(y0[near] > 0):
+    if np.max(np.abs(x0[near] - x[lost])) > 1e-3:
         raise InjectionError("強度 0 以下の点が、元のファイルの点と対応しません")
     out = y.copy()
-    out[lost] = y0[near]
+    out[lost] = np.where(y0[near] > 0, np.nan, y0[near])
     return out
 
 
@@ -196,6 +215,8 @@ def _unit_intensity(
             f"足す相 {minority.phase_name!r} の計算強度が使用域で 0 か非有限です (2θ 範囲と構造を確認)")
     d = hist.data["data"][1]
     x, y, w = (np.asarray(np.ma.getdata(d[k]), dtype=float) for k in range(3))
+    used = _used_range(x, hist.data["Limits"])
+    x, y, w, unit = x[used], y[used], w[used], unit[used]
     with np.errstate(divide="ignore"):
         esd = np.where(w > 0, 1.0 / np.sqrt(np.where(w > 0, w, 1.0)), np.inf)
     return x, y, esd, unit, lambda wt: wt / (1.0 - wt)
@@ -207,7 +228,7 @@ def gsas_injector(
 ) -> "dict[float, FrameSpec]":
     """既定の `Injector`: 主相の fit の .gpx から足す強度を計算し、量ごとに ``.xye`` を書き出す。
 
-    返すフレームは元の 2θ 範囲・除外区間を引き継ぐ。吸収層の補正は .gpx の観測強度に適用済みなので
+    書くのは fit に使う範囲の点だけ。返すフレームは元の 2θ 範囲・除外区間を引き継ぐ。吸収層の補正は .gpx の観測強度に適用済みなので
     引き継がない (2 重に掛けない)。
 
     :raises InjectionError: TOF・複数ヒストグラム・.gpx が無い・計算強度が出ない
@@ -221,15 +242,16 @@ def gsas_injector(
     lost = np.isinf(esd) & (y <= 0)
     if lost.any():
         y = _original_intensity(frame, x, y, lost)
-    # 強度が正なのに重み 0 の点は、元データが使わないと決めた点 (xye では表せないので書かない)。強度 0 以下の
-    # 点は読み込みで重みを失っただけなので書く (足しても 0 以下なら、また重み 0 で読まれる)
+    # 元データが無効にした点 (強度が正なのに重み 0) は書かない。強度 0 以下の点は読み込みで重みを失っただけなので
+    # 書く (足しても 0 以下なら、また重み 0 で読まれる)
     keep = np.isfinite(esd) | (y <= 0)
+    x, y, esd, unit = x[keep], y[keep], esd[keep], unit[keep]
     out: dict[float, FrameSpec] = {}
     for dose in doses:
         y2, esd2 = inject_pattern(
             y, esd, unit * factor(dose), gof=float(base.final_gof), seed=cfg.noise_seed)
         path = Path(out_dir) / f"{Path(frame.data_path).stem}_{dose_label(dose)}.xye"
-        np.savetxt(path, np.column_stack([x, y2, esd2])[keep], fmt="%.8g")
+        np.savetxt(path, np.column_stack([x, y2, esd2]), fmt="%.8g")
         out[dose] = dataclasses.replace(
             frame, data_path=str(path), data_format="XYE", absorber_layers=(),
             label=f"{frame.label or Path(frame.data_path).name} + {dose:.4g} {minority.phase_name}",
