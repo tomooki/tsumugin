@@ -268,6 +268,30 @@ GitHub の保護ルールに止められたら回避しない。
 
 ---
 
+## 8.8 PC で回すとき (実 GSAS-II / TOPAS)
+
+PC (Windows) には GSAS-II、TOPAS (`tc.exe`)、実データがある。定期タスクのスレッドから Remote Control で
+つなぎ、`gate:gsas` と `gate:bench` を進める。つながらないときは何もせず終わる (クラウドで代用しない)。
+
+1. **メインの作業ツリーを触らない**。checkout / stash / clean / `uv sync` をしない。周回ごとに worktree を作る:
+   ```powershell
+   git fetch origin main
+   $f = "$env:TEMP\pc_worktree.ps1"; git show origin/main:tools/pc_worktree.ps1 > $f
+   powershell -ExecutionPolicy Bypass -File $f -Name issue-<N>
+   ```
+2. テストはメインの `.venv` の python を使い、`$env:PYTHONPATH = "<worktree>\src"` を必ず設定する。
+   `python -c "import tsumugin; print(tsumugin.__file__)"` が worktree を指すことを最初に確かめる。
+   依存関係を変える Issue はこの経路では扱わない (共有の `.venv` を変えてしまう)。
+3. `OMP_NUM_THREADS=1`、`-rs` 付きで関係するテストを走らせる。**実データが無くて skip されても終了コードは 0**。
+   関係するテストが skip されたら「未検証」であり、§8.6-3 によりマージしない。
+4. PR の前に `-m gsas` を 1 回通す (全件は約 50 分)。`gate:bench` は変更前後の再測定表を付ける。
+5. **TOPAS のテストは同時に 1 本だけ**。`Sg` フォルダを共有しているため、並行実行と強制終了は壊すおそれがある。
+   `tc.exe` や他の解析が動いていたら、止めずに終わるのを待つか、その回をやめる。
+6. コピーされるのは公開チュートリアルのデータだけ。未公開データが要る検証は、値を PR や Issue に書かない。
+7. 終わったら worktree を `-Remove` で片付ける。未コミットのものが残って拒否されたら、消さずに報告する。
+
+---
+
 ## 9. 証跡の書式 (固定)
 
 Issue コメントと PR 本文に、この形で**必ず**残す。空欄を作らない。
