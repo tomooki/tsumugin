@@ -32,7 +32,7 @@ from ..evidence.ranking import rank
 from ..export.gpx import export_gpx as _export_gpx
 from ..joint.model import JointHistogram
 from ..joint.verification import JointVerificationResult, verify_survivors
-from ..model import PhaseInstance
+from ..model import Hypothesis, PhaseInstance
 from ..model.project import Project
 from ..pipeline import analyze_single_pattern
 from ..reference.engine import identify_phases as _identify_phases
@@ -40,6 +40,7 @@ from ..reference.mixture import identify_phase_mixtures as _identify_phase_mixtu
 from ..reference.provider import ReferenceProvider
 from ._kalpha_spec import kalpha2_from_spec
 from ._session_spec import (
+    background_note,
     candidate_sets_from_spec,
     checked_histograms,
     engine_notes,
@@ -150,6 +151,11 @@ def submit_analysis(
         histograms=histograms,
         reason=reason,
     )[0]
+
+
+def _refined(hypothesis: Hypothesis) -> bool:
+    m = hypothesis.metrics
+    return m is not None and finite_or_none(m.chi2) is not None and finite_or_none(m.rwp) is not None
 
 
 def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
@@ -276,7 +282,17 @@ def _submit(
         }
         n_candidates = len(candidate_phase_sets)
 
-    notes = engine_notes(getattr(session.backend, "name", ""), candidate_phase_sets)
+    engine = getattr(session.backend, "name", "")
+    notes = list(engine_notes(engine, candidate_phase_sets))
+    background = background_note(engine, two_theta, intensity)
+    if background is not None:
+        notes.append(background)
+    failed = [hid for hid, h in search_result.hypotheses.items() if not _refined(h)]
+    if failed:
+        # 失敗は chi2=inf・確率 0 で返るので、黙っていると「比べて負けた」と読めてしまう
+        notes.append(
+            f"仮説 {failed} は精密化に失敗しました。他の仮説の確率は、これらと比べた結果ではありません。"
+        )
     if notes:
         response["warnings"].extend(notes)
         # 後から一覧だけを読んでも分かるように、結果にも残す
@@ -338,6 +354,10 @@ def list_hypotheses(session: AnalysisSession) -> dict:
             "escalations": [],
         }
     summary = session.search_result.to_summary()
+    for row in summary["ranked"]:
+        # 失敗した仮説しか無いと softmax は均等な確率を付ける。比べていないものに確率を出さない
+        if not _refined(session.search_result.hypotheses[row["id"]]):
+            row["probability"] = None
     # 【Issue #125】: accept 前に③がエスカレーションを確認できる唯一の場所。空でなければ
     # 自動 accept せず review queue を確認すべき、というシグナルを ③ に渡す (SKILL.md 手順)。
     summary["escalations"] = list(detect_escalations(session.search_result))
@@ -354,7 +374,7 @@ def compare_hypotheses(
 
     【委譲】: ``session.search_result.hypotheses`` から指定 ID の仮説を取り出し、
       ``evidence.ranking.rank`` で evidence/確率を再計算した比較 dict を返す。
-    【決定論】: 未知 ID はスキップ (誤操作防御)。evidence backend は session の注入 (既定 BIC)。
+    【決定論】: 未知 ID は比べず ``unknown_ids`` に返す (1 つも無ければ error)。evidence backend は session の注入 (既定 BIC)。
     【化学的妥当性の降格 (FR-412, chem_context 指定時)】: ``chem_context`` (合成条件) を渡すと、
       ``chem.rank_with_plausibility`` で **ChemPlausibility 降格**を配線する (例: 酸化雰囲気での
       単体アルカリ金属は非妥当として確率を下げる)。**降格のみ・候補除外はしない** (Dara 教訓):
@@ -368,14 +388,21 @@ def compare_hypotheses(
         供給する。未供給の相は phase_ref から組成を導出できず降格対象外になる (静かに効かない)
     """
     if session.search_result is None:
-        return {"compared": []}
-    hypotheses = [
-        session.search_result.hypotheses[hid]
-        for hid in hypothesis_ids
-        if hid in session.search_result.hypotheses
-    ]
+        return {
+            "compared": [],
+            "error": "投入された解析がありません。先に submit_analysis を呼んでください",
+            "error_type": "no_search_result",
+        }
+    known = session.search_result.hypotheses
+    unknown_ids = [hid for hid in hypothesis_ids if hid not in known]
+    hypotheses = [known[hid] for hid in hypothesis_ids if hid in known]
     if not hypotheses:
-        return {"compared": []}
+        return {
+            "compared": [],
+            "unknown_ids": unknown_ids,
+            "error": f"今回の投入に無い仮説 id です: {unknown_ids} (有効な id は list_hypotheses)",
+            "error_type": "unknown_hypothesis",
+        }
     # 【evidence 再ランク (F5)】: session 注入 evidence を単一情報源で既定 BIC へフォールバック
     #   (既存パターン ``session.evidence or BICBackend()`` に統一・関数内 import を除去) 🔵
     backend = session.evidence or BICBackend()
@@ -416,6 +443,8 @@ def compare_hypotheses(
     return {
         # ChemPlausibility を配線したかを ③ に明示 (降格の有無で数字の解釈が変わる)
         "chem_demotion_applied": chem_context is not None,
+        # 今回の投入に無く、比べなかった id (前の投入の id など)。確率は残りの仮説だけのもの
+        "unknown_ids": unknown_ids,
         "compared": [
             {
                 "id": rk.hypothesis.id,

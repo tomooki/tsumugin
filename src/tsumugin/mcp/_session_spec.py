@@ -19,6 +19,7 @@ from ..model import PhaseInstance
 from ._discriminate_spec import phase_instance_from_dict
 
 __all__ = [
+    "background_note",
     "candidate_sets_from_spec",
     "checked_histograms",
     "engine_notes",
@@ -118,6 +119,34 @@ def engine_notes(
             f"相 {angles} の lattice の角度は CIF と違います。計算には CIF の角度を使いました。"
         )
     return tuple(notes)
+
+
+def background_note(
+    engine: str, two_theta: np.ndarray, intensity: np.ndarray
+) -> str | None:
+    """背景が強度の大半を占めるときの注意文。
+
+    仮説の順位付けの経路は背景を合わせないので、正しい相でも Rwp が大きくなる
+    (合成 NaCl を GSAS-II で計算: 背景なし 30 %、最強線の 1 % の背景で 78 %)。TOPAS は定数の背景を
+    持つので対象にしない。
+    """
+    if engine == "topas":
+        return None
+    from ..reference.background import estimate_snip_background
+
+    total = float(intensity.sum())
+    if total <= 0:
+        return None
+    window = min(max(50, round(2.5 / float(np.median(np.diff(two_theta))))), 1000)
+    share = float(estimate_snip_background(intensity, max_window=window).sum()) / total
+    # 背景の無いパターンでも、線の裾の重なりで 0.15 程度になる
+    if share <= 0.3:
+        return None
+    return (
+        f"強度の約 {share:.0%} が背景です。仮説の順位付けは背景を合わせないため、正しい相でも Rwp が"
+        "大きくなり all_high_r が出ます。背景を引いたパターンで投入し直すか、当てはまりの良さは"
+        " auto_rietveld で確かめてください。"
+    )
 
 
 def _angles_overridden_by_cif(phase: PhaseInstance) -> bool:

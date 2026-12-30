@@ -380,8 +380,16 @@ class HypothesisTreeSearch:
         hypotheses = {
             h.id: h for h in sorted((r.hypothesis for r in analysis.ranked), key=lambda h: h.id)
         }
+        # 背景が残ったままだと、背景のノイズの山が全て「説明できないピーク」に数えられる
+        from ..reference.background import subtract_background
+
+        # 窓は点数で指定するので、刻みの細かいデータでも 2.5 度ぶんを取る (狭いとピークまで背景になる)
+        step = float(np.median(np.diff(two_theta)))
+        window = min(max(50, round(2.5 / step)), 1000)
         observed = find_peaks(
-            two_theta, intensity, min_height_frac=self._config.min_peak_height_frac
+            two_theta,
+            subtract_background(intensity, max_window=window),
+            min_height_frac=self._config.min_peak_height_frac,
         )
         ranked = self._rank(hypotheses, ledger) if hypotheses else ()
         good_cluster_ids: tuple[str, ...] = ()
@@ -404,6 +412,12 @@ class HypothesisTreeSearch:
                     "最良仮説の計算パターンを得られず、説明できないピーク (未知相) の有無を"
                     f"調べられませんでした ({reason})。",
                 )
+        # 精密化に失敗した仮説を良好解に数えない (全滅すると同値で全員が良好解になる)
+        good_cluster_ids = tuple(
+            hid
+            for hid in good_cluster_ids
+            if (m := hypotheses[hid].metrics) is not None and math.isfinite(m.chi2)
+        )
         return SearchResult(
             ranked=ranked,
             hypotheses=hypotheses,

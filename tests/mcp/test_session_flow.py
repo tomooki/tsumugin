@@ -22,6 +22,7 @@ from tsumugin.mcp._session_spec import (
 )
 from tsumugin.mcp.tools import (
     SESSION_TRANSITIONS,
+    compare_hypotheses,
     list_hypotheses,
     list_review_queue,
     submit_analysis,
@@ -280,7 +281,51 @@ def test_all_failed_candidates_stay_serializable_and_escalate():
     listed = list_hypotheses(after)
     json.dumps([out, listed], allow_nan=False)
     assert [r["rwp"] for r in listed["ranked"]] == [None, None]
+    # 比べていない仮説に確率や良好解の印を付けない
+    assert [r["probability"] for r in listed["ranked"]] == [None, None]
+    assert not any(r["in_good_cluster"] for r in listed["ranked"])
     assert "all_high_r" in out["escalations"] and "unknown_phase" in out["escalations"]
+
+
+def test_a_candidate_that_failed_to_refine_is_named():
+    import dataclasses
+
+    class _FailsOnB(SimulatedBackend):
+        def refine(self, model, *, max_cycles: int = 20):
+            result = super().refine(model, max_cycles=max_cycles)
+            if model.phases[0].phase_ref != "B":
+                return result
+            return dataclasses.replace(result, chi2=float("inf"), rwp=float("inf"))
+
+    session = dataclasses.replace(build_session("simulated"), backend=_FailsOnB())
+    out, after = SESSION_TRANSITIONS["submit_analysis"](
+        session, GRID, _pattern(4.0), [[_p(4.0, "A")], [_p(4.4, "B")]]
+    )
+    assert any("hyp-0001" in w and "失敗" in w for w in out["warnings"])
+    assert any("hyp-0001" in w for w in list_hypotheses(after)["warnings"])
+
+
+def test_background_noise_is_not_an_unknown_phase():
+    clean = np.asarray(_pattern(4.0))
+    counts = np.random.default_rng(0).poisson(clean / clean.max() * 10000 + 600).astype(float)
+    out, after = SESSION_TRANSITIONS["submit_analysis"](
+        build_session("simulated"), GRID, counts, [[_p(4.0, "A")]]
+    )
+    assert list_hypotheses(after)["unmatched_observed"] == []
+    # エンジンは背景を合わせない。Rwp が大きい理由を相の間違いと取り違えさせない
+    assert any("背景" in w for w in out["warnings"])
+    clean_out = submit_analysis(build_session("simulated"), GRID, clean, [[_p(4.0, "A")]])
+    assert clean_out["warnings"] == []
+
+
+def test_comparison_names_ids_it_could_not_compare():
+    _, after = SESSION_TRANSITIONS["submit_analysis"](
+        build_session("simulated"), GRID, _pattern(4.0), [[_p(4.0, "A")]]
+    )
+    out = compare_hypotheses(after, ["hyp-0000", "hyp-0009"])
+    assert len(out["compared"]) == 1 and out["unknown_ids"] == ["hyp-0009"]
+    assert compare_hypotheses(after, ["hyp-0009"])["error_type"] == "unknown_hypothesis"
+    assert compare_hypotheses(build_session("simulated"), ["x"])["error_type"] == "no_search_result"
 
 
 def test_placeholder_structure_is_reported_for_real_engines():
