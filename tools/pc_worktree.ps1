@@ -4,6 +4,8 @@
 #   $f = "$env:TEMP\pc_worktree.ps1"; git show origin/main:tools/pc_worktree.ps1 > $f
 #   powershell -ExecutionPolicy Bypass -File $f -Name issue-216
 #   powershell -ExecutionPolicy Bypass -File $f -Name issue-216 -Remove
+#   (run -Remove from a shell that has never been inside the worktree: Windows cannot
+#    delete a folder that is some process's current directory)
 #
 # Why: the main checkout may hold someone's work, and gitignored benchmark data does not
 # exist in a new worktree, so real-data tests would skip and still exit 0.
@@ -25,8 +27,30 @@ $wt = Join-Path $main ".claude\worktrees\auto-$Name"
 $branch = "claude/pc-$Name"
 
 if ($Remove) {
+    # git deletes gitignored files without a refusal, and refinement outputs are gitignored.
+    # Refuse here instead, so that nobody's .gpx disappears silently.
+    if (Test-Path $wt) {
+        $out = @(Get-ChildItem $wt -Directory -Recurse -Force |
+            Where-Object { $_.Name -in 'tsumugin_gpx', 'results', 'workbench_out' } |
+            Where-Object { @(git -C $wt ls-files --others --ignored --exclude-standard -- $_.FullName).Count -gt 0 })
+        if ($out.Count -gt 0) {
+            throw "refinement outputs remain, move them out first: $($out.FullName -join '; ')"
+        }
+    }
     # No --force: git refuses when tracked files are modified or untracked files remain.
-    Invoke-Git -C $main worktree remove $wt
+    $entry = "worktree $($wt -replace '\\', '/')"
+    if ((Invoke-Git -C $main worktree list --porcelain) -contains $entry) {
+        & git -C $main worktree remove $wt
+        $code = $LASTEXITCODE
+        if ((Invoke-Git -C $main worktree list --porcelain) -contains $entry) {
+            throw "git worktree remove refused ($code): $wt"
+        }
+    }
+    # git may unregister the worktree but leave the folder when it is in use.
+    if (Test-Path $wt) {
+        if (@(Get-ChildItem $wt -Force).Count -gt 0) { throw "not empty, check by hand: $wt" }
+        Remove-Item $wt
+    }
     Write-Output "removed: $wt (branch $branch is kept)"
     exit 0
 }
