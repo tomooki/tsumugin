@@ -358,7 +358,7 @@ def _refine_once(
     occupancy_esds: dict[str, float] = {}
     while True:
         frozen_before = _frozen_variables(gpx)
-        first_error = _refine_with_retry(gpx, dlg)
+        first_error = _refine_with_retry(gpx, dlg, keep_partial_retry=True)
         if first_error:
             log.retries.append(first_error)
         dropped = sorted(_frozen_variables(gpx) - frozen_before)
@@ -391,7 +391,9 @@ def _refine_once(
         raise RefinementFailedError(f"GSAS が丸めた Size を置き直せない: {names}")
 
 
-def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
+def _refine_with_retry(
+    gpx, dlg: object | None = None, *, keep_partial_retry: bool = False
+) -> "str | None":
     """1 回精密化し、GSAS が**戻り値で返す**失敗を例外へ変換する。
 
     `_capture_refine_status` を通す唯一の経路 (`_refine_once` の 1 回分)。段の初回精密化と、未収束時の追加サイクル
@@ -407,9 +409,13 @@ def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
     ``index -1 is out of bounds``) と λ を上げて再試行せず**精密化全体を失敗**にする。初期 λ
     (``Controls['Marquardt']``, 既定 −3 = 10⁻³) を上げると最初のステップが短くなり、同じ段が
     通る (実測 T4 CaF2 Uiso 凍結: S5 が 36.4 → 12.7%)。GSAS は精密化ごとに λ を −3 へ戻すが、
-    失敗した精密化は保存されないので、ここで必ず元へ戻す。再試行が **1 歩も進めずに**止まった場合
-    (`_aborted_without_progress`) GSAS は成功を返すが、失敗として扱う — 受理すると「失敗した段」が
-    変化なしの段に化ける。途中まで下げてから止まった再試行は未収束の結果として受け取る。
+    失敗した精密化は保存されないので、ここで必ず元へ戻す。再試行が中断した場合
+    (``Rvals['Aborted']``: ある回でどの λ でも χ² が下がらない) GSAS は成功を返すが、失敗として扱う —
+    受理すると「失敗した段」が変化なしの段に化ける。
+
+    :param keep_partial_retry: 中断までに χ² を意味のある幅で下げた再試行 (`_aborted_without_progress`) を
+        未収束の結果として受け取る。段の精密化用。収束した χ² やシフトが要る検査 (反証プローブ・
+        `posthoc_shift_esd`) は既定の False のまま使う
 
     :returns: 再試行で通ったときの初回の失敗理由。1 回目で通れば None
     """
@@ -421,7 +427,9 @@ def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
         controls["Marquardt"] = _RETRY_MARQUARDT
         try:
             _refine_attempt(gpx, dlg)
-            if _aborted_without_progress(gpx):
+            if _aborted(gpx) and not (
+                keep_partial_retry and not _aborted_without_progress(gpx)
+            ):
                 raise RefinementFailedError("再試行は χ² を下げられずに中断した")
         except RefinementFailedError as second:
             raise RefinementFailedError(
@@ -441,19 +449,26 @@ def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
 _RETRY_MARQUARDT = 0.0
 
 
-def _aborted_without_progress(gpx) -> bool:
-    """直前の精密化が、χ² を一度も下げられないまま中断したか。
+def _final_rvals(gpx) -> "Mapping[str, object]":
+    return gpx.data.get("Covariance", {}).get("data", {}).get("Rvals", {})
 
-    ``Rvals['Aborted']`` は「ある回でどの λ でも χ² が下がらなかった」で立ち、それまでの回が進んでいても
-    立つ。開始点の χ² (``GOF0`` は restraint の項数を含めない自由度で割ってある) と比べて見分ける。
+
+def _aborted(gpx) -> bool:
+    """直前の精密化が途中の回で中断したか (それまでの回が進んでいても立つ)。"""
+    return bool(_final_rvals(gpx).get("Aborted"))
+
+
+def _aborted_without_progress(gpx) -> bool:
+    """中断した精密化が、開始点から χ² を GSAS の収束判定の幅 (``min dM/M``) 以上に下げていないか。
+
+    開始点の χ² は ``GOF0`` から出す (restraint の項数を含めない自由度で割ってある)。
     比べる値が無ければ、進んだとは言えないので True。
     """
-    rvals = gpx.data.get("Covariance", {}).get("data", {}).get("Rvals", {})
-    if not rvals.get("Aborted"):
-        return False
+    rvals = _final_rvals(gpx)
     try:
-        start = float(rvals["GOF0"]) ** 2 * (int(rvals["Nobs"]) - int(rvals["Nvars"]))
-        return not float(rvals["chisq"]) < start * (1.0 - 1e-9)
+        tol = float(gpx.data["Controls"]["data"].get("min dM/M", 0.001))
+        start = float(rvals["GOF0"]) ** 2 * (int(rvals["Nobs"]) - int(rvals["Nvars"]))  # type: ignore[arg-type]
+        return not float(rvals["chisq"]) < start * (1.0 - tol)  # type: ignore[arg-type]
     except (KeyError, TypeError, ValueError):
         return True
 

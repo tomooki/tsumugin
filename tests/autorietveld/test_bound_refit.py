@@ -54,7 +54,7 @@ def _script(monkeypatch, outcomes):
     """精密化 1 回ごとに ``(Rwp, 変数の値, 箱の外へ出て凍結される変数)`` を起こす。"""
     calls = []
 
-    def fake(gpx, dlg):
+    def fake(gpx, dlg, *, keep_partial_retry):
         rwp, values, dropped = outcomes[len(calls)]
         calls.append(rwp)
         gpx.data["Covariance"]["data"] = {
@@ -164,7 +164,10 @@ def test_a_retry_that_gsas_aborted_is_a_failure(monkeypatch):
 
 @pytest.mark.parametrize(
     ("chisq", "restraint_terms", "accepted"),
-    [(900.0, 0, True), (1000.0, 0, False), (900.0, 50, True), (1000.0, 50, False)],
+    [
+        (900.0, 0, True), (1000.0, 0, False), (900.0, 50, True), (1000.0, 50, False),
+        (999.99, 0, False),  # 収束判定の幅より小さい前進は「動かなかった」と同じ
+    ],
 )
 def test_an_aborted_retry_is_kept_only_if_it_lowered_chi2(
     monkeypatch, chisq, restraint_terms, accepted
@@ -181,11 +184,17 @@ def test_an_aborted_retry_is_kept_only_if_it_lowered_chi2(
         }}
 
     monkeypatch.setattr(eng, "_refine_attempt", attempt)
+    log = eng._ClampLog()
     if accepted:
-        assert eng._refine_with_retry(_Gpx()) == "first boom"
+        eng._refine_once(_Gpx(), None, log)
+        assert log.retries == ["first boom"]
     else:
         with pytest.raises(eng.RefinementFailedError, match="中断"):
-            eng._refine_with_retry(_Gpx())
+            eng._refine_once(_Gpx())
+    # 反証プローブと事後の収束検査は、途中で止まった χ² を使わない
+    calls.clear()
+    with pytest.raises(eng.RefinementFailedError, match="中断"):
+        eng._refine_with_retry(_Gpx())
 
 
 def test_only_the_pinned_sizes_are_released_again():
