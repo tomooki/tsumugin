@@ -155,6 +155,7 @@ def test_joint_results_are_kept_for_direct_callers():
         after, verification=dataclasses.replace(after.verification, verified=(bad,))
     )
     assert accept_hypothesis(broken, "hyp-0000", by="human")["error"] == "not_refined"
+    assert list_hypotheses(broken)["ranked"][0]["probability"] is None
     # 次の単一パターン投入は、前の joint 検証を引きずらない
     _, after = SESSION_TRANSITIONS["submit_analysis"](after, GRID, y, [[_p(4.0, "A")]])
     assert after.verification is None
@@ -320,17 +321,24 @@ def test_a_candidate_that_failed_to_refine_is_named():
     # 精密化していない仮説は採択できない
     refused = accept_hypothesis(after, "hyp-0001", by="human")
     assert refused["error"] == "not_refined" and not after.selection.accepted
+    after.selection.set_mode("human")
+    assert accept_hypothesis(after, "hyp-0001", by="agent")["error"] == "not_refined"
+    assert accept_hypothesis(after, "hyp-0000", by="agent")["status"] == "recommend_only"
 
 
-def test_a_candidate_stuck_at_its_starting_point_is_named():
+@pytest.mark.parametrize("factor", [float("inf"), 1.3])  # 発散 / ガード未満の悪化
+def test_a_candidate_stuck_at_its_starting_point_is_named(factor):
     import dataclasses
 
     class _DivergesOnB(SimulatedBackend):
         def refine(self, model, *, max_cycles: int = 20):
             result = super().refine(model, max_cycles=max_cycles)
-            if model.phases[0].phase_ref != "B" or not model.free_params:
+            if model.phases[0].phase_ref != "B" or "phase0.lattice.a" not in model.free_params:
                 return result
-            return dataclasses.replace(result, chi2=float("inf"), rwp=float("inf"))
+            start = super().refine(dataclasses.replace(model, free_params=frozenset()))
+            return dataclasses.replace(
+                result, phases=model.phases, chi2=start.chi2 * factor, rwp=start.rwp * factor
+            )
 
     session = dataclasses.replace(build_session("simulated"), backend=_DivergesOnB())
     out = submit_analysis(session, GRID, _pattern(4.0), [[_p(4.0, "A")], [_p(4.4, "B")]])

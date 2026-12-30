@@ -35,6 +35,7 @@ from ..joint.verification import JointVerificationResult, verify_survivors
 from ..model import Hypothesis, PhaseInstance
 from ..model.project import Project
 from ..pipeline import analyze_single_pattern
+from ..refinement.staged import RefinementReport
 from ..reference.engine import identify_phases as _identify_phases
 from ..reference.mixture import identify_phase_mixtures as _identify_phase_mixtures
 from ..reference.provider import ReferenceProvider
@@ -167,6 +168,20 @@ def _failed(
     return not all(_refined(h) for h in states)
 
 
+def _undone_stages(report: RefinementReport) -> list[str]:
+    """取り消された段の名前。
+
+    ガードに止められた段は解放を減らしてやり直して採用と記録されるので ``retries`` で拾う。単に悪化
+    して戻された段は ``accepted`` で拾い、丸めの差 (解放する変数の無い段の再計算) は数えない。
+    """
+    limit = report.metrics.rwp * 1.001 + 1e-6
+    return [
+        o.stage
+        for o in report.stage_outcomes
+        if o.retries or (not o.accepted and not o.result.rwp <= limit)
+    ]
+
+
 def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
     """全仮説の id に ``prefix`` を付けた ``SearchResult`` を返す (ledger の中の id は元のまま)。"""
     hypotheses = {
@@ -213,7 +228,7 @@ def _submit(
     prefix = "" if submission == 1 else f"s{submission}-"
 
     verification: JointVerificationResult | None = None
-    held: dict[str, list[str]] = {}
+    held: dict[str, list[str]] = {}  # 仮説 id -> 取り消された段
     if histograms:
         # 【joint 経路】: プライマリパターンで探索 → 生存仮説のみ joint 検証精密化 (FR-245) 🔵
         # 【候補平坦化 (F3)】: search() はフラットな候補相列を取る。多相セットを ps[0] で
@@ -232,6 +247,7 @@ def _submit(
         search_result = _with_id_prefix(
             search.search(two_theta, intensity, flat_candidates), prefix
         )
+        held = {hid: _undone_stages(rep) for hid, rep in search_result.final_reports.items()}
         verification = verify_survivors(
             session.backend, search_result, histograms, evidence=session.evidence
         )
@@ -269,12 +285,7 @@ def _submit(
             ),
             prefix,
         )
-        # ガードに止められた段は解放を減らしてやり直し、採用と記録される。やり直した段を拾う
-        held = {
-            prefix + hid: stages
-            for hid, rep in analysis.reports.items()
-            if (stages := [o.stage for o in rep.stage_outcomes if o.retries])
-        }
+        held = {prefix + hid: _undone_stages(rep) for hid, rep in analysis.reports.items()}
         response = {
             "mode": "single",
             "ranked": [
@@ -309,13 +320,13 @@ def _submit(
         notes.append(
             f"仮説 {failed} は精密化に失敗しました。他の仮説の確率は、これらと比べた結果ではありません。"
         )
-    held = {hid: stages for hid, stages in held.items() if hid not in failed}
+    held = {hid: stages for hid, stages in held.items() if stages and hid not in failed}
     if held:
-        # 段が全て失敗しても、初期値の有限な Rwp が残って「比べて負けた」ように見える
+        # 格子の段まで戻ると、初期値のままの Rwp が残って「比べて負けた」ように見える
         listed = "、".join(f"{hid} ({', '.join(stages)})" for hid, stages in held.items())
         notes.append(
-            f"次の仮説は途中の段の精密化が発散や異常値で取り消され、その手前の状態の数値です: {listed}。"
-            "順位が低くても、相が無い証拠にはなりません。"
+            f"次の仮説は、括弧内の段の精密化が発散・異常値・悪化で取り消され、その段の変数は動いていません:"
+            f" {listed}。scale_bg / lattice_zero がある仮説は、順位が低くても相が無い証拠になりません。"
         )
     if notes:
         response["warnings"].extend(notes)
@@ -380,8 +391,9 @@ def list_hypotheses(session: AnalysisSession) -> dict:
     summary = session.search_result.to_summary()
     for row in summary["ranked"]:
         # 失敗した仮説しか無いと softmax は均等な確率を付ける。比べていないものに確率を出さない
-        if not _refined(session.search_result.hypotheses[row["id"]]):
+        if _failed(row["id"], session.search_result, session.verification):
             row["probability"] = None
+            row["in_good_cluster"] = False
     # 【Issue #125】: accept 前に③がエスカレーションを確認できる唯一の場所。空でなければ
     # 自動 accept せず review queue を確認すべき、というシグナルを ③ に渡す (SKILL.md 手順)。
     summary["escalations"] = list(detect_escalations(session.search_result))
@@ -506,6 +518,20 @@ def accept_hypothesis(
       test_accept_hypothesis_escalations_empty_when_none_detected。
     🔵 信頼性レベル: interfaces.py mcp/tools 節 / selection/engine.accept に依拠 / Issue #125。
     """
+    # 精密化に失敗した仮説は、人への推奨としても返さない
+    result = session.search_result
+    if (
+        result is not None
+        and hypothesis_id in result.hypotheses
+        and _failed(hypothesis_id, result, session.verification)
+    ):
+        return {
+            "status": "error",
+            "error": "not_refined",
+            "error_type": "not_refined",
+            "message": f"{hypothesis_id} は精密化に失敗しているため採択できません。",
+        }
+
     # 【human モード拒否】: agent 主導の accepted 化を拒み推奨提示に留める (EDGE-010) 🔵 REQ-106
     if session.selection.mode == "human" and by == "agent":
         return {"status": "recommend_only", "recommended_id": hypothesis_id}
@@ -517,14 +543,6 @@ def accept_hypothesis(
     #   委譲前に探索結果メンバか確認し、未知なら error dict へ変換する (export_gpx/compare と対称) 🔵
     if hypothesis_id not in session.search_result.hypotheses:
         return {"status": "error", "error": "unknown_hypothesis"}
-    if _failed(hypothesis_id, session.search_result, session.verification):
-        return {
-            "status": "error",
-            "error": "not_refined",
-            "error_type": "not_refined",
-            "message": f"{hypothesis_id} は精密化に失敗しているため採択できません。",
-        }
-
     # 【委譲】: FinalSelectionEngine.accept が mode を同一適用し accepted 化を記録する 🔵 REQ-023
     #   (Issue #125: accept 内部でエスカレーション成立時 queue へも通知される)
     accepted = session.selection.accept(session.search_result, hypothesis_id, by=by)
