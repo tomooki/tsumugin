@@ -37,7 +37,7 @@ from tsumugin.autorietveld.model import (
     Radiation,
     ValidityReport,
 )
-from tsumugin.insitu.anchor.model import AnchorConfig
+from tsumugin.insitu.anchor.model import BIC_PARAMS, AnchorConfig
 from tsumugin.insitu.model import (
     FrameRietveldResult,
     FrameSpec,
@@ -732,6 +732,7 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     "undetermined_parameters": ("undetermined_parameters", ""),
     "undetermined_exempt": ("undetermined_exempt", ""),
     "frozen_parameters": ("frozen_parameters", ""),
+    "phase_n_params": ("phase_n_params", ""),
     "final_polish": ("final_polish", ""),
     "coord_jitter_moved": (
         UNEXPOSED,
@@ -906,6 +907,11 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "M10 admissibility (#290) で満たさなかった条件。**非空 = 「収束せず」** — ③ はそのフレームの "
         "相集合・相分率を結論に使わない (既定 OFF と M9 逐次では常に空)",
     ),
+    "n_params": (
+        "n_params",
+        "実際に精密化した変数の数 (#262; M10 のみ)。相集合の比較の bic の母数 — ③ が ΔBIC を検算する",
+    ),
+    "phase_n_params": ("phase_n_params", "そのうち相ごとの数 (#262; 相分率を除く)。足した相の罰の検算"),
     # --- 未露出 (宣言することで「忘れた」ではなく「既知の穴」であることを示す) ---
     "n_obs": (
         UNEXPOSED,
@@ -1806,6 +1812,12 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
     "anchor_config.bic_tie": (
         BASIS_FREE, "crossover 選定で総 bic を同点とみなす許容差。情報量規準であり相分率ではない"
     ),
+    "anchor_config.bic_params": (
+        BASIS_FREE, "bic の母数の数え方 (refined / fixed, #262)。語彙であり相分率と比較しない"
+    ),
+    "anchor_config.equalize_starts": (
+        BASIS_FREE, "少ない相数の側を多相解から磨き直すか (bool, #262)。スイッチであり相分率ではない"
+    ),
     "anchor_config.base_params": (
         BASIS_FREE, "bic の n_params 推定のベース (非相パラメータ数, int)。相分率と比較しない"
     ),
@@ -1922,6 +1934,10 @@ def _discovered_spec_inputs() -> set[str]:
     return found
 
 
+#: 文字列の語彙を持つ spec の欄 → 許される値。
+_SPEC_VOCABULARIES = {"anchor_config.bic_params": BIC_PARAMS}
+
+
 def test_dataclass_spec_inputs_are_actually_field_driven_at_the_layer2_boundary():
     """★dataclass spec の**全**フィールドが ② の JSON から実際に届くこと (網の前提の検証)。
 
@@ -1945,6 +1961,9 @@ def test_dataclass_spec_inputs_are_actually_field_driven_at_the_layer2_boundary(
                 probe = ["Xx"]
             elif isinstance(current, int):
                 probe = current + 1
+            elif isinstance(current, str):
+                # 語彙を持つ欄は既定以外の語彙で試す (語彙の宣言が無い文字列欄を足したらここで落ちる)
+                probe = next(v for v in _SPEC_VOCABULARIES[f"{spec}.{f.name}"] if v != current)
             else:
                 probe = float(current) + 1.0 if current is not None else 1.0
             got = getattr(cls.from_dict({f.name: probe}), f.name)  # type: ignore[attr-defined]

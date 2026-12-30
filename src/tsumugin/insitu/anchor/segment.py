@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from ...autorietveld.model import PhaseSpec, coerce_cell_esd
+from ...autorietveld.search import accepted_n_params
 from ...gpxstore import child_context, gpx_context
 from ..engine import _artifact_of, _exports_of
 from .._warmstart import call_runner, seed_fractions
@@ -89,7 +90,8 @@ def _frame_result(
         phase_fractions=fracs, phase_names=tuple(phase_names),
         validity_passed=res.validity.passed,
         refine_failed=not (float(res.final_rwp) < float("inf")),
-        n_obs=int(getattr(res, "n_obs", 0)),
+        n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res),
+        phase_n_params=dict(getattr(res, "phase_n_params", {})),
         phase_weight_fractions=weight_fracs, phase_weight_fraction_esd=weight_frac_esd,
         cell_esd=cell_esd,
         # #290: admissibility (結晶子サイズの下限) の入力。取れない相は載らない (判定しない)。

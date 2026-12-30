@@ -265,6 +265,9 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                     k: finite_or_none(v) for k, v in f.crystallite_size_nm.items()
                 },
                 "inadmissible": list(f.inadmissible),
+                # 【#262】: 実際に精密化した変数の数 (M10 のみ; 0 = 不明 — bic は固定母数へ落ちる)
+                "n_params": int(f.n_params),
+                "phase_n_params": {k: int(v) for k, v in f.phase_n_params.items()},
             }
             for f in result.frames
         ],

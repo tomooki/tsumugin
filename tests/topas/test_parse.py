@@ -326,3 +326,32 @@ def test_a_matrix_that_does_not_line_up_gives_no_correlations():
 
     assert correlations_from_out(_MATRIX.replace(" -93-100", " -93"), threshold=90) == ()
     assert correlations_from_out("r_wp 1\n", threshold=90) == ()
+
+
+def test_phase_refined_counts_attribute_values_to_their_phase():
+    """相ごとの変数の数 (#262): scale と報告値 (MVW) と相の外の値は数えず、xdd を跨いで足す。"""
+    from tsumugin.topas.parse import phase_refined_counts_from_out
+
+    out = """r_wp 5.0
+prm shared 1.0`_0.1
+xdd "a.xye"
+  bkg @ 1.0`_0.1 2.0`_0.1
+  str
+      phase_name "A one"
+      a la 5.4`_0.001
+      scale A_scale_h0 0.001`_0.0001
+      MVW(100, 158.2`_0.1, 90.0`_0.5)
+      site Fe x 0 occ Fe 1 beq b1 0.4`_0.02
+  str
+      phase_name "B"
+      a lb 5.46
+      scale B_scale_h0 0.002`_0.0001
+xdd "b.xye"
+  bkg @ 3.0`_0.1
+  str
+      phase_name "A one"
+      CS_L(@, 200.0`_5.0)
+C_matrix_normalized
+"""
+    assert phase_refined_counts_from_out(out) == {"A one": 3, "B": 0}
+    assert phase_refined_counts_from_out("") == {}

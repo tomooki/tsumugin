@@ -25,6 +25,7 @@ from ..model import (
     SequentialRietveldResult,
 )
 from .admissibility import frame_inadmissibility
+from .equalize import equalize_fewer_phase_side
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
@@ -53,6 +54,7 @@ def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
         exported_cifs=dict(anchor.exported_cifs),
         fit_pattern_paths=tuple(anchor.fit_pattern_paths),
         crystallite_size_nm=dict(anchor.crystallite_size_nm),
+        n_params=anchor.n_params, phase_n_params=dict(anchor.phase_n_params),
     )
 
 
@@ -238,10 +240,22 @@ def _run_anchored_sequential(
 
     # 区間の前方/後方パスはそれぞれアンカーから出発する独立な逐次 → 区間 × 方向で並列にできる。
     tasks = [(seg, direction) for seg in segments for direction in ("forward", "backward")]
-    passes = iter(ordered_map(run_pass, tasks, max_workers=workers))
-    for seg in segments:
-        (fwd, fwd_warnings), (bwd, bwd_warnings) = next(passes), next(passes)
-        warnings.extend((*fwd_warnings, *bwd_warnings))
+    passes = ordered_map(run_pass, tasks, max_workers=workers)
+
+    def run_equalize(k: int):
+        """#262: 少ない相数の側を多相解の終状態から磨き直す (区間どうしは独立)。"""
+        (fwd_, _), (bwd_, _) = passes[2 * k], passes[2 * k + 1]
+        if not cfg.equalize_starts:
+            return fwd_, bwd_, (), []
+        sink: list[str] = []
+        return (*equalize_fewer_phase_side(
+            segments[k], fwd_, bwd_, frames, runner, cfg, charge_constraint, sink
+        ), sink)
+
+    equalized = ordered_map(run_equalize, range(len(segments)), max_workers=workers)
+    for k, seg in enumerate(segments):
+        fwd, bwd, polish, polish_warnings = equalized[k]
+        warnings.extend((*passes[2 * k][1], *passes[2 * k + 1][1], *polish_warnings))
         choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
@@ -252,6 +266,10 @@ def _run_anchored_sequential(
             "crossover_frame": choice.crossover_frame, "total_bic": choice.total_bic,
             "onset_frame": choice.onset_frame, "monotonic": choice.monotonic,
             "bond_gate": choice.bond_gate,
+            # #262: 選択に使った母数の数え方・両方の ΔBIC (後方 − 前方)・追い込みをそろえた記録
+            "bic_basis": choice.bic_basis,
+            "delta_bic": [dict(d) for d in choice.delta_bic],
+            "equalized": [dict(e) for e in polish],
             # #290 (ON のときだけ — OFF の台帳は旧版と同じ): 非許容だった候補フレームと理由
             #   (採られなかった側を含む) と、採用経路に残った「収束せず」のフレーム
             **({
@@ -269,6 +287,12 @@ def _run_anchored_sequential(
                 f" 採用経路のフレーム {sorted(choice.unconverged)} は条件を満たさず「収束せず」です"
                 " (frames[].inadmissible; 理由は crossovers[].rejected)。相集合・相分率を結論に使わず、"
                 "相集合/アンカーを見直してください"
+            )
+        if choice.delta_bic and choice.bic_basis != cfg.bic_params:
+            warnings.append(
+                f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: "
+                f"bic_params={cfg.bic_params!r} ですが、精密化した変数の数が分からない fit があるため"
+                " 固定母数で相集合を選びました (#262) — 少数相の検出が鈍くなります"
             )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い
         if choice.bond_gate == "moved":

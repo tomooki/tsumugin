@@ -134,6 +134,29 @@ def refined_values_from_out(out_text: str) -> "list[tuple[float, float | None]]"
     return pairs
 
 
+_PHASE_BLOCK = re.compile(r"(?m)^[ \t]*(?:str|hkl_Is|xdd)\b")
+_PHASE_NAME = re.compile(r'\bphase_name\s+"([^"]+)"')
+_SCALE_LINE = re.compile(r"(?m)^[ \t]*scale\b.*$")
+
+
+def phase_refined_counts_from_out(out_text: str) -> dict[str, int]:
+    """相名 → その相のブロックに書かれた精密化値の数 (``scale`` と報告値を除く; #262)。
+
+    数え方は `refined_values_from_out` (= ``n_params``) と同じで、ヒストグラムを跨いで足す。
+    相の外で宣言した拘束パラメータ (``prm``) はどの相にも数えない。
+    """
+    text = _parameter_text(out_text)
+    starts = [m.start() for m in _PHASE_BLOCK.finditer(text)] + [len(text)]
+    out: dict[str, int] = {}
+    for begin, end in zip(starts, starts[1:]):
+        block = text[begin:end]
+        name = _PHASE_NAME.search(block)
+        if name:
+            n = len(refined_values_from_out(_SCALE_LINE.sub("", block)))
+            out[name.group(1)] = out.get(name.group(1), 0) + n
+    return out
+
+
 #: ``.out`` の精密化値: ``name 8.47`_0.0001`` / マクロ引数の ``name,-0.0019`_0.0025`` /
 #: ``do_errors`` が無いときの ``name 8.47``` (esd 無しでもバッククォートは付く, 実測)。
 #: **バッククォートが「精密化された値」の印** — 固定値 (``!name 0.0``) とキーワード
