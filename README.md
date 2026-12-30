@@ -69,8 +69,8 @@ referenced datasets. Tutorial values are the published targets.
 |---|---|---|---|
 | Fluoroapatite | Lab X-ray | 10.38 % | **9.83 %** |
 | Y–Fe garnet (Fe/Al mixed occupancy) | CW neutron | 5.18 % | **4.33 %** |
-| PbSO₄ | X-ray + CW neutron joint | 6.71 % | **6.66 %** |
-| NAC + CaF₂ (2 phases) | TOF neutron ×2 + synchrotron | 6.83 % | ~12.8 % |
+| PbSO₄ | X-ray + CW neutron joint | 6.71 % | **6.21 %** |
+| NAC + CaF₂ (2 phases) | TOF neutron ×2 + synchrotron | 6.83 % | ~12.7 % |
 
 ### Cross-engine agreement (TOPAS backend)
 
@@ -82,8 +82,8 @@ The strongest available check is whether two independent implementations land on
 | Fluoroapatite | 9.83 % | **10.78 %** | ≤ 12 % ✅ |
 | Y–Fe garnet | 4.33 % | **5.54 %** | ≤ 6.5 % ✅ |
 | PbSO₄ (X-ray only) | 11.0 % | **8.55 %** | — ✅ |
-| PbSO₄ joint | 6.66 % | **7.53 %** | ≤ 8 % ✅ |
-| NAC + CaF₂ | ~12.8 % | **9.59 %** | ≤ 15 % ✅ (R-factor only: both engines give a negative U_iso for CaF₂) |
+| PbSO₄ joint | 6.21 % | **7.53 %** | ≤ 8 % ✅ |
+| NAC + CaF₂ | ~12.7 % | **9.59 %** | ≤ 15 % ✅ (R-factor only: both engines give a negative U_iso for CaF₂) |
 
 For the garnet, both engines independently refine the octahedral site to Fe ≈ 0.58 / Al ≈ 0.42; both
 give the same PbSO₄ cell to four decimals. Details — including the seven TOPAS-side defects this

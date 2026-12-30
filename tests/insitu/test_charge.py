@@ -461,6 +461,37 @@ class TestAnchorAB:
         assert "fr318_x0_calibration_proposal" not in kinds
         assert any("free_occupancy_labels" in w for w in res.warnings)
 
+    def test_x_clamped_when_the_occupancy_stopped_at_its_limit(self) -> None:
+        """上限で止まった占有率は esd を持つが精密化値ではない — `x_clamped` とし校正を提案しない。"""
+        import dataclasses as _dc
+
+        from tsumugin.insitu.anchor import run_anchored_sequential
+
+        frames = [
+            FrameSpec(data_path=f"f{i}.xye", axis_value=float(i), data_format="XYE",
+                      target_composition=TargetComposition(total=1.8))
+            for i in range(2)
+        ]
+
+        def runner(frame, phases, initial_cells):
+            tc = frame.target_composition
+            r = _stub_result(11.0 if tc is not None and tc.mode == "fix" else 8.0, occ_k=1.0)
+            return _dc.replace(
+                r, clamped_parameters=("0::Afrac:3",),
+                claim_variables={"occupancy:mono.K": ("0::Afrac:3",)},
+            )
+
+        res = run_anchored_sequential(
+            frames, [PhaseSpec(structure_path="mono.cif", phase_name="mono")],
+            runner=runner, identifier=None, charge_constraint=_cfg(),
+        )
+        ab = next(e for e in res.ledger.entries if e.kind == "fr318_anchor_ab").payload
+        assert ab["x_clamped"] == pytest.approx(2.0)
+        assert "x_refined" not in ab and "x_model" not in ab
+        assert "fr318_x0_calibration_proposal" not in [e.kind for e in res.ledger.entries]
+        assert any("mono/K" in w and "境界値" in w for w in res.warnings)
+        assert any("上下限で止まった x=2.0" in w for w in res.warnings)
+
     def test_runner_mismatch_warning_present(self) -> None:
         """レビュー H1: charge_constraint 有効 + 消費保証のない注入 runner → 明示警告。"""
         res = self._run(delta_rwp=0.2)

@@ -176,9 +176,10 @@ class Anchor:
         既定空 dict (機能無効/後方互換)。
     :param ab_check: FR-318 アンカー A/B 検証 (REQ-318-006)。単相アンカーで
         制約なし (A=本アンカー) vs 占有率を echem 目標に凍結 (B) の 2 精密化を比較した
-        ``{"rwp_free", "rwp_constrained", "delta_rwp", "x_refined"|"x_model", "x_echem"}``。
+        ``{"rwp_free", "rwp_constrained", "delta_rwp", "x_refined"|"x_model"|"x_clamped", "x_echem"}``。
         **x のキーは由来で変わる**: ``x_refined`` = A の占有率が実際に精密化された (esd 付き) /
-        ``x_model`` = 占有率固定 (既定) の CIF 由来モデル値 — **x₀ 校正の根拠にならない**
+        ``x_model`` = 占有率固定 (既定) の CIF 由来モデル値 /
+        ``x_clamped`` = 占有率が上下限で止まった境界値 — 後の 2 つは **x₀ 校正の根拠にならない**
         (校正提案は x_refined のときのみ出る)。x_XRD が算出不能なフレームでは x キー自体が
         欠落する。None = 未実施 (機能無効/多相/echem 範囲外/B の fix 計画が組めない)。
         ΔRwp 大 = 不可逆容量の疑い (提案≠適用)。
@@ -193,6 +194,7 @@ class Anchor:
         admissibility の入力。既定空 dict (取れない runner/スタブ)。
     :param n_params: 段階 B で実際に精密化した変数の数 (#262; 0 = 不明)。
     :param phase_n_params: そのうち相ごとの数 (相分率を除く)。
+    :param phase_n_clamped: 上下限で止まって変数から外れた、相ごとの数。
     """
 
     frame_index: int
@@ -219,6 +221,7 @@ class Anchor:
     crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
     n_params: int = 0
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
+    phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def phase_names(self) -> tuple[str, ...]:
