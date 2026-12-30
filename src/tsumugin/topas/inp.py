@@ -71,6 +71,11 @@ def scale_param_name(phase_name: str, index: int) -> str:
     return f"{_slug(phase_name)}_scale_h{index}"
 
 
+def phase_param_prefix(phase_name: str) -> str:
+    """相に属する共有 ``prm`` (拘束の組・joint で持ち上げた構造) の名前の接頭辞。"""
+    return f"{_slug(phase_name)}_"
+
+
 def beq_pool_name(phase_name: str) -> str:
     """`TopasPhase.beq_pool` の共有 ``prm`` の名前 (宣言と、段が値を読み戻す側で共有する)。"""
     return f"{_slug(phase_name)}_beq_all"

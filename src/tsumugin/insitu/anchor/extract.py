@@ -13,7 +13,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Callable
 
 from ...autorietveld.model import AutoRietveldResult, PhaseSpec, coerce_cell_esd
-from ...autorietveld.search import accepted_n_params
+from ...autorietveld.stagepolicy import accepted_n_params
 from ...gpxstore import child_context, gpx_context
 from ..model import Cell, ChargeConstraintConfig, FrameSpec
 from ..engine import _artifact_of, _exports_of

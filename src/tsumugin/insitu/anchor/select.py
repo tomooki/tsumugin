@@ -94,7 +94,11 @@ def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int
     プロファイルや格子の段が revert されると総数は少ない相数の側を下回り、足した相の罰が 0 や負に
     なる (合成データの実測: 1 相 15 変数・2 相 13 変数)。相の有無と関係ない差なので、相集合が
     包含関係にあるとき、多い側の数は「少ない側の数 + 足した相ごとに (相分率 1 + その相の変数)」を
-    下回らせない。包含関係に無ければ実際の数のまま。
+    下回らせない。
+
+    包含関係に無い (A→B の入れ替わり) ときは「少ない側」が無いので、相に属さない変数と共通の相の
+    変数を**両側とも多い方**にそろえ、違う相の変数だけで差が付くようにする。相ごとの数が分から
+    なければ、相数の差 (相分率) だけを下限に課す。
     """
     nf, nb = int(f.n_params), int(b.n_params)
     names_f, names_b = frozenset(f.phase_names), frozenset(b.phase_names)
@@ -102,6 +106,21 @@ def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int
         nb = max(nb, nf + sum(1 + b.phase_n_params.get(p, 0) for p in names_b - names_f))
     elif names_b < names_f:
         nf = max(nf, nb + sum(1 + f.phase_n_params.get(p, 0) for p in names_f - names_b))
+    elif names_f != names_b:
+        if names_f <= f.phase_n_params.keys() and names_b <= b.phase_n_params.keys():
+            both = sum(max(f.phase_n_params[p], b.phase_n_params[p]) for p in names_f & names_b)
+
+            def split(n: int, fr: FrameRietveldResult, names: "frozenset[str]") -> "tuple[int, int]":
+                """(相に属さない変数の数, 違う相の変数 + 相分率の数)。"""
+                other = n - sum(fr.phase_n_params[p] for p in names) - (len(names) - 1)
+                own = sum(fr.phase_n_params[p] for p in names - (names_f & names_b))
+                return other, own + len(names) - 1
+
+            (other_f, own_f), (other_b, own_b) = split(nf, f, names_f), split(nb, b, names_b)
+            common = max(other_f, other_b) + both
+            return common + own_f, common + own_b
+        extra = len(names_b) - len(names_f)
+        nf, nb = max(nf, nb - extra if extra < 0 else 0), max(nb, nf + extra if extra > 0 else 0)
     return nf, nb
 
 

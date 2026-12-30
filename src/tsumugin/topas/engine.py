@@ -97,6 +97,7 @@ from .inp import (
     TopasDocument,
     TopasPhase,
     _slug,
+    phase_param_prefix,
     scale_param_name,
 )
 from .instrument import (
@@ -1073,7 +1074,9 @@ def run_topas_rietveld(
             ),
             exported_cifs=exported_cifs,
             fit_pattern_paths=fit_pattern_paths,
-            phase_n_params=phase_refined_counts_from_out(best_out or ""),
+            phase_n_params=phase_refined_counts_from_out(
+                best_out or "", {p.phase_name: phase_param_prefix(p.phase_name) for p in doc.phases}
+            ),
             final_checks=final_report,
         )
 

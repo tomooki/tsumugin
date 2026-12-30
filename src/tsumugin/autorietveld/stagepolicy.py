@@ -22,11 +22,17 @@ from __future__ import annotations
 import math
 import numbers
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .model import AutoRietveldResult, StageResult
 
 __all__ = [
     "REVERT_CAUSES",
     "StageDecision",
     "StageMetrics",
+    "accepted_n_params",
+    "accepted_stage",
     "check_freeze_threshold",
     "decide_stage",
     "revert_reason",
@@ -193,3 +199,24 @@ def check_freeze_threshold(threshold: object) -> None:
         )
     if not math.isfinite(float(threshold)):
         raise ValueError(f"auto_freeze_minor_cells が有限の数ではありません: {threshold!r}")
+
+
+def accepted_stage(result: "AutoRietveldResult | None") -> "StageResult | None":
+    """**最後に受理された段** (revert されていない段) を返す。
+
+    revert された段は gpx ごと巻き戻されているので、その段の未収束/母数は**最終状態の性質
+    ではない**。最終 Rwp を作ったのは最後に受理された段である。1 段も受理されていない
+    (全段 revert) 場合は None。
+    """
+    if result is None:
+        return None
+    for stage in reversed(result.stage_results):
+        if not stage.reverted:
+            return stage
+    return None
+
+
+def accepted_n_params(result: "AutoRietveldResult | None") -> int:
+    """最終状態の母数 (最後に受理された段の ``n_params``)。受理段が無ければ 0。"""
+    stage = accepted_stage(result)
+    return 0 if stage is None else int(stage.n_params)

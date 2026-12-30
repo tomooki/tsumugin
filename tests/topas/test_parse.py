@@ -355,3 +355,23 @@ C_matrix_normalized
 """
     assert phase_refined_counts_from_out(out) == {"A one": 3, "B": 0}
     assert phase_refined_counts_from_out("") == {}
+
+
+def test_phase_refined_counts_include_shared_prms_by_prefix():
+    """拘束の組と joint の構造は相のブロックの外の prm にある。名前の接頭辞で相に帰属させる。"""
+    from tsumugin.topas.inp import phase_param_prefix
+    from tsumugin.topas.parse import phase_refined_counts_from_out
+
+    out = """r_wp 5.0
+prm Fe_a 5.4`_0.001
+prm Fe_O_beq_all 0.5`_0.1
+prm !Fe_c 5.4
+prm other 1.0`_0.1
+xdd "a.xye"
+  str
+      phase_name "Fe"
+      CS_L(@, 200.0`_5.0)
+"""
+    prefixes = {n: phase_param_prefix(n) for n in ("Fe", "Fe O")}
+    assert prefixes == {"Fe": "Fe_", "Fe O": "Fe_O_"}
+    assert phase_refined_counts_from_out(out, prefixes) == {"Fe": 2, "Fe O": 1}

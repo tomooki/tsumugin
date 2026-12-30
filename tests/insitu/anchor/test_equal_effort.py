@@ -12,7 +12,7 @@ from tsumugin.autorietveld.model import (
 )
 from tsumugin.insitu.anchor import run_anchored_sequential
 from tsumugin.insitu.anchor.model import AnchorConfig
-from tsumugin.insitu.anchor.select import bic_basis, frame_bic
+from tsumugin.insitu.anchor.select import bic_basis, charged_params, frame_bic
 from tsumugin.insitu.model import FrameRietveldResult, FrameSpec
 from tsumugin.mcp.anchor_tools import anchored_sequential
 
@@ -111,6 +111,22 @@ def test_reverted_shared_stages_do_not_make_the_extra_phase_free():
     d = _choice(res)["delta_bic"][0]
     assert (d["n_params_backward"], d["n_charged_backward"]) == (13, 15 + 1 + 2)
     assert d["refined"] == pytest.approx(3 * math.log(N_OBS))
+
+
+def test_charged_params_for_swapped_phase_sets():
+    """{A}→{B,C}: 共通の段の revert で多い側の総数が減っても、違う相の変数の差だけで比べる。"""
+    def fr(names, n, own):
+        return FrameRietveldResult(0, 0.0, "f", 1.0, 1.0, {}, {}, names, n_obs=N_OBS,
+                                   n_params=n, phase_n_params=own)
+    one, two = fr(("A",), 15, {"A": 4}), fr(("B", "C"), 13, {"B": 3, "C": 2})
+    # 相に属さない変数: 15−4=11 / 13−5−1=7 → 両側 11
+    assert charged_params(one, two) == (15, 11 + 5 + 1)
+    assert charged_params(two, one) == (17, 15)
+    # 相ごとの数が分からなければ相数の差だけ
+    assert charged_params(fr(("A",), 15, {}), fr(("B", "C"), 13, {})) == (15, 16)
+    assert charged_params(fr(("B", "C"), 13, {}), fr(("A",), 15, {})) == (16, 15)
+    # 同じ相集合は実際の数のまま
+    assert charged_params(fr(("A",), 9, {}), fr(("A",), 12, {})) == (9, 12)
 
 
 def test_missing_count_falls_back_to_fixed_for_the_whole_segment_and_warns():

@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from ...autorietveld.model import PhaseSpec, coerce_cell_esd
-from ...autorietveld.search import accepted_n_params
+from ...autorietveld.stagepolicy import accepted_n_params
 from ...gpxstore import child_context, gpx_context
 from ..engine import _artifact_of, _exports_of
 from .._warmstart import call_runner, seed_fractions
