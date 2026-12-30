@@ -23,6 +23,7 @@ frontend を触ったときだけ: `cd frontend && npm install && npm run lint &
 - ② のツールは例外を送出しない。`{"error", "error_type"}` を返す。空や不正な入力を「正常」と答えない。
 - 精密化バックエンドの失敗は例外ではなく `chi2=inf` の結果にする。非有限値を JSON や BIC に漏らさない。
 - `chi2` / `rwp` の意味はバックエンド間で揃える。相数は Rwp ではなく BIC と物理妥当性で決める。
+- 精密化の成果物 (.gpx など) は全解析で保存する。一時フォルダで捨てない。
 - ledger と Snapshot は追記だけ。破壊的操作の API を作らない。モデルは frozen dataclass。
 - **黙って何もしない・黙って間違うのが最悪の欠陥**。無視した指定、動かなかった段、未知の値は必ず表に出す。
 
@@ -34,5 +35,7 @@ frontend を触ったときだけ: `cd frontend && npm install && npm run lint &
 - テストをパイプに流さない (`pytest | tee` は終了コードを潰す)。
 - `git add -A` は使わない。変更したファイルを列挙する。
 - 未公開データの数値をリポジトリ・PR・Issue に書かない (`docs/benchmark/README.md` の規約)。
-- 妥当性ゲートや既定レシピなど**結果の数値が動く既定**を変えるときは、先に人に確認する。
+- 妥当性ゲートや既定レシピなど**結果の数値が動く既定**を変えるときは、変更前後の数値と根拠を PR に書く。
+  人に聞くかどうかの基準と、マージの条件は `/issue-work` §8.6。
+- 新規機能の順番は `docs/ROADMAP.md`。
 - Issue を自動で進める手順は `/issue-work`、その設計は `docs/design/issue-auto-loop/architecture.md`。

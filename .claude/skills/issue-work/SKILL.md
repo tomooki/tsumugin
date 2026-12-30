@@ -1,6 +1,6 @@
 ---
 name: issue-work
-description: トリアージ済の GitHub Issue を 1 件受け取り、実地確認 → TDD → 自己レビュー → PR まで進める自動処理ループの 1 周回。ゲート級 (gate:fast / gate:gsas / gate:bench / gate:human) で受け入れ条件と実行系を切り替え、「テストが green なので完了」型の無言成功を 3 つの検出器 (ゼロ差分 / red→green 実測 / 変異証明) で殺す。マージ・close・main への push・外部への発信はしない。設計は docs/design/issue-auto-loop/architecture.md。
+description: トリアージ済の GitHub Issue を 1 件受け取り、実地確認 → TDD → 自己レビュー → PR まで進める自動処理ループの 1 周回。ゲート級 (gate:fast / gate:gsas / gate:bench / gate:human) で受け入れ条件と実行系を切り替え、「テストが green なので完了」型の無言成功を 3 つの検出器 (ゼロ差分 / red→green 実測 / 変異証明) で殺す。マージと close は §8.6 の条件を満たしたときだけ行い、main への直接の push と外部への発信はしない。設計は docs/design/issue-auto-loop/architecture.md。
 allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Skill
 ---
 
@@ -37,7 +37,7 @@ Issue のラベルから gate を決める。**gate が無い Issue には着手
 |---|---|---|---|
 | `gate:fast` | `ruff` + `pytest -m "not gsas"` + §4 の証明 3 種 (+ **`frontend/` を触ったときだけ** oxlint/vitest/build) | どこでも | PR 作成 |
 | `gate:gsas` | 上記 + 該当 `-m gsas` サブセット green | **ローカルのみ** | PR 作成 |
-| `gate:bench` | 上記 + ベンチ再測定表 | **ローカルのみ** | **PR を作らない**。測定レポートまで |
+| `gate:bench` | 上記 + ベンチ再測定表 | **ローカルのみ** | PR 作成 (前後の再測定表を必ず付ける) |
 | `gate:human` | — | — | **着手しない**。調査メモのみ |
 
 ```bash
@@ -71,14 +71,14 @@ fast tier だけが green になって**「完了」と報告する周回**に�
 | 確認結果 | 次 | ラベル |
 |---|---|---|
 | 本文どおり | S2 へ | (そのまま) |
-| 既に解決済 | **実装しない**。確認結果を証跡に書く (人間が close を判断) | `loop:blocked` |
+| 既に解決済 | **実装しない**。要求をすべて満たすコードとテストを確かめ、根拠をコメントして close (§8.6)。一部だけなら残りを書く | close なら `loop:*` を外す / 一部なら `loop:blocked` |
 | 本文の指示だと壊れる | **実装しない**。何がどう壊れるかを証跡に書く | `loop:blocked` |
 | 主張が確認できない (再現手順が無い等) | **実装しない**。何が足りないかを書く | `loop:blocked` |
 
 ⚠ **止まるときは必ずラベルを進めること。** 起動時に `loop:queued` は既に外れ
 `loop:in-progress` が付いているので、**何もせず終了すると Issue は永久に in-progress に
 なる** — キューからも外れ `loop:review` にも進まないため、判定が正しくても**人間の目に
-留まらない**。`gate:bench` の「PR を作らず測定レポートまで」も同じ:
+留まらない**。
 
 ```bash
 gh issue edit <N> --add-label loop:blocked --remove-label loop:in-progress
@@ -199,7 +199,9 @@ MEDIUM/LOW も直す。見送るのは明確な誤検出か、**理由を添え�
 2. PR を作る (`gh pr create`)。本文に §9 の証跡を入れる
 3. Issue にラベル遷移 `loop:in-progress` → `loop:review`
 
-**やらないこと**: マージ / `main` への push / Issue の close / ラベルの剥がし。
+4. §8.6 の条件を満たしたらマージする
+
+**やらないこと**: `main` への直接の push / force push / `loop:*` 以外のラベルの剥がし。
 
 **どの終わり方でも `loop:in-progress` のまま終了しない** — 提出したなら `loop:review`、
 止まったなら `loop:blocked`。どちらでもない終了は「誰も気づかない完了」になる。
@@ -221,7 +223,75 @@ MEDIUM/LOW も直す。見送るのは明確な誤検出か、**理由を添え�
 - **ブランチはスレッドに割り当てられたもの** (`claude/...`) を使う。`auto/issue-<N>` は使わない。
   二重着手は「Issue 番号に触れている open な PR が無いこと」と `loop:in-progress` で防ぐ。
 - worktree と `PYTHONPATH` の罠は該当しない (通常の clone)。
-- PR は **draft** で出し、CI が green になってから ready にする。
+- PR は **draft** で出し、CI が green になってから ready にする。マージは `gh api -X PUT $R/pulls/<PR>/merge`。
+
+---
+
+## 8.6 マージと close の条件
+
+2026-12-30 に所有者が、マージと close を自動で行ってよいと決めた。**自分の周回で作った PR** を、
+次をすべて満たすときに merge commit でマージする (`merge_method=merge`、確認した head の `sha` を指定)。
+
+1. 現在の head で CI の 3 ジョブ (ruff / pytest / frontend) がすべて success。main と衝突が無く、
+   main が進んでいれば取り込んで CI をやり直した。
+2. `/code-review` の未対応の指摘と、人の未解決のコメント・変更要求が無い。
+3. この PR の主張に必要な検証が**実際に走った** (skip は数えない)。実 GSAS-II / TOPAS / 実データが
+   要るのに走らせられなかったなら、マージせず `loop:review` にして必要な確認を書く。
+4. 解析結果の数値が動く既定・仕様書・ベンチ基準・CI 設定を変えるときは、**周回を担当する Claude 本体が
+   判断する** (サブエージェントに任せない)。基本は進めてよい。PR 本文の「判断」の節に、何を変えたか、
+   根拠、変更前後の数値 (ベンチの再測定) を書く。次のどれかに当たるときだけ `loop:review` にして人に聞く:
+   - 妥当な案が複数あり、選び方で解析の結論や仕様の意味が変わる
+   - 一部のデータで悪化し、改善との釣り合いを根拠で決められない
+   - 失敗を通すために、合格基準・検査・テストを緩めることになる
+   - 外部の利用者から見て互換性が壊れる
+
+**いつも人に聞くもの**: `gate:human` と `needs-decision` の Issue、リリースと PyPI への公開、第三者への投稿。
+GitHub の保護ルールに止められたら回避しない。
+
+マージ後は Issue の close を確認して `loop:*` を外し、main の CI が落ちたら直す PR を出してすぐ報告する。
+**close してよいのは、要求をすべて満たすコードとそれを守るテストを確かめた Issue だけ**。根拠をコメントする。
+
+---
+
+## 8.7 ロードマップの項目を進めるとき
+
+`docs/ROADMAP.md` の上から、着手できる最初の項目を選ぶ。1 回に進めるのは **1 PR に収まる 1 切片**だけ。
+
+1. Issue に「実装計画」のコメントが無ければ、先に書く。仕様の該当箇所と既存の部品を読み、切片のチェックリスト
+   (それぞれ単独でマージでき、テストで受け入れを示せる大きさ。目安は差分 500 行以内) にする。
+   設計の判断が要るなら `docs/design/` に短い設計文書を作り、それを 1 切片目とする。
+2. 未完了の最初の切片を §3 以降の手順で実装する。① だけ作って終わらず、② と ③ の露出も切片に含める。
+3. PR の本文は、最後の切片だけ `Closes #<N>`、途中は `Refs #<N>` と書く。
+4. マージしたら計画のチェックを付け、Issue の `loop:in-progress` を外す。最後の切片なら ROADMAP の行を消す
+   (その PR に含める)。
+5. 計画どおりに進まないと分かったら、計画のコメントを直して理由を残す。
+
+---
+
+## 8.8 PC で回すとき (実 GSAS-II / TOPAS)
+
+PC (Windows) には GSAS-II、TOPAS (`tc.exe`)、実データがある。定期タスクのスレッドから Remote Control で
+つなぎ、`gate:gsas` と `gate:bench` を進める。つながらないときは何もせず終わる (クラウドで代用しない)。
+
+1. **メインの作業ツリーを触らない**。checkout / stash / clean / `uv sync` をしない。周回ごとに worktree を作る:
+   ```powershell
+   git fetch origin main
+   $f = "$env:TEMP\pc_worktree.ps1"; git show origin/main:tools/pc_worktree.ps1 > $f
+   powershell -ExecutionPolicy Bypass -File $f -Name issue-<N>
+   ```
+2. テストはメインの `.venv` の python を使い、`$env:PYTHONPATH = "<worktree>\src"` を必ず設定する。
+   `python -c "import tsumugin; print(tsumugin.__file__)"` が worktree を指すことを最初に確かめる。
+   依存関係を変える Issue はこの経路では扱わない (共有の `.venv` を変えてしまう)。
+3. `OMP_NUM_THREADS=1`、`-rs` 付きで関係するテストを走らせる。**実データが無くて skip されても終了コードは 0**。
+   関係するテストが skip されたら「未検証」であり、§8.6-3 によりマージしない。
+4. PR の前に `-m gsas` を 1 回通す (全件は約 50 分)。`gate:bench` は変更前後の再測定表を付ける。
+5. **TOPAS のテストは同時に 1 本だけ**。`Sg` フォルダを共有しているため、並行実行と強制終了は壊すおそれがある。
+   `tc.exe` や他の解析が動いていたら、止めずに終わるのを待つか、その回をやめる。
+6. コピーされるのは公開チュートリアルのデータだけ。未公開データが要る検証は、値を PR や Issue に書かない。
+7. push は宛先を明示する: `git push origin HEAD:refs/heads/<ブランチ名>`。作ったブランチの追跡先は
+   `origin/main` なので、宛先を省かない。
+8. 終わったら、worktree に入ったことのないシェルから `-Remove` で片付ける。精密化の成果物 (.gpx など) や
+   未コミットのものが残っていると拒否される。残す成果物は先に外へ移し、判断できなければ消さずに報告する。
 
 ---
 
@@ -248,6 +318,8 @@ Issue コメントと PR 本文に、この形で**必ず**残す。空欄を作
 
 **S7 自己レビュー**: <周回数> 周で新規指摘なし。見送り: <指摘と理由 / なし>
 
+**判断**: <§8.6-4 に当たる変更の内容・根拠・前後の数値 / 該当なし>
+
 **やらなかったこと**: <スコープ外に落としたものと理由。無ければ「なし」>
 ~~~
 
@@ -258,7 +330,7 @@ Issue コメントと PR 本文に、この形で**必ず**残す。空欄を作
 
 ## 10. ハード境界 (どの周回でも越えない)
 
-- **マージしない / `main` に push しない / Issue を close しない。**
+- **`main` に直接 push しない。マージと close は §8.6 の条件を満たしたときだけ。**
 - **第三者への発信をしない** — upstream への報告 (#136)、外部 DB への取得 (#10) は
   下書きまで。投稿・取得は人間が行う。
 - **`docs/benchmark/` 配下のデータを追加・変更しない** (public repo の由来規約)。
