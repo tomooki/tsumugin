@@ -69,7 +69,7 @@ def inject_pattern(
         k = float(var0.mean() / y0.mean()) if y0.mean() > 0 else math.nan
     if not (math.isfinite(k) and k > 0):
         raise InjectionError("観測の誤差 (esd) と強度の関係が読めないため、足す強度の計数雑音を決められません")
-    line = np.maximum(var0.mean() + k * (y - y0.mean()), var0.min())
+    line = np.maximum(var0.mean() + k * (y - y0.mean()), float(esd[known].min()) ** 2)
     variance = np.where(known, np.where(known, esd, 0.0) ** 2, line) + k * added
     noise = np.zeros_like(y)
     if seed is not None:
