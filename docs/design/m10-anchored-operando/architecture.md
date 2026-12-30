@@ -102,9 +102,8 @@ k* = argmin_k total_bic(k)            # k ∈ [L, R-1]
 - **母数と追い込み** (#262): 実装の式は `χ² + n_params·ln(n_obs)`、`χ² = GOF²·(n_obs − n_params)`。`n_params` は
   既定で**実際に精密化した変数の数** (`bic_params="refined"`)。区間に数 (総数か、違う相の数) の分からない fit があれば両側とも
   固定母数 `base_params + per_phase_params·相数` へ落とし警告する (`"fixed"` で明示もできる)。
-  段の受理は Rwp で決まり、相を足した側だけ共通の段が revert されることがあるので、多い側の罰は
-  「少ない側の数 + 増えた自由な相分率 + 足した相の変数」を下限とする (`select.charged_params`。包含関係に
-  無い A→B の区間では、違う相の変数だけで差が付くよう共通の変数の数をそろえる)。比較の前に
+  段の受理は Rwp で決まり、どちらか片側だけ共通の段が revert されることがあるので、相に属さない変数と
+  共通の相の変数は多い方の数にそろえ、違う相の変数と自由な相分率だけで罰に差を付ける (`select.charged_params`)。比較の前に
   `equalize.py` が、包含関係にある相集合の少ない側を多相解の格子・相分率から磨き直す (`equalize_starts`)。
   両方の ΔBIC と磨き直しの記録は ledger `m10_segment_choice` → ② `crossovers[]` に残る。
 - **単調性 tie-break** (REQ-1011): 総 bic が `bic_tie` 以内で並ぶ複数 k のうち、採用経路の新相分率が

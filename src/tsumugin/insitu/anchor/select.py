@@ -96,40 +96,28 @@ def _free_fractions(fr: FrameRietveldResult) -> int:
 def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int, int] | None":
     """相集合の違う 2 つの fit の罰に使う母数 (前方, 後方) (#262)。
 
-    段の受理は Rwp で決まるので、2 つの fit で**受理された段が違う**ことがある。相を足した側で
-    プロファイルや格子の段が revert されると総数は少ない相数の側を下回り、足した相の罰が 0 や負に
-    なる (合成データの実測: 1 相 15 変数・2 相 13 変数)。相の有無と関係ない差なので、相集合が
-    包含関係にあるとき、多い側の数は「少ない側の数 + 増えた自由な相分率 + 足した相の変数」を
-    下回らせない。
+    段の受理は Rwp で決まるので、2 つの fit で**受理された段が違う**ことがある。どちらの側でも起き、
+    素の数で比べると相の有無と関係ない変数の差が罰に混ざる: 相を足した側で共通の段が revert されると
+    足した相の罰が 0 や負になり (合成データの実測: 1 相 15 変数・2 相 13 変数)、少ない側で revert
+    されると、無関係な変数まで足した相の罰になる (同 1 相 13 変数・2 相 24 変数)。
 
-    包含関係に無い (A→B の入れ替わり) ときは「少ない側」が無いので、相に属さない変数と共通の相の
-    変数を**両側とも多い方**にそろえ、違う相の変数だけで差が付くようにする。
+    そこで両側に共通の部分 (相に属さない変数と、両方にある相の変数) を**多い方の数にそろえ**、違う相の
+    変数と自由な相分率の数だけで差が付くようにする。
 
-    必要な相ごとの数 (``phase_n_params``) が無ければ ``None`` — 相の罰を決められないので、呼び出し側は
-    固定母数へ落とす。失敗した fit は bic が inf で母数を使わないので、実際の数をそのまま返す。
+    違う相の数 (``phase_n_params``) が無ければ ``None`` — 相の罰を決められないので、呼び出し側は固定母数へ
+    落とす。失敗した fit は bic が inf で母数を使わないので、実際の数をそのまま返す。
     """
     nf, nb = int(f.n_params), int(b.n_params)
     names_f, names_b = frozenset(f.phase_names), frozenset(b.phase_names)
     if names_f == names_b or f.refine_failed or b.refine_failed:
         return nf, nb
-    nested = names_f < names_b or names_b < names_f
-    for fr, names in ((f, names_f), (b, names_b)):
-        needed = names - (names_f & names_b) if nested else names
-        if not needed <= fr.phase_n_params.keys():
-            return None
-
-    def own(fr: FrameRietveldResult, names: "frozenset[str]") -> int:
-        return sum(int(fr.phase_n_params[p]) for p in names)
-
-    df, db = _free_fractions(f), _free_fractions(b)
-    if names_f < names_b:
-        return nf, max(nb, nf + max(db - df, 0) + own(b, names_b - names_f))
-    if names_b < names_f:
-        return max(nf, nb + max(df - db, 0) + own(f, names_f - names_b)), nb
-    shared = names_f & names_b
-    common = max(nf - own(f, names_f) - df, nb - own(b, names_b) - db)
-    common += sum(max(int(f.phase_n_params[p]), int(b.phase_n_params[p])) for p in shared)
-    return common + own(f, names_f - shared) + df, common + own(b, names_b - shared) + db
+    only_f, only_b = names_f - names_b, names_b - names_f
+    if not (only_f <= f.phase_n_params.keys() and only_b <= b.phase_n_params.keys()):
+        return None
+    own_f = sum(int(f.phase_n_params[p]) for p in only_f) + _free_fractions(f)
+    own_b = sum(int(b.phase_n_params[p]) for p in only_b) + _free_fractions(b)
+    common = max(nf - own_f, nb - own_b)
+    return common + own_f, common + own_b
 
 
 def _delta_bic(

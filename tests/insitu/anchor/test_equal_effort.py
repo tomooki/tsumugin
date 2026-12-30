@@ -113,6 +113,16 @@ def test_reverted_shared_stages_do_not_make_the_extra_phase_free():
     assert d["refined"] == pytest.approx(3 * math.log(N_OBS))
 
 
+@pytest.mark.parametrize("flip", [False, True])
+def test_reverted_shared_stage_on_the_fewer_phase_side_is_not_charged_to_the_extra_phase(flip):
+    """1 相側だけ共通の段が revert された (13 対 24 変数) とき、罰の差は足した相の 3 だけ。"""
+    def fr(names, n, own):
+        return FrameRietveldResult(0, 0.0, "f", 1.0, 1.0, {}, {}, names, n_obs=N_OBS,
+                                   n_params=n, phase_n_params=own)
+    one, two = fr(("A",), 13, {"A": 3}), fr(("A", "B"), 24, {"A": 6, "B": 2})
+    assert charged_params(*((two, one) if flip else (one, two))) == ((24, 21) if flip else (21, 24))
+
+
 def test_charged_params_for_swapped_phase_sets():
     """{A}→{B,C}: 共通の段の revert で多い側の総数が減っても、違う相の変数の差だけで比べる。"""
     def fr(names, n, own):

@@ -46,8 +46,8 @@ class AnchorConfig:
     :param margin_cap: スコアマージンの飽和上限 (これ以上のマージンは頭打ち)。
     :param bic_tie: crossover 選定で総 bic 同点とみなす許容差 (これ以内は単調性で tie-break)。
     :param bic_params: 相集合の比較に使う bic の母数 (#262)。``"refined"`` (既定) = 各フレームで
-        **実際に精密化した変数の数** (``FrameRietveldResult.n_params``)。相を足した側は、段の revert で
-        共通の変数が減っていても「少ない側の数 + 足した相の変数の数」を下回らせない。区間に数の分からない fit が
+        **実際に精密化した変数の数** (``FrameRietveldResult.n_params``)。片側だけ段が revert されて共通の
+        変数の数が違うときは多い方にそろえ、違う相の変数だけで差を付ける。区間に数の分からない fit が
         1 つでもあれば、その区間は両側とも固定母数へ落とし警告する。``"fixed"`` = 旧来の
         ``base_params + per_phase_params·相数``。**どちらで選んでも両方の ΔBIC が台帳に残る**。
     :param equalize_starts: 相集合が包含関係にある区間で、比較の前に**少ない相数の側を、多い側の解
@@ -278,7 +278,7 @@ class CrossoverChoice:
     :param delta_bic: 異相集合の区間のフレームごとの ΔBIC = **後方 − 前方** (負 = 後方が良い)。
         ``{"frame", "refined", "fixed", "n_params_forward", "n_params_backward", "n_charged_forward",
         "n_charged_backward"}`` の列。``n_params_*`` = 実際の変数の数、``n_charged_*`` = 罰に使った数
-        (多い相数の側は下限つき; `select.charged_params`)。選択に使わなかった数え方の値も残す。片側の失敗・母数の不明で差が定まらないものは ``None``。
+        (共通の変数の数をそろえた後; `select.charged_params`)。選択に使わなかった数え方の値も残す。片側の失敗・母数の不明で差が定まらないものは ``None``。
     """
 
     crossover_frame: int | None
