@@ -90,7 +90,7 @@ class GpxContext:
 
     :param run_dir: 解決済みの run ディレクトリ。空文字なら `plan_artifact` 時に解決する
     :param role: 役割 (``single``/``frame``/``trial``/``forward``/``backward``/``anchor``/
-        ``multistart``/``candidate``/``model``)。ファイル名に出る
+        ``equalize``/``multistart``/``candidate``/``model``)。ファイル名に出る
     :param index: フレーム番号や開始点番号 (ファイル名の ``f0180`` 部)
     :param label: 候補相名・区間名・レシピ名など (ファイル名の末尾)
     :param enabled: False なら**既定保存**をしない (opt-out)。明示 ``keep`` は止めない

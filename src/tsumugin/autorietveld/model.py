@@ -1634,3 +1634,8 @@ class AutoRietveldResult:
     #   (背景など相以外の寄与)。成果物 (`project_path`) の中に置くので、成果物を保存しなかった
     #   解析・受理した段が無い解析は空。GSAS 経路は ``gpx_path`` の .gpx が Ycalc を持つので空。
     fit_pattern_paths: tuple[str, ...] = ()
+    # 【相に属する変数の数】(#262): 相名 → 最終状態で実際に精密化した、その相の変数の数 (格子・座標・
+    #   Uiso・サイズ/歪みなど)。**相分率 (Scale) は数えない** — 和=1 の拘束の下では GSAS が相に属さない
+    #   名前 (``::constr0``) に置き換えるので、有無が拘束の書き方で変わる。相集合の違う fit を bic で
+    #   比べるとき、足した相の罰の下限に使う。空 = 数えられなかった (共分散なし/スタブ)。
+    phase_n_params: Mapping[str, int] = field(default_factory=dict)

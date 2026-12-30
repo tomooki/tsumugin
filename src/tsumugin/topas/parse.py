@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from typing import Mapping
 
 __all__ = [
     "TopasRecords",
@@ -132,6 +133,43 @@ def refined_values_from_out(out_text: str) -> "list[tuple[float, float | None]]"
             continue  # 非有限 = 発散を「値がある」と読まない
         pairs.append((value, esd))
     return pairs
+
+
+_PHASE_BLOCK = re.compile(r"(?m)^[ \t]*(?:str|hkl_Is|xdd)\b")
+_PHASE_NAME = re.compile(r'\bphase_name\s+"([^"]+)"')
+_SCALE_LINE = re.compile(r"(?m)^[ \t]*scale\b.*$")
+
+
+_PRM_NAME = re.compile(r"^[ \t]*prm[ \t]+(\w+)")
+
+
+def phase_refined_counts_from_out(
+    out_text: str, prm_prefixes: "Mapping[str, str] | None" = None,
+) -> dict[str, int]:
+    """相名 → その相の精密化値の数 (``scale`` と報告値を除く; #262)。
+
+    数え方は `refined_values_from_out` (= ``n_params``) と同じで、ヒストグラムを跨いで足す。
+    拘束の組と joint の構造は相のブロックの外の ``prm`` に書かれるので、名前の接頭辞
+    ``prm_prefixes`` (相名 → `inp.phase_param_prefix`) で相に帰属させる (最も長く一致した相)。
+    """
+    text = _parameter_text(out_text)
+    prefixes = prm_prefixes or {}
+    starts = [0, *(m.start() for m in _PHASE_BLOCK.finditer(text)), len(text)]
+    out: dict[str, int] = {}
+    for begin, end in zip(starts, starts[1:]):
+        block = text[begin:end]
+        name = _PHASE_NAME.search(block)
+        if name:
+            n = len(refined_values_from_out(_SCALE_LINE.sub("", block)))
+            out[name.group(1)] = out.get(name.group(1), 0) + n
+            continue
+        for line in block.splitlines():
+            prm = _PRM_NAME.match(line)
+            owners = [p for p, head in prefixes.items() if prm and prm.group(1).startswith(head)]
+            if owners:
+                owner = max(owners, key=lambda p: len(prefixes[p]))
+                out[owner] = out.get(owner, 0) + len(refined_values_from_out(line))
+    return out
 
 
 #: ``.out`` の精密化値: ``name 8.47`_0.0001`` / マクロ引数の ``name,-0.0019`_0.0025`` /

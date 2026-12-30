@@ -13,6 +13,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Callable
 
 from ...autorietveld.model import AutoRietveldResult, PhaseSpec, coerce_cell_esd
+from ...autorietveld.stagepolicy import accepted_n_params
 from ...gpxstore import child_context, gpx_context
 from ..model import Cell, ChargeConstraintConfig, FrameSpec
 from ..engine import _artifact_of, _exports_of
@@ -147,7 +148,8 @@ def _refine_anchor(
         frame_index=i, axis_value=frame.axis_value, phase_specs=tuple(specs),
         refined_cells=cells, rwp=float(res.final_rwp), gof=float(res.final_gof),
         phase_fractions=fracs, confidence=float(confidence), validity_passed=res.validity.passed,
-        n_obs=int(getattr(res, "n_obs", 0)), fallback=fallback,
+        n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res), fallback=fallback,
+        phase_n_params=dict(getattr(res, "phase_n_params", {})),
         phase_weight_fractions=wfracs, phase_weight_fraction_esd=wfrac_esd, cell_esd=cesd,
         alkali=alkali, ab_check=ab_check, **_artifact_of(res),  # type: ignore[arg-type]
         **_exports_of(res),  # type: ignore[arg-type]

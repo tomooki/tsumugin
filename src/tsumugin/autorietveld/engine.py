@@ -2275,6 +2275,61 @@ def _cell_was_refined(ph) -> bool:
     return any(f"{pfx}{term}" in vary for term in _CELL_A_TERMS)
 
 
+def _phase_n_params_map(gpx, g2phases) -> dict[str, int]:
+    """相名 → 最後に受理された精密化で変数だった、その相の変数の数 (相分率を除く; #262)。
+
+    GSAS の変数名は ``<相 id>:<ヒストグラム id>:<名前>`` で、相 id が空でないものがその相に属する。
+    共分散が無ければ空 (0 と答えない)。
+    """
+    try:
+        vary = [str(v) for v in gpx.data["Covariance"]["data"]["varyList"]]
+        ids = {str(ph.id): ph.name for ph in g2phases}
+    except Exception:  # noqa: BLE001 — 共分散/構造差は「数えられなかった」に縮退
+        return {}
+    out = {name: 0 for name in ids.values()}
+    for v in vary:
+        parts = v.split(":")
+        if parts[0] in ids and parts[-1] != "Scale":
+            out[ids[parts[0]]] += 1
+    for pid, n in _constrained_free_counts(gpx, vary).items():
+        if pid in ids:
+            out[ids[pid]] += n
+    return out
+
+
+def _constrained_free_counts(gpx, vary: "Sequence[str]") -> dict[str, int]:
+    """相 id → 線形拘束 (占有率の和など) の中に残っている自由な変数の数。
+
+    GSAS は線形拘束 (``add_EqnConstr``) に入った変数を varyList から消し、相 id の無い
+    ``::constrN`` に置き換える (実測: Ca/Sr の混合占有で ``0::Afrac:0/1`` → ``::constr0``)。
+    1 つの相に閉じた拘束について「実際に解放された変数 − 拘束の本数」をその相に戻す。相を跨ぐ
+    拘束 (相分率の和=1) はどの相にも数えない。等値の拘束は先頭の変数が残るので対象外。
+    """
+    try:
+        start = {str(v) for v in gpx.data["Covariance"]["data"]["varyListStart"]} - set(vary)
+        constraints = [
+            [str(term[1].varname()) for term in entry[:-3]]
+            for entries in gpx.data["Constraints"]["data"].values() if isinstance(entries, list)
+            for entry in entries if entry[-1] == "c"
+        ]
+    except Exception:  # noqa: BLE001 — 拘束なし/構造差は「戻す変数なし」
+        return {}
+    members: dict[str, set[str]] = {}
+    n_equations: dict[str, int] = {}
+    for names in constraints:
+        owners = {name.split(":")[0] for name in names}
+        released = start.intersection(names)
+        if len(owners) != 1 or not released:
+            continue
+        (pid,) = owners
+        members.setdefault(pid, set()).update(released)
+        n_equations[pid] = n_equations.get(pid, 0) + 1
+    total = sum(v.startswith("::constr") for v in vary)
+    return {
+        pid: min(max(len(names) - n_equations[pid], 0), total) for pid, names in members.items()
+    }
+
+
 def _cell_esd_map(g2phases) -> dict[str, CellEsd]:
     """相名→格子の標準不確かさ (a,b,c,α,β,γ) を GSAS-II の共分散から抽出する。
 
@@ -3619,6 +3674,7 @@ def run_auto_rietveld(
         # 原子パラメータ (FR-318 T7/T11: ラベルキー占有率/Uiso/多重度 + 占有率 esd の 2 状態)。
         atom_maps = _atom_result_maps(g2phases)
         micro = _microstructure_maps(g2phases, g2hists)
+        phase_n_params = _phase_n_params_map(gpx, g2phases) if stage_results else {}
         resid_tt, resid_int, resid_sig = _extract_residual(g2hists, histograms)
 
         # 【規定: 全解析で gpx を保存する】: keep_gpx / save_gpx / 既定保存 (ambient 文脈の
@@ -3670,6 +3726,7 @@ def run_auto_rietveld(
         undetermined_exempt=undetermined_exempt,
         # 出版値がどの母数集合の上に載っているか (救済 + 毎段プルーニング + 研磨の総和)。
         frozen_parameters=tuple(sorted(frozen_vars)),
+        phase_n_params=phase_n_params,
         final_polish=final_polish,
         atom_coords=atom_maps.coords,
         atom_coord_esd=atom_maps.coord_esd,
