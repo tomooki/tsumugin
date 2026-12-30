@@ -409,6 +409,24 @@ def frame_alkali_report(
     )
 
 
+def clamped_site_labels(
+    cfg: ChargeConstraintConfig, phase_names: Sequence[str], result: object
+) -> tuple[str, ...]:
+    """占有率が上下限で止まった可動サイト (``"相/ラベル"``)。値は境界値で、精密化された値ではない。
+
+    esd の有無では分からない (`atom_occupancy_esd` は止まる前の esd を持つ)。
+    """
+    clamped = set(getattr(result, "clamped_parameters", ()) or ())
+    variables = getattr(result, "claim_variables", None) or {}
+    return tuple(
+        f"{phase}/{label}"
+        for phase, spec in _sites_by_phase(cfg).items()
+        if phase in phase_names
+        for label in spec.site_labels
+        if clamped & set(variables.get(f"occupancy:{phase}.{label}", ()))
+    )
+
+
 def alkali_fields(
     tc: TargetComposition | None,
     cfg: ChargeConstraintConfig | None,
@@ -443,4 +461,11 @@ def alkali_fields(
         "alkali_constraint_applied": plan.applied,
         "alkali_feasibility": plan.feasibility,
     }
-    return fields, tuple(plan.warnings) + tuple(rep.warnings)
+    warnings = tuple(plan.warnings) + tuple(rep.warnings)
+    stopped = clamped_site_labels(cfg, phase_names, result)
+    if stopped and rep.x_xrd is not None:
+        warnings += (
+            f"可動イオンの占有率 {', '.join(stopped)} が上下限に達して境界値で止まりました — "
+            "x_XRD はその境界値を使った値で、精密化で決まった値ではありません",
+        )
+    return fields, warnings

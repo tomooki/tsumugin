@@ -123,6 +123,19 @@ def test_reverted_shared_stage_on_the_fewer_phase_side_is_not_charged_to_the_ext
     assert charged_params(*((two, one) if flip else (one, two))) == ((24, 21) if flip else (21, 24))
 
 
+@pytest.mark.parametrize("n_one", [15, 9])
+def test_a_variable_of_the_extra_phase_stopped_at_its_bound_is_still_charged(n_one):
+    """#263: 止まった変数は精密化の変数から外れる。余分な相の罰がその分だけ軽くなってはいけない。"""
+    def fr(names, n, own, stopped=None):
+        return FrameRietveldResult(0, 0.0, "f", 1.0, 1.0, {}, {}, names, n_obs=N_OBS, n_params=n,
+                                   phase_n_params=own, phase_n_clamped=stopped or {})
+    one = fr(("A",), n_one, {"A": 4})
+    free = fr(("A", "B"), 20, {"A": 4, "B": 4})
+    stopped = fr(("A", "B"), 19, {"A": 4, "B": 3}, {"A": 0, "B": 1})
+    assert charged_params(one, stopped) == charged_params(one, free)
+    assert charged_params(stopped, one) == charged_params(free, one)
+
+
 def test_charged_params_for_swapped_phase_sets():
     """{A}→{B,C}: 共通の段の revert で多い側の総数が減っても、違う相の変数の差だけで比べる。"""
     def fr(names, n, own):

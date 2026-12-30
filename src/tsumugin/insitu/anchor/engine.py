@@ -59,6 +59,7 @@ def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResul
         fit_pattern_paths=tuple(anchor.fit_pattern_paths),
         crystallite_size_nm=dict(anchor.crystallite_size_nm),
         n_params=anchor.n_params, phase_n_params=dict(anchor.phase_n_params),
+        phase_n_clamped=dict(anchor.phase_n_clamped),
     )
 
 
@@ -185,7 +186,10 @@ def _run_anchored_sequential(
                 # 場合のみ。既定 (占有率固定) は "x_model" = CIF 由来のモデル値であり、
                 # **x₀ 校正の根拠にはならない** — 提案は精密化済みのときだけ出す。
                 refined = "x_refined" in a.ab_check
-                x_val = a.ab_check.get("x_refined", a.ab_check.get("x_model"))
+                x_val = next(
+                    (a.ab_check[k] for k in ("x_refined", "x_clamped", "x_model") if k in a.ab_check),
+                    None,
+                )
                 x_ech = a.ab_check.get("x_echem")
                 if refined:
                     warnings.append(
@@ -202,6 +206,13 @@ def _run_anchored_sequential(
                         "delta_rwp": delta,
                         "applied": False,  # 提案のみ (P2 非破壊)
                     })
+                elif "x_clamped" in a.ab_check:
+                    warnings.append(
+                        f"anchor@{a.frame_index}: 制約有無の ΔRwp={delta:+.2f}%pt が閾値"
+                        f" {charge_constraint.anchor_ab_threshold} を超過 (echem x={x_ech} vs "
+                        f"占有率が上下限で止まった x={x_val})。**この x は境界値で精密化値ではない**ため"
+                        " x₀ 校正の提案はしません — 構造モデル (混合占有・Uiso・多重度) を見直してください"
+                    )
                 else:
                     warnings.append(
                         f"anchor@{a.frame_index}: 制約有無の ΔRwp={delta:+.2f}%pt が閾値"

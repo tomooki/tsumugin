@@ -15,6 +15,9 @@ T3             6.66        5.98               6.66         6.18       sizestrain
 CaTeO3        12.20       12.20              12.20        12.19       polish
 ============  ==========  =================  ==========  ==========  ==================
 
+⚠ この表は GSAS が丸めた後に回し直す修正 (#263/#265, 2026-12-30) の**前**の計測。修正後の default は
+T1 9.81 / T2 4.33 / T3 6.21 (T3 の旧 6.66 は保存 gpx に存在しない状態の値)。他の列は未再測。
+
 ⚠ 採用は **Rwp 単独では決まらない** (`rank_outcomes`: 収束 → 妥当性 → Rwp、同点は BIC)。
 CaTeO3 は Rwp 最小が ``serious1`` だが差が同点域なので BIC が ``polish`` を採る。T1 の
 ``sizestrain_last`` 9.73 は**未収束**なので Rwp では上に来ない。全表は
@@ -793,7 +796,7 @@ def _fixed_candidate(
     stability: "StabilityOptions | None" = None
     if name == "default":
         stages = build_recipe(hists, phases, background_coeffs=background_coeffs)
-        note = "M7 既定レシピ (基準。T1 9.81 / T2 4.33 / T3 6.66 / CaTeO3 12.20)"
+        note = "M7 既定レシピ (基準。T1 9.81 / T2 4.33 / T3 6.21 / CaTeO3 12.20)"
     elif name == "sizestrain_last":
         stages = build_recipe(
             hists, phases, background_coeffs=background_coeffs,

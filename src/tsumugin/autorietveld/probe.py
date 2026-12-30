@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 from .._config_spec import check_float, check_int, spec_value
 from .._json import finite_or_none
@@ -109,8 +109,12 @@ def run_initial_value_probe(
     config: "ProbeConfig | None" = None,
     *,
     prober: "Prober | None" = None,
+    clamped: "Sequence[str]" = (),
 ) -> ProbeOutcome:
-    """保存した gpx から ±δ の 2 開始点を回す。失敗は例外にせず結果に畳む。"""
+    """保存した gpx から ±δ の 2 開始点を回す。失敗は例外にせず結果に畳む。
+
+    :param clamped: 元の fit の ``clamped_parameters`` (上下限で止まったままプローブにも引き継がれる変数)
+    """
     cfg = config or ProbeConfig()
     if not gpx_path or not os.path.isfile(gpx_path):
         return ProbeOutcome(cfg, reason="精密化済みの gpx が保存されていない (save_gpx=false 等)")
@@ -118,6 +122,7 @@ def run_initial_value_probe(
         from .engine import probe_from_gpx as prober  # type: ignore[assignment]
     probes: list["AutoRietveldResult | None"] = []
     errors: list[str] = []
+    carried = {"clamped": tuple(clamped)} if clamped else {}
     for sign in (1, -1):
         try:
             probes.append(
@@ -125,6 +130,7 @@ def run_initial_value_probe(
                     gpx_path, cell_frac=cfg.cell_frac, coord_jitter_ang=cfg.coord_jitter_ang,
                     # 同じ種 = 同じ向きのベクトルを ± で反転 (± が本当に対称な 2 開始点になる。N6)
                     sign=sign, seed=cfg.seed, max_cyc=cfg.max_cyc, blas_threads=1,
+                    **carried,
                 )
             )
         except Exception as exc:  # noqa: BLE001 — 回らなかった開始点は「戻った」と数えない

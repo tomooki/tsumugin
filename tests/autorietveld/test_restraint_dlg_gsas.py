@@ -123,9 +123,10 @@ def test_a_truly_singular_matrix_fails_identically_with_and_without_the_stub() -
     `HessianLSQ` が ``cov=None`` を返す状況を**強制注入**して、``analytic Hessian`` 分岐の
     ``elif result[1] is None: … break`` (`GSASIIstrMain`:326-329) が dlg より先に効くことを見る。
     D4 が心配した「パラメータを 1 個消して再試行するループ」は non-Hessian 分岐にしか無いので、
-    どちらでも **1 回で諦めて失敗を返す**のが正しい挙動。
+    どちらでも GSAS は **1 回で諦めて失敗を返す**のが正しい挙動。
 
-    実測 (2026-07-29): dlg 無/有ともに ``HessianLSQ`` 呼び出しは 1 精密化あたり 1 回、
+    engine は失敗した精密化を初期 λ を上げて 1 回だけ再試行する (`engine._refine_with_retry`) ので、
+    実測 (2026-12-30): dlg 無/有ともに ``HessianLSQ`` 呼び出しは 1 段あたり 2 回、
     ``RefinementFailedError`` → chi2=inf → revert。**失うものは無い**。
     """
     from GSASII import GSASIImath as G2mth
@@ -163,5 +164,5 @@ def test_a_truly_singular_matrix_fails_identically_with_and_without_the_stub() -
     assert results["on"] == results["off"], (
         f"dlg の有無で特異行列の扱いが変わった: {results['off']} vs {results['on']}"
     )
-    # 再試行ループは元から無い (1 精密化 = 1 呼び出し)。dlg でそれを「失う」ことはない。
-    assert results["off"][0] == results["off"][1]
+    # GSAS の中に再試行ループは無い (初回 + engine の再試行 = 1 段 2 回)。dlg でそれを「失う」ことはない。
+    assert results["off"][0] == 2 * results["off"][1]
