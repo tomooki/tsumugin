@@ -119,22 +119,24 @@ def _used_range(x: np.ndarray, limits: "Sequence") -> np.ndarray:
 def _original_intensity(frame: FrameSpec, x: np.ndarray, y: np.ndarray, lost: np.ndarray) -> np.ndarray:
     """読み込みで 0 にされた負の強度を、元のファイルの値へ戻す (GSAS は 0 以下の点を y=0・重み 0 で読む)。
 
-    0 のまま足すと、足していない強度まで主相の無い所に現れ、検出しやすい側へずれる。元の値が正の点は、元データが
-    無効にした点 (esd 0 など)。NaN にして返す。
+    0 のまま足すと、足していない強度まで主相の無い所に現れ、検出しやすい側へずれる。元データが無効にした
+    点 (値が正・esd が 0 以下か極端に大きい・数え落としではありえない 0 で埋めた検出器の隙間) は NaN にして返す。
+    隙間に相を足すと、背景の無い所に観測が現れて比較が壊れる。
     """
-    from ...reference.io import load_pattern
+    from ...reference.io import load_pattern_with_esd
 
     if frame.absorber_layers:
         raise InjectionError("強度 0 以下の点があるパターンでは、吸収層の補正と相の注入を併用できません")
     try:
         try:
-            x0, y0 = load_pattern(frame.data_path, frame.data_format)
+            x0, y0, esd0 = load_pattern_with_esd(frame.data_path, frame.data_format)
         except ValueError:
             if frame.data_format.upper() != "GSAS":
                 raise
-            x0, y0 = load_pattern(frame.data_path, "FXYE")  # GSAS 形式の中身が FXYE のバンク
+            x0, y0, esd0 = load_pattern_with_esd(frame.data_path, "FXYE")  # GSAS 形式の中身が FXYE のバンク
     except (ValueError, OSError) as exc:
-        raise InjectionError(f"強度 0 以下の点の元の値を読めません: {exc}") from exc
+        raise InjectionError(
+            f"強度 0 以下の点の元の値を {frame.data_path} から読めません (見出しの行は # で始める): {exc}") from exc
     order = np.argsort(x0)
     x0, y0 = np.asarray(x0, dtype=float)[order], np.asarray(y0, dtype=float)[order]
     near = np.clip(np.searchsorted(x0, x[lost]), 1, len(x0) - 1)
@@ -142,7 +144,13 @@ def _original_intensity(frame: FrameSpec, x: np.ndarray, y: np.ndarray, lost: np
     if np.max(np.abs(x0[near] - x[lost])) > 1e-3:
         raise InjectionError("強度 0 以下の点が、元のファイルの点と対応しません")
     out = y.copy()
-    out[lost] = np.where(y0[near] > 0, np.nan, y0[near])
+    disabled = y0[near] > 0
+    if esd0 is not None:
+        sigma = np.asarray(esd0, dtype=float)[order]
+        disabled |= (sigma[near] <= 0) | (sigma[near] > 10.0 * np.median(sigma[sigma > 0]))
+    if np.median(y0) > 25.0:  # ふつう 25 カウントを超えるのに、ちょうど 0
+        disabled |= y0[near] == 0
+    out[lost] = np.where(disabled, np.nan, y0[near])
     return out
 
 

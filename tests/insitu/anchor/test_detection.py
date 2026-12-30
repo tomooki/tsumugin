@@ -353,3 +353,29 @@ def test_cell_symmetry_is_checked_per_axis():
     _check_cell_symmetry(phase(2.9, 2.9, 30, 90, 90, 120), "layer")
     with pytest.raises(InjectionError, match="対称性"):
         _check_cell_symmetry(phase(2.9, 3.0, 30, 90, 90, 120), "layer")
+
+
+@pytest.mark.parametrize("gap", ["0 0", "0 14", "-1 0", "-1 1e6"])
+def test_detector_gap_stays_disabled(tmp_path, gap):
+    path = tmp_path / "gap.xye"
+    path.write_text("\n".join(f"{i} {gap if i == 5 else '200 14'}" for i in range(20)), encoding="utf-8")
+    y = np.where(np.arange(20) == 5, 0.0, 200.0)
+    got = _original_intensity(FrameSpec(str(path), data_format="XYE"), np.arange(20.0), y, y == 0)
+    assert np.isnan(got[5]) and np.isfinite(got).sum() == 19
+
+
+def test_true_zero_counts_are_kept(tmp_path):
+    path = tmp_path / "low.xye"
+    path.write_text("\n".join(f"{i} {i % 4} 1" for i in range(20)), encoding="utf-8")
+    y = np.arange(20.0) % 4
+    got = _original_intensity(FrameSpec(str(path), data_format="XYE"), np.arange(20.0), y, y == 0)
+    assert np.array_equal(got, y)
+
+
+def test_a_rounding_sized_slope_is_not_a_noise_model():
+    """一定の esd にごく小さな傾きが乗っただけなら、傾きではなく平均の比で雑音を決める。"""
+    y = np.linspace(100.0, 1000.0, 400)
+    added = np.full_like(y, 50.0)
+    _, flat = inject_pattern(y, np.full_like(y, 20.0), added, gof=1.0, seed=None)
+    _, tilted = inject_pattern(y, 20.0 + 1e-6 * y, added, gof=1.0, seed=None)
+    assert np.allclose(tilted, flat, rtol=1e-3)
