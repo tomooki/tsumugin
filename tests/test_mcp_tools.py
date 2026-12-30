@@ -1068,6 +1068,15 @@ def _failed_ranked(hyp_id: str) -> RankedHypothesis:
     return RankedHypothesis(hypothesis=h, evidence=ev, probability=0.0, close_competitor=False)
 
 
+def _analysis(*ranked: RankedHypothesis):
+    from tsumugin.pipeline import AnalysisResult
+
+    ledger = Ledger()
+    return AnalysisResult(
+        ranked=ranked, reports={}, ledger=ledger, snapshots=SnapshotStore(ledger=ledger)
+    )
+
+
 def test_compare_hypotheses_finite_or_none_serializable_with_failed_hypothesis():
     # 【F1】: 失敗仮説 (evidence.value=inf) で compare_hypotheses の応答が
     #   json.dumps(allow_nan=False) で例外なく直列化でき、該当数値が None であること。
@@ -1088,12 +1097,8 @@ def test_submit_single_finite_or_none_serializable_with_failed_rwp(monkeypatch):
 
     from tsumugin.mcp import tools as t
 
-    class _Analysis:
-        ranked = (_failed_ranked("hyp-0000"),)
-        backend_warnings = ()
-
     def fake_analyze(two_theta, intensity, candidate_phase_sets, **kwargs):
-        return _Analysis()
+        return _analysis(_failed_ranked("hyp-0000"))
 
     monkeypatch.setattr(t, "analyze_single_pattern", fake_analyze)
 
@@ -1131,11 +1136,7 @@ def test_submit_single_finite_or_none_serializable_with_nan_probability(monkeypa
         close_competitor=False,
     )
 
-    class _Analysis:
-        ranked = (nan_ranked,)
-        backend_warnings = ()
-
-    monkeypatch.setattr(t, "analyze_single_pattern", lambda *a, **k: _Analysis())
+    monkeypatch.setattr(t, "analyze_single_pattern", lambda *a, **k: _analysis(nan_ranked))
 
     session = _session()
     tt, intensity = _grid()

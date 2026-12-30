@@ -35,7 +35,7 @@ from __future__ import annotations
 import heapq
 import math
 from dataclasses import dataclass, replace
-from typing import Mapping, Sequence
+from typing import TYPE_CHECKING, Mapping, Sequence
 
 import numpy as np
 
@@ -58,6 +58,9 @@ from .clustering import PhaseCandidate, jaccard_clusters, jenks_breaks
 from .matcher import MatchResult, UnmatchedPeakReport, match_score, unmatched_peaks
 from .peaks import Peak, find_peaks
 from .pruning import dynamic_threshold
+
+if TYPE_CHECKING:
+    from ..pipeline import AnalysisResult
 
 # 【定数定義】: 根 (空モデル) の基準 Rwp。SimulatedBackend の _rwp はゼロモデルで 100.0 を
 #   返すため、深さ 1 の改善判定 (parent_rwp - child_rwp >= r_improve_pct) の基準とする 🟡 note.md §6
@@ -360,6 +363,58 @@ class HypothesisTreeSearch:
             ledger=ledger,
             snapshots=snapshots,
             backend_warnings=backend_warnings,
+        )
+
+    def adopt_analysis(
+        self, analysis: AnalysisResult, two_theta: np.ndarray, intensity: np.ndarray
+    ) -> SearchResult:
+        """候補を木探索せずに精密化した結果 (``analyze_single_pattern``) を ``SearchResult`` に揃える。
+
+        一覧・比較・採択・書き出しは ``SearchResult`` を入力に取るので、単一パターン解析の結果も同じ
+        形で渡す (Issue #125)。精密化はやり直さず、良好解の抽出と未マッチ集約だけを ``search`` と同じ
+        処理で行う。計算パターンを出せず未マッチを調べられなかったときは、未知相の疑いありとして
+        扱い、理由を ``warnings`` に載せる。
+        """
+        ledger = analysis.ledger
+        hypotheses = {
+            h.id: h for h in sorted((r.hypothesis for r in analysis.ranked), key=lambda h: h.id)
+        }
+        observed = find_peaks(
+            two_theta, intensity, min_height_frac=self._config.min_peak_height_frac
+        )
+        ranked = self._rank(hypotheses, ledger) if hypotheses else ()
+        good_cluster_ids: tuple[str, ...] = ()
+        unmatched = _EMPTY_UNMATCHED
+        warnings: tuple[str, ...] = ()
+        if not observed:
+            ledger.append("warning", {"reason": "flat_pattern_no_observed_peaks"})
+            warnings = (_FLAT_PATTERN_WARNING,)
+        else:
+            good_cluster_ids = self._extract_good_cluster(ranked, ledger)
+            try:
+                unmatched = self._compute_unmatched(ranked, hypotheses, two_theta, observed, ledger)
+            except Exception as exc:  # エンジンごとに例外の型が違う。精密化の結果は捨てない
+                reason = f"{type(exc).__name__}: {exc}"
+                ledger.append("warning", {"reason": "unmatched_check_failed", "detail": reason})
+                unmatched = replace(_EMPTY_UNMATCHED, unknown_phase_flag=True)
+                warnings = (
+                    "最良仮説の計算パターンを得られず、説明できないピーク (未知相) の有無を"
+                    f"調べられませんでした ({reason})。",
+                )
+        return SearchResult(
+            ranked=ranked,
+            hypotheses=hypotheses,
+            good_cluster_ids=good_cluster_ids,
+            alternatives={},
+            unmatched=unmatched,
+            # search と同じく良好解の分だけ — 外れた候補のガード発動で全体をエスカレーションしない
+            final_reports={
+                hid: analysis.reports[hid] for hid in good_cluster_ids if hid in analysis.reports
+            },
+            ledger=ledger,
+            snapshots=analysis.snapshots,
+            warnings=warnings,
+            backend_warnings=analysis.backend_warnings,
         )
 
     # ---- パイプライン各段 (純関数的ヘルパ) --------------------------------

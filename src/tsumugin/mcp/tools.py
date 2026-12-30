@@ -18,8 +18,8 @@ MCP フロー (dataflow.md submit → … → export_gpx) の E2E 成立に必�
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Callable, Literal, Mapping, Sequence
 
 import numpy as np
 
@@ -39,7 +39,13 @@ from ..reference.engine import identify_phases as _identify_phases
 from ..reference.mixture import identify_phase_mixtures as _identify_phase_mixtures
 from ..reference.provider import ReferenceProvider
 from ._kalpha_spec import kalpha2_from_spec
-from ..search.tree import HypothesisTreeSearch, SearchResult
+from ._session_spec import (
+    candidate_sets_from_spec,
+    engine_notes,
+    histograms_from_spec,
+    pattern_from_spec,
+)
+from ..search.tree import HypothesisTreeSearch, SearchConfig, SearchResult
 from ..selection.engine import FinalSelectionEngine, detect_escalations
 from ..sequential.trajectory import Trajectory
 from ..store.ledger import Ledger
@@ -58,6 +64,7 @@ from .rietveld_tools import RIETVELD_TOOLS as _RIETVELD_TOOLS
 
 __all__ = [
     "MCP_TOOLS",
+    "SESSION_TRANSITIONS",
     "AnalysisSession",
     "accept_hypothesis",
     "compare_hypotheses",
@@ -111,23 +118,104 @@ def submit_analysis(
     session: AnalysisSession,
     two_theta: np.ndarray,
     intensity: np.ndarray,
-    candidate_phase_sets: Sequence[Sequence[PhaseInstance]],
+    candidate_phase_sets: Sequence[Sequence[PhaseInstance | Mapping[str, object]]],
     *,
-    histograms: tuple[JointHistogram, ...] = (),
+    histograms: Sequence[JointHistogram | Mapping[str, object]] = (),
     reason: str = "",
 ) -> dict:
-    """解析を投入する。pipeline / joint オーケストレーションへ委譲。🔵 REQ-021/022/025
+    """解析を投入し、候補相集合を順位付けする。結果は以後の session 系ツールが参照する。🔵 REQ-021/022/025
 
     【委譲】: histograms 空 → ``analyze_single_pattern`` (単一パターン)。histograms 非空 →
       ``HypothesisTreeSearch.search`` で探索した上で ``verify_survivors`` (joint 検証精密化)。
+    【結果の保持 (Issue #125)】: ``AnalysisSession`` は不変なので、本関数は応答だけを返す。MCP サーバは
+      ``SESSION_TRANSITIONS`` 経由で結果入りの session を受け取り、次の呼び出しから使う。
     【記録】: ``ledger.append("mcp_submit", {..., "reason": reason})`` (REQ-025)。応答は素の型 dict。
-    【テスト対応】: test_submit_single_pattern_delegates_to_analyze_single_pattern /
-      test_submit_joint_delegates_to_verify_survivors / test_submit_records_reason_in_ledger。
-    🔵 信頼性レベル: interfaces.py mcp/tools 節 / dataflow.md MCP フローに依拠。
-    """
-    two_theta = np.asarray(two_theta, dtype=float)
-    intensity = np.asarray(intensity, dtype=float)
 
+    :param candidate_phase_sets: ``[[相, ...], ...]``。相は ``{"phase_ref": str, "lattice": {"a","b","c",
+      "alpha","beta","gamma"}, "structure_ref": CIF パス, "scale", "wt_frac", "occupancies"}``
+      (phase_ref / lattice の a,b,c が必須、角度は既定 90)。**実データでは structure_ref を必ず付ける** —
+      無いとエンジンは仮の構造で計算する (``warnings`` に載る)
+    :param histograms: joint 検証に使う ``{"two_theta", "intensity", "probe", "weights", "hist_weight",
+      "bank_id"}`` の列。中性子 (probe が xray 以外) と bank_id は計算に反映されないので断る
+    :returns: ``mode`` / ``warnings`` / ``escalations`` / ``submission`` (session 内の投入番号) と、
+      single は ``ranked[]``、joint は ``n_survivors`` / ``verified[]`` (id / rwp / histogram_rwp)。2 回目以降の投入の仮説 id は
+      ``s2-hyp-0000`` の形。不正な入力は
+      ``{"error", "error_type"}``
+    """
+    return _submit(
+        session,
+        two_theta,
+        intensity,
+        candidate_phase_sets,
+        histograms=histograms,
+        reason=reason,
+    )[0]
+
+
+def _escalations(
+    search_result: SearchResult, verification: JointVerificationResult | None
+) -> list[str]:
+    """主パターンの検出結果に、joint 検証で全滅した場合の ``all_high_r`` を足す。
+
+    ``detect_escalations`` は主パターンの数値しか見ないので、主パターンに合い他のヒストグラムに
+    合わない仮説がそのまま採択可に見えてしまう。
+    """
+    found = list(detect_escalations(search_result))
+    verified = () if verification is None else verification.verified
+    if verified and "all_high_r" not in found:
+        threshold = SearchConfig().high_r_threshold
+        # 非有限 (失敗) も高 R とみなす
+        if not any(h.metrics is not None and h.metrics.rwp <= threshold for h in verified):
+            found.insert(0, "all_high_r")
+    return found
+
+
+def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
+    """全仮説の id に ``prefix`` を付けた ``SearchResult`` を返す (ledger の中の id は元のまま)。"""
+    hypotheses = {
+        prefix + hid: replace(
+            h, id=prefix + hid, parent_id=None if h.parent_id is None else prefix + h.parent_id
+        )
+        for hid, h in result.hypotheses.items()
+    }
+    return replace(
+        result,
+        hypotheses=hypotheses,
+        ranked=tuple(
+            replace(r, hypothesis=hypotheses[prefix + r.hypothesis.id]) for r in result.ranked
+        ),
+        good_cluster_ids=tuple(prefix + hid for hid in result.good_cluster_ids),
+        final_reports={prefix + hid: rep for hid, rep in result.final_reports.items()},
+    )
+
+
+def _submit(
+    session: AnalysisSession,
+    two_theta: np.ndarray,
+    intensity: np.ndarray,
+    candidate_phase_sets: Sequence[Sequence[PhaseInstance | Mapping[str, object]]],
+    *,
+    histograms: Sequence[JointHistogram | Mapping[str, object]] = (),
+    reason: str = "",
+) -> tuple[dict, AnalysisSession]:
+    """``submit_analysis`` の本体。応答と、結果を載せた次の session を返す。"""
+    try:
+        two_theta, intensity = pattern_from_spec(two_theta, intensity)
+        candidate_phase_sets = candidate_sets_from_spec(candidate_phase_sets)
+        histograms = histograms_from_spec(histograms)
+        empty = [i for i, phases in enumerate(candidate_phase_sets) if not phases]
+        if empty and not histograms:
+            # 相の無い仮説は母数が少ないぶん BIC で正解に勝ちうる
+            raise ValueError(f"candidate_phase_sets{empty} が空です (相の無い仮説は比べられません)")
+    except ValueError as exc:
+        return {"error": str(exc), "error_type": "ValueError"}, session
+
+    # 採択の登録簿と確認待ちは投入をまたいで残る。2 回目以降の仮説 id には投入番号を付け、同じ id が
+    # 別の仮説を指さないようにする
+    submission = 1 + sum(1 for e in session.ledger.entries if e.kind == "mcp_submit")
+    prefix = "" if submission == 1 else f"s{submission}-"
+
+    verification: JointVerificationResult | None = None
     if histograms:
         # 【joint 経路】: プライマリパターンで探索 → 生存仮説のみ joint 検証精密化 (FR-245) 🔵
         # 【候補平坦化 (F3)】: search() はフラットな候補相列を取る。多相セットを ps[0] で
@@ -143,7 +231,9 @@ def submit_analysis(
                 seen_refs.add(ref)
                 flat_candidates.append(phase)
         search = HypothesisTreeSearch(session.backend, evidence=session.evidence)
-        search_result = search.search(two_theta, intensity, flat_candidates)
+        search_result = _with_id_prefix(
+            search.search(two_theta, intensity, flat_candidates), prefix
+        )
         verification = verify_survivors(
             session.backend, search_result, histograms, evidence=session.evidence
         )
@@ -151,6 +241,17 @@ def submit_analysis(
             "mode": "joint",
             "n_survivors": len(verification.verified),
             "verified_ids": [h.id for h in verification.verified],
+            "verified": [
+                {
+                    "id": h.id,
+                    "rwp": finite_or_none(h.metrics.rwp) if h.metrics is not None else None,
+                    "histogram_rwp": [
+                        finite_or_none(m.rwp)
+                        for m in verification.joint_results[h.id].per_histogram
+                    ],
+                }
+                for h in verification.verified
+            ],
             # 検証の警告に続けて探索の警告 (平坦パターン等) と backend の警告 (GSAS の特殊位置
             #   吸着の記録など — ledger の無い経路の唯一の記録) を載せる。同種の文を畳むのは
             #   backend の警告だけ — 自身の警告は重複除去のみ。backend の警告は探索 → joint 検証の
@@ -165,6 +266,12 @@ def submit_analysis(
                 )
             ),
         }
+        note = (
+            "一覧・比較の数値は主パターン (two_theta / intensity) だけのものです。"
+            "全ヒストグラムでの当てはまりは verified の rwp / histogram_rwp を見てください。"
+        )
+        response["warnings"].append(note)
+        search_result = replace(search_result, warnings=(*search_result.warnings, note))
         n_candidates = len(candidate_phase_sets)
     else:
         # 【単一経路】: 段階精密化 → evidence → ランキング (M0 pipeline へ委譲) 🔵
@@ -175,11 +282,17 @@ def submit_analysis(
             backend=session.backend,
             evidence=session.evidence,
         )
+        search_result = _with_id_prefix(
+            HypothesisTreeSearch(session.backend, evidence=session.evidence).adopt_analysis(
+                analysis, two_theta, intensity
+            ),
+            prefix,
+        )
         response = {
             "mode": "single",
             "ranked": [
                 {
-                    "id": rk.hypothesis.id,
+                    "id": prefix + rk.hypothesis.id,
                     # 【有限化 (F1)】: 全候補失敗時 softmax は NaN 確率を返す。rwp(inf) 同様に
                     #   finite_or_none で None 化し json.dumps(allow_nan=False) クラッシュを防ぐ 🔵
                     "probability": finite_or_none(rk.probability),
@@ -193,10 +306,22 @@ def submit_analysis(
                 }
                 for rk in analysis.ranked
             ],
-            # backend の警告 (全候補の段階精密化を通して出現順・重複なし)
-            "warnings": list(analysis.backend_warnings),
+            # 後処理の警告に続けて backend の警告 (全候補の段階精密化を通して出現順・重複なし)
+            "warnings": [*search_result.warnings, *analysis.backend_warnings],
         }
         n_candidates = len(candidate_phase_sets)
+
+    notes = engine_notes(getattr(session.backend, "name", ""), candidate_phase_sets)
+    if notes:
+        response["warnings"].extend(notes)
+        # 後から一覧だけを読んでも分かるように、結果にも残す
+        search_result = replace(search_result, warnings=(*search_result.warnings, *notes))
+    if session.search_result is not None:
+        response["warnings"].append(
+            "前の投入の結果を置き換えました。一覧・比較・採択できるのは今回の仮説だけです。"
+        )
+    response["submission"] = submission
+    response["escalations"] = _escalations(search_result, verification)
 
     # 【理由付き記録】: 投入自体を mcp_submit で追記する (REQ-025) 🔵
     session.ledger.append(
@@ -205,10 +330,18 @@ def submit_analysis(
             "mode": response["mode"],
             "n_candidates": n_candidates,
             "n_histograms": len(histograms),
+            "submission": submission,
             "reason": reason,
         },
     )
-    return response
+    return response, replace(
+        session,
+        search_result=search_result,
+        two_theta=two_theta,
+        intensity=intensity,
+        # 前の投入の joint 検証を今回の仮説 id で引かせない
+        verification=verification,
+    )
 
 
 def list_hypotheses(session: AnalysisSession) -> dict:
@@ -242,7 +375,7 @@ def list_hypotheses(session: AnalysisSession) -> dict:
     summary = session.search_result.to_summary()
     # 【Issue #125】: accept 前に③がエスカレーションを確認できる唯一の場所。空でなければ
     # 自動 accept せず review queue を確認すべき、というシグナルを ③ に渡す (SKILL.md 手順)。
-    summary["escalations"] = list(detect_escalations(session.search_result))
+    summary["escalations"] = _escalations(session.search_result, session.verification)
     return summary
 
 
@@ -380,7 +513,7 @@ def accept_hypothesis(
         "accepted_by": accepted.accepted_by,
         # 【Issue #125】: accept 対象の SearchResult に対するエスカレーション再計算 (detect_escalations
         #   は純粋関数・副作用ゼロなので同じ result に対し何度呼んでも同じ tuple を返す, NFR-102) 🔵
-        "escalations": list(detect_escalations(session.search_result)),
+        "escalations": _escalations(session.search_result, session.verification),
     }
 
 
@@ -452,7 +585,7 @@ def export_gpx(
     """指定仮説の相を .gpx へ書き出す。export.gpx.export_gpx へ委譲。🔵 REQ-021/022/EDGE-011
 
     【委譲】: ``session.search_result.hypotheses[hypothesis_id]`` の phases と session の観測
-      パターンで ``export.gpx.export_gpx`` を呼ぶ。wavelength 指定時のみ渡す (既定は export 側)。
+      パターンで ``export.gpx.export_gpx`` を呼ぶ。wavelength の省略時は session のエンジンの波長を渡す。
     【GSAS 未導入】: ``GSASUnavailableError`` を捕捉し ``{"status": "error", "error":
       "gsas_unavailable"}`` へ変換する (クラッシュしない, TC-407-10/EDGE-011)。
     【テスト対応】: test_export_gpx_delegates_to_export_module /
@@ -466,6 +599,9 @@ def export_gpx(
         return {"status": "error", "error": "no_pattern"}
 
     phases = session.search_result.hypotheses[hypothesis_id].phases
+    # 省略時は仮説を精密化したエンジンの波長 (書き出し側の既定 Cu Kα1 に落とさない)
+    if wavelength is None:
+        wavelength = getattr(session.backend, "wavelength", None)
     kwargs: dict = {}
     if wavelength is not None:
         kwargs["wavelength"] = wavelength
@@ -477,7 +613,12 @@ def export_gpx(
     except GSASUnavailableError:
         # 【EDGE-011】: GSAS 未導入例外を MCP エラー dict へ変換 (クラッシュしない) 🔵
         return {"status": "error", "error": "gsas_unavailable"}
-    return {"status": "ok", "path": out_path, "hypothesis_id": hypothesis_id}
+    return {
+        "status": "ok",
+        "path": out_path,
+        "hypothesis_id": hypothesis_id,
+        "wavelength": finite_or_none(wavelength),
+    }
 
 
 def run_mem(session: AnalysisSession, **params: object) -> dict:
@@ -905,4 +1046,11 @@ MCP_TOOLS: Mapping[str, object] = {
     **_INTEROP_TOOLS,
     **_INSTRUMENT_TOOLS,
     **_DISCRIMINATE_TOOLS,
+}
+
+# 【session を進めるツール (Issue #125)】: ``AnalysisSession`` は不変なので、結果を後続のツールへ渡す
+#   ツールは ``(応答, 次の session)`` を返す実体をここに登録する。MCP サーバは登録があればこちらを呼び、
+#   返った session を以後の呼び出しに使う (``MCP_TOOLS`` 側は同じ処理の応答だけを返す)。
+SESSION_TRANSITIONS: Mapping[str, Callable[..., tuple[dict, AnalysisSession]]] = {
+    "submit_analysis": _submit,
 }

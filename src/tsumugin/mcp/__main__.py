@@ -26,7 +26,7 @@ from ..autorietveld.backends import (
 from ..errors import TsumuginError
 from ..evidence.ic import BICBackend
 from ..model import Project
-from ..selection import FinalSelectionEngine
+from ..selection import FinalSelectionEngine, ReviewQueue
 from ..store.ledger import Ledger
 from ..store.snapshot import SnapshotStore
 from .server import reserve_protocol_stdout, serve_stdio
@@ -63,7 +63,9 @@ def build_session(backend: "str | None", wavelength: "float | None" = None) -> A
     return AnalysisSession(
         project=Project(id="mcp-session"),
         backend=engine,  # type: ignore[arg-type]
-        selection=FinalSelectionEngine(mode="agent", ledger=ledger),
+        selection=FinalSelectionEngine(
+            mode="agent", ledger=ledger, queue=ReviewQueue(ledger=ledger)
+        ),
         ledger=ledger,
         snapshots=SnapshotStore(ledger=ledger),
         evidence=BICBackend(),

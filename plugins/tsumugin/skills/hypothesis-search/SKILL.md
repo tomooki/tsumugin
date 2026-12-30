@@ -16,7 +16,7 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 
 | ツール | 役割 | 入出力 |
 |---|---|---|
-| `submit_analysis` | 探索+裁定 | 観測 (2θ/intensity) + 候補相集合 → 木探索 → evidence ランキング (session 確立) |
+| `submit_analysis` | 探索+裁定 | 観測 (2θ/intensity) + 候補相集合 → 精密化 → evidence ランキング + `escalations` (以降のツールが使う結果を確立) |
 | `list_hypotheses` | 一覧 | session の探索結果 → ranked/unknown_phase_flag/未マッチ |
 | `compare_hypotheses` | 裁定 (+化学降格) | hypothesis_ids (+ `chem_context`) → evidence/確率/close_competitor。`chem_context` で非物理相を**降格** |
 | `propose_discriminating_measurements` | 測定計画 (OED) | (session) → 僅差競合を判別する測定を**情報利得順**に提案 (非破壊・提案のみ) |
@@ -33,7 +33,26 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 ### 1. 探索を投入する
 
 `submit_analysis(two_theta, intensity, candidate_phase_sets)` を呼ぶ。候補相集合は
-`identify_phases`/`identify_pattern` の同定結果や既知相から組む。返る session で以降の裁定を行う。
+`identify_phases`/`identify_pattern` の同定結果や既知相から、**相集合の列**として組む
+(単相の候補も `[相]` と 1 段入れ子にする)。
+
+```json
+[[{"phase_ref": "NaCl", "structure_ref": "cif/NaCl.cif", "lattice": {"a": 5.64, "b": 5.64, "c": 5.64}}],
+ [{"phase_ref": "KCl", "structure_ref": "cif/KCl.cif", "lattice": {"a": 6.29, "b": 6.29, "c": 6.29}}]]
+```
+
+- **`structure_ref` (CIF パス) を必ず付ける**。無い相は仮の構造で計算され、順位は出るが強度が
+  合わない。`warnings` に「仮の構造」と出たら、その順位で同定しない。
+- GSAS-II / TOPAS が使うのは CIF と `lattice` の a/b/c だけ。角度と占有率は CIF のものを使うので、
+  占有率の違う仮説を比べるときは占有率を変えた CIF を渡す (`occupancies` を書いても効かない)。
+- 2θ は昇順で渡す。空の相集合・知らないキーは `error` になる。
+- 同じ試料の X 線パターンを合わせて検証するときは `histograms` に `{"two_theta", "intensity"}` の列を
+  渡す。**一覧・比較の数値は主パターンだけのもの**なので、採択の前に応答の `verified`
+  (`rwp` / `histogram_rwp`) を見て、他のパターンに合わない仮説を採らない。中性子は受け付けない
+  (`auto_rietveld` を使う)。
+- 結果はサーバが保持し、以降のツールはそれを使う。**もう一度投入すると前の結果は置き換わる**。
+  2 回目以降の仮説 id は `s2-hyp-0000` の形になる。
+- 応答の `escalations` が空でなければ手順 4 へ。
 
 ### 2. 裁定する — **化学的妥当性で降格する** (chem_context)
 
@@ -95,7 +114,8 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 
 ### 6. 書き出す
 
-`export_gpx(hypothesis_id, path)` で採択仮説の相を GSAS-II `.gpx` に書き出す。GSAS-II 未導入なら
+`export_gpx(hypothesis_id, path)` で採択仮説の相を GSAS-II `.gpx` に書き出す。波長は精密化に使ったものになる
+(応答の `wavelength`)。GSAS-II 未導入なら
 `{"status": "error", "error": "gsas_unavailable"}` が返るので、その旨をユーザーに伝える。
 
 ## 権限境界
@@ -120,7 +140,8 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
   MCP サーバ起動時の `TSUMUGIN_WAVELENGTH` (既定 Cu Kα1 = 1.5406 Å) で精密化する。放射光・中性子
   CW のデータでは、解析前にユーザーへ波長が設定済みか確認する (違うと別の波長のピーク位置で比べた
   ランキングが黙って出る)。
-- `submit_analysis` で session を確立してから他ツールを呼ぶ (探索結果が無いと空応答)。
+- `submit_analysis` で投入してから他ツールを呼ぶ (投入前は空応答か `no_search_result`)。結果は
+  サーバの起動中だけ保持される。サーバを再起動したら投入し直す。
 - `submit_analysis` / `list_hypotheses` の `warnings` には精密化バックエンドの警告も載る
   (同じ文は 1 回、値だけ違う同種の文は最初の 1 文 + `[同種の文 ほか N 件]`。joint 経路は探索と
   joint 検証精密化の両方の分)。
