@@ -158,6 +158,15 @@ def _refined(hypothesis: Hypothesis) -> bool:
     return m is not None and finite_or_none(m.chi2) is not None and finite_or_none(m.rwp) is not None
 
 
+def _failed(
+    hypothesis_id: str, result: SearchResult, verification: JointVerificationResult | None
+) -> bool:
+    """主パターンか joint 検証のどちらかの精密化が失敗したか。"""
+    joint = () if verification is None else verification.verified
+    states = [result.hypotheses[hypothesis_id], *(h for h in joint if h.id == hypothesis_id)]
+    return not all(_refined(h) for h in states)
+
+
 def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
     """全仮説の id に ``prefix`` を付けた ``SearchResult`` を返す (ledger の中の id は元のまま)。"""
     hypotheses = {
@@ -204,7 +213,7 @@ def _submit(
     prefix = "" if submission == 1 else f"s{submission}-"
 
     verification: JointVerificationResult | None = None
-    guarded: list[str] = []
+    held: dict[str, list[str]] = {}
     if histograms:
         # 【joint 経路】: プライマリパターンで探索 → 生存仮説のみ joint 検証精密化 (FR-245) 🔵
         # 【候補平坦化 (F3)】: search() はフラットな候補相列を取る。多相セットを ps[0] で
@@ -260,7 +269,12 @@ def _submit(
             ),
             prefix,
         )
-        guarded = [prefix + hid for hid, rep in analysis.reports.items() if rep.escalated]
+        # ガードに止められた段は解放を減らしてやり直し、採用と記録される。やり直した段を拾う
+        held = {
+            prefix + hid: stages
+            for hid, rep in analysis.reports.items()
+            if (stages := [o.stage for o in rep.stage_outcomes if o.retries])
+        }
         response = {
             "mode": "single",
             "ranked": [
@@ -289,17 +303,18 @@ def _submit(
     background = background_note(engine, two_theta, intensity)
     if background is not None:
         notes.append(background)
-    failed = [hid for hid, h in search_result.hypotheses.items() if not _refined(h)]
+    failed = [hid for hid in search_result.hypotheses if _failed(hid, search_result, verification)]
     if failed:
         # 失敗は chi2=inf・確率 0 で返るので、黙っていると「比べて負けた」と読めてしまう
         notes.append(
             f"仮説 {failed} は精密化に失敗しました。他の仮説の確率は、これらと比べた結果ではありません。"
         )
-    guarded = [hid for hid in guarded if hid not in failed]
-    if guarded:
+    held = {hid: stages for hid, stages in held.items() if hid not in failed}
+    if held:
         # 段が全て失敗しても、初期値の有限な Rwp が残って「比べて負けた」ように見える
+        listed = "、".join(f"{hid} ({', '.join(stages)})" for hid, stages in held.items())
         notes.append(
-            f"仮説 {guarded} は段階精密化が続けて失敗し、途中の状態の数値です。"
+            f"次の仮説は途中の段の精密化が発散や異常値で取り消され、その手前の状態の数値です: {listed}。"
             "順位が低くても、相が無い証拠にはなりません。"
         )
     if notes:
@@ -502,7 +517,7 @@ def accept_hypothesis(
     #   委譲前に探索結果メンバか確認し、未知なら error dict へ変換する (export_gpx/compare と対称) 🔵
     if hypothesis_id not in session.search_result.hypotheses:
         return {"status": "error", "error": "unknown_hypothesis"}
-    if not _refined(session.search_result.hypotheses[hypothesis_id]):
+    if _failed(hypothesis_id, session.search_result, session.verification):
         return {
             "status": "error",
             "error": "not_refined",

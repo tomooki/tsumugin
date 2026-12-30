@@ -132,6 +132,8 @@ def test_json_histograms_are_refused_with_the_tool_to_use():
 
 
 def test_joint_results_are_kept_for_direct_callers():
+    import dataclasses
+
     y = np.asarray(_pattern(4.0))
     out, after = SESSION_TRANSITIONS["submit_analysis"](
         build_session("simulated"),
@@ -142,6 +144,17 @@ def test_joint_results_are_kept_for_direct_callers():
     )
     assert out["mode"] == "joint" and out["verified_ids"] == ["hyp-0000"]
     assert after.verification is not None and list_hypotheses(after)["n_hypotheses"] == 1
+    # joint 検証だけが失敗した仮説も採択しない
+    bad = dataclasses.replace(
+        after.verification.verified[0],
+        metrics=dataclasses.replace(
+            after.verification.verified[0].metrics, chi2=float("inf"), rwp=float("inf")
+        ),
+    )
+    broken = dataclasses.replace(
+        after, verification=dataclasses.replace(after.verification, verified=(bad,))
+    )
+    assert accept_hypothesis(broken, "hyp-0000", by="human")["error"] == "not_refined"
     # 次の単一パターン投入は、前の joint 検証を引きずらない
     _, after = SESSION_TRANSITIONS["submit_analysis"](after, GRID, y, [[_p(4.0, "A")]])
     assert after.verification is None
@@ -322,7 +335,7 @@ def test_a_candidate_stuck_at_its_starting_point_is_named():
     session = dataclasses.replace(build_session("simulated"), backend=_DivergesOnB())
     out = submit_analysis(session, GRID, _pattern(4.0), [[_p(4.0, "A")], [_p(4.4, "B")]])
     assert next(r for r in out["ranked"] if r["id"] == "hyp-0001")["rwp"] is not None
-    assert any("hyp-0001" in w and "続けて失敗" in w for w in out["warnings"])
+    assert any("hyp-0001" in w and "lattice_zero" in w for w in out["warnings"])
 
 
 def test_background_noise_is_not_an_unknown_phase():
