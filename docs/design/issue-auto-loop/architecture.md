@@ -227,6 +227,41 @@ workflow_dispatch (issue 番号は任意)
 `gate:human` の Issue でも「調べてほしい」は成立する。`@claude` メンションの
 interactive mode は残しておき、**着手ではなく調査**に使う。
 
+### 5.4 claude.ai のプロジェクト + 定期タスク (2026-12-30 追加・`gate:fast` の主経路)
+
+§5.2 の Actions は `loop:queued` が 2026-08 から 3 件残ったままで、定期実行を有効にしていない。
+`gate:fast` の周回は claude.ai のプロジェクトの定期タスクへ移す。**同じキューを二重に
+拾わせないため、`claude-issue-loop.yml` の `schedule` は有効にしない** (手動起動は残す)。
+
+| 定期タスク | 頻度 | やること | 上限 |
+|---|---|---|---|
+| 実装周回 | 平日 1 回 | `gate:fast` を 1 件、`/issue-work` で draft PR まで | 自動 PR が 3 件レビュー待ちなら新規に着手しない |
+| 棚卸し | 週 1 回 | 未トリアージの分類、キューの補充、止まった PR の指摘、要約 | コードを変えない |
+
+- **キューが空のときは棚卸しが補充する** — `gate:fast` かつ `needs-decision` でない Issue を
+  `priority:*` 順に 3 件まで `loop:queued` にする。§3 の「再開は人間」は変わらない:
+  `loop:blocked` が付いたものは補充の対象にしない。
+- **未分類の Issue への `gate:*` は棚卸しが提案し、人が付ける** (§9.1 のまま)。
+- リポジトリの `.claude/settings.json` の hooks と権限規則はプロジェクトのスレッドでは
+  **読まれない**。強制したい規則は GitHub の ruleset と CI に置く。`.claude/CLAUDE.md` と
+  `.claude/skills/` は読まれる。
+
+#### 実 GSAS-II はクラウドでも動く (§1-a の前提の更新)
+
+§1-a と §5.2 は「GSAS-II は PyPI に無いので runner で再現できない」を前提にしている。
+2026-12-30 に、GSAS-II の開発者が配る Linux 用 conda パッケージ (5852) を
+`tools/setup_gsas_cloud.sh` で入れ、`-m gsas` 全件をクラウドのスレッドで実行した:
+
+| 結果 | 件数 | 内訳 |
+|---|---|---|
+| passed | 90 | |
+| skipped | 107 | ほぼ実データが無いため (公開チュートリアルと未公開データの両方)。TOPAS・Dysnomia も無い |
+| failed | 4 | `test_origin_choice_gsas.py` 3 件、`test_special_position_snap_gsas.py` 1 件。原因は未調査 (ローカルの採取時は 5837、今回は 5852) |
+
+**だからといって `gate:gsas` をそのままクラウドへ渡さない。** 半分以上が skip なので、
+「green だから完了」は §4 の無言成功になる。渡せるのは**該当テストが実際に走る Issue だけ**で、
+まず 4 件の失敗を片付け、公開チュートリアルデータを取得できるようにしてから段階を上げる (§7)。
+
 ---
 
 ## 6. 絶対にやらせないこと (ハード境界)
@@ -252,6 +287,7 @@ interactive mode は残しておき、**着手ではなく調査**に使う。
 | **0. dry-run** ✅完了 | Issue に**計画コメントを書くだけ**。PR も branch も作らない。`gate:fast` の 3–5 件で回す | 計画が S1 (実地確認) を素通りする / 既に直っている件に着手しようとする |
 | **1. fast 自動 PR** ⏳実装済・実走待ち | `gate:fast` で PR 作成まで。マージは人間 | S4 変異証明を省く周回が出る |
 | **2. gsas ローカル** | `gate:gsas` をローカルワーカーへ。同時 2 | worktree の PYTHONPATH 罠を踏んだ形跡がある |
+| **2b. gsas クラウド** | 該当テストが skip されない `gate:gsas` に限り §5.4 で | 既知の失敗 4 件が未解決 / skip を合格と報告する周回が出る |
 | **3. bench** | `gate:bench` は**測定レポートのみ** (PR を作らせない) | — |
 
 最初に回す候補は **#105 / #127 / #119** (いずれも `gate:fast` かつ影響範囲が閉じている)。

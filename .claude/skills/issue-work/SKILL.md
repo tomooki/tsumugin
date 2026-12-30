@@ -206,6 +206,25 @@ MEDIUM/LOW も直す。見送るのは明確な誤検出か、**理由を添え�
 
 ---
 
+## 8.5 クラウドのスレッドで回すとき (claude.ai のプロジェクト)
+
+設計は `architecture.md` §5.4。上の手順と違うのは次の点だけ。
+
+- **`gh issue` / `gh pr` は使えない** (GraphQL が拒否される)。REST で行う:
+  ```bash
+  R=repos/tomooki/tsumugin
+  gh api $R/issues/<N>; gh api $R/issues/<N>/comments
+  gh api -X POST $R/issues/<N>/labels -f 'labels[]=loop:in-progress'
+  gh api -X DELETE $R/issues/<N>/labels/loop:queued
+  gh api -X POST $R/pulls -f title=... -f head=<ブランチ> -f base=main -F draft=true -F body=@<本文ファイル>
+  ```
+- **ブランチはスレッドに割り当てられたもの** (`claude/...`) を使う。`auto/issue-<N>` は使わない。
+  二重着手は「Issue 番号に触れている open な PR が無いこと」と `loop:in-progress` で防ぐ。
+- worktree と `PYTHONPATH` の罠は該当しない (通常の clone)。
+- PR は **draft** で出し、CI が green になってから ready にする。
+
+---
+
 ## 9. 証跡の書式 (固定)
 
 Issue コメントと PR 本文に、この形で**必ず**残す。空欄を作らない。

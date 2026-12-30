@@ -16,8 +16,10 @@ wheels/
 # Benchmark data (large / licensed; fetched separately — see docs/benchmark/README.md)
 docs/benchmark/testdata/
 
-# Local agent instructions
+# Local agent instructions (ルートの CLAUDE.md は個人用)。
+# クラウドのスレッドも読む共有ルールだけを .claude/CLAUDE.md で追跡する。
 CLAUDE.md
+!/.claude/CLAUDE.md
 # エージェントが作る git worktree (リポジトリの完全コピー)。追跡外だが ignore もされて
 # いなかったため `git add -A` や sdist の既定収集で紛れ込む余地があった。
 .claude/worktrees/
