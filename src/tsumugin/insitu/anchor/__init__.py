@@ -7,6 +7,13 @@
 
 from __future__ import annotations
 
+from .detection import (
+    DetectionConfig,
+    DetectionLimit,
+    DetectionLimitResult,
+    DoseOutcome,
+    measure_detection_limit,
+)
 from .engine import run_anchored_sequential
 from .extract import anchor_confidence, extract_anchors
 from .model import Anchor, AnchorConfig, CrossoverChoice, Segment, SegmentPass
@@ -17,6 +24,10 @@ __all__ = [
     "Anchor",
     "AnchorConfig",
     "CrossoverChoice",
+    "DetectionConfig",
+    "DetectionLimit",
+    "DetectionLimitResult",
+    "DoseOutcome",
     "Segment",
     "SegmentPass",
     "anchor_confidence",
@@ -24,6 +35,7 @@ __all__ = [
     "build_segments",
     "extract_anchors",
     "frame_bic",
+    "measure_detection_limit",
     "refine_segment_backward",
     "refine_segment_forward",
     "run_anchored_sequential",

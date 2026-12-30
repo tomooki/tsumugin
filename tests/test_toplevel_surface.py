@@ -114,6 +114,8 @@ NOT_AT_TOP_LEVEL: dict[str, dict[str, tuple[str, ...]]] = {
         "run_anchored_sequential が内部で使うアンカー抽出・区間分割・経路選定の部品": (
             "Anchor",
             "CrossoverChoice",
+            "DetectionLimit",
+            "DoseOutcome",
             "Segment",
             "SegmentPass",
             "anchor_confidence",
