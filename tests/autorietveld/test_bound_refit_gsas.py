@@ -252,3 +252,35 @@ def test_a_minority_cell_stopped_in_an_early_stage_does_not_stay_at_the_edge(tmp
     assert result.final_rwp < 8.0
     assert not [v for v in result.clamped_parameters if "::A" in v]
     assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
+
+
+def test_a_cell_that_stops_again_is_reported_again_and_not_left_unfrozen(tmp_path):
+    again = RefinementStage("cell again", {"cell": True}, "")
+    result, ledger = _run(tmp_path, 6.98, (_BG, _CELL, again), StabilityOptions(bound_cell=0.002))
+    note = result.stage_results[-1].note
+    assert "cell_restarted=1" in note and "bound_hits=1" in note
+    assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
+    assert result.clamped_parameters == ("0::A0", "0::A1")
+
+
+def test_a_cell_that_left_the_edge_restarts_from_where_it_was_before_the_next_stop(tmp_path, monkeypatch):
+    from tsumugin.autorietveld import engine as eng
+
+    starts, refine = [], eng._refine_once
+
+    def refine_and_stop_the_cell_twice(gpx, dlg=None, clamps=None, **kw):
+        starts.append(gpx.phases()[0].data["General"]["Cell"][1])
+        refine(gpx, dlg, clamps, **kw)
+        if len(starts) in (2, 4):  # 1 回目と 3 回目の cell 段で止まったことにする
+            gpx.set_Frozen("0::A0", mode="add")
+            clamps.bound_raw["0::A0"] = 0.0
+
+    monkeypatch.setattr(eng, "_refine_once", refine_and_stop_the_cell_twice)
+    # 段ごとに母数を足して、収束済みの状態の丸めの揺れで revert されないようにする
+    extra = ({}, {}, {"size_strain": True}, {"uiso": True})
+    stages = tuple(RefinementStage(f"cell {i}", {"cell": True, **f}, "") for i, f in enumerate(extra))
+    result, _ = _run(tmp_path, 6.999, (_BG, *stages), None)
+    assert not any(r.reverted for r in result.stage_results[:4])  # 止まった段は受理されている
+    assert starts[2] == pytest.approx(6.999, abs=1e-6)  # 1 回目に止まる前
+    assert starts[4] == pytest.approx(starts[3], abs=1e-9)  # 2 回目に止まる前 (精密化済みの値)
+    assert starts[3] == pytest.approx(7.0, abs=5e-4)
