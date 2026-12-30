@@ -253,6 +253,20 @@ from `PATH`, which usually cannot import tsumugin. On Windows, run
 `setx TSUMUGIN_PYTHON "<repo>\.venv\Scripts\python.exe"` and restart Claude; on Linux/macOS, add
 the export to your shell profile.
 
+Claude picks a skill from your request, or you can start one by name. Some skills also have a command
+with a different name; both names work.
+
+| Skill | Command alias | Use it to |
+|---|---|---|
+| `/tsumugin:analyze` | — | Refine one dataset automatically |
+| `/tsumugin:phase-id` | — | Identify phases in an unknown pattern |
+| `/tsumugin:hypothesis-search` | — | Rank competing phase hypotheses and choose one |
+| `/tsumugin:insitu` | `/tsumugin:insitu-analyze` | Refine a temperature, time or operando series |
+| `/tsumugin:operando-diagnose` | — | Challenge the result of a series refinement |
+| `/tsumugin:joint` | `/tsumugin:joint-analyze` | Refine X-ray and neutron data together |
+| `/tsumugin:mem-model-fix` | `/tsumugin:mem-fix` | Correct a structure model from its MEM density |
+| `/tsumugin:instrument` | — | Create or check an instrument parameter file |
+
 Server settings (environment variables, read once at start-up):
 
 | Variable | Default | Affects |
