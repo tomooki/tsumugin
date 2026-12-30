@@ -66,7 +66,20 @@ if ($Remove) {
 
 if (Test-Path $wt) { throw "already exists: $wt" }
 Invoke-Git -C $main fetch origin main
-Invoke-Git -C $main worktree add -b $branch $wt origin/main
+# -Remove keeps the branch, so a second run for the same name finds it here.
+$ref = "refs/heads/$branch"
+& git -C $main show-ref --verify --quiet $ref
+$ahead = 0
+if ($LASTEXITCODE -eq 0) { $ahead = [int](Invoke-Git -C $main rev-list --count "origin/main..$ref") }
+if ($ahead -eq 0) {
+    # New, or everything on it is already in origin/main: resetting it (-B) loses nothing.
+    Invoke-Git -C $main worktree add -B $branch $wt origin/main
+} else {
+    # Never reset unmerged commits. Continue from them, and say so.
+    $behind = [int](Invoke-Git -C $main rev-list --count "$ref..origin/main")
+    Invoke-Git -C $main worktree add $wt $branch
+    Write-Output "RESUMED existing branch: $ahead commit(s) not on origin/main, $behind commit(s) behind it"
+}
 
 $src = Join-Path $main 'docs\benchmark\testdata'
 $dst = Join-Path $wt 'docs\benchmark\testdata'

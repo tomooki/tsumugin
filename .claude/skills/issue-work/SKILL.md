@@ -279,6 +279,9 @@ PC (Windows) には GSAS-II、TOPAS (`tc.exe`)、実データがある。定期�
    $f = "$env:TEMP\pc_worktree.ps1"; git show origin/main:tools/pc_worktree.ps1 > $f
    powershell -ExecutionPolicy Bypass -File $f -Name issue-<N>
    ```
+   `-Remove` はブランチを残す。同じ名前で作り直すと、マージ済みなら最新の `origin/main` から始まる。
+   未マージの commit があれば消さずにそこから続け、`RESUMED` と表示する。その場合は中身を確かめ、
+   `origin/main` をマージしてから進める。
 2. テストはメインの `.venv` の python を使い、`$env:PYTHONPATH = "<worktree>\src"` を必ず設定する。
    `python -c "import tsumugin; print(tsumugin.__file__)"` が worktree を指すことを最初に確かめる。
    依存関係を変える Issue はこの経路では扱わない (共有の `.venv` を変えてしまう)。
