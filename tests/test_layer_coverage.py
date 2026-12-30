@@ -213,6 +213,11 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "FR-335 結合ゲートは anchor_config.require_bond_validity で有効化し crossovers[].bond_gate "
         "で効きを読む (bic は相数を罰するが増えた相の構造が physical かは見ないため)",
     ),
+    "insitu.anchor.detection (#262 要望 3)": (
+        "measure_detection_limit",
+        "相選択の検出限界の陽性対照 (既知量の注入 → 同じ手順で選択)。引数は anchored_sequential と同じ JSON + "
+        "minority_phase / target_frames / detection。`injector` / `runner` はテスト注入専用",
+    ),
     "oed (M5/FR-700)": (
         "propose_discriminating_measurements",
         "Issue #104 解決: 僅差競合の判別測定を情報利得順に提案 (非破壊)。session 内の探索結果を "

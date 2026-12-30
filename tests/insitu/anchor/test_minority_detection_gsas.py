@@ -7,6 +7,9 @@ pyrite (FeS2) に fluorite (CaF2) を少量足し、esd を過大評価して GO
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from tsumugin.autorietveld.model import Geometry, PhaseSpec, Radiation
@@ -119,3 +122,113 @@ def test_absent_phase_is_not_selected(series, monkeypatch):
     assert frame.phase_names == ("FeS2",)
     (d,) = choice["delta_bic"]
     assert d["refined"] > 10.0, "僅差でなく明確に退けること (段の revert の差で罰が消えない)"
+
+
+@pytest.fixture(scope="module")
+def detection_spec(tmp_path_factory):
+    """引数は全部 JSON にできる値。"""
+    import numpy as np
+
+    from tsumugin.instprm import build_instprm_text
+
+    tmp = tmp_path_factory.mktemp("detection")
+    prm = tmp / "cuka1.instprm"
+    prm.write_text(build_instprm_text(radiation=Radiation.XRAY_LAB, wavelength=1.5405980), encoding="utf-8")
+    for name, text in (("FeS2", _FES2), ("CaF2", _CAF2)):
+        (tmp / f"{name}.cif").write_text(text, encoding="utf-8")
+    x, major = _simulate(tmp, tmp / "FeS2.cif", prm)
+    y = np.random.default_rng(3).poisson(1.0e4 * major + 200.0).astype(float)
+    np.savetxt(tmp / "f0.xye", np.column_stack([x, y, _ESD_INFLATION * np.sqrt(y)]), fmt="%.6f")
+    return json.loads(json.dumps({
+        "frames": [{"data_path": str(tmp / "f0.xye"), "data_format": "XYE"}],
+        "phases": [{"structure_path": str(tmp / f"{n}.cif"), "phase_name": n} for n in ("FeS2", "CaF2")],
+        "minority_phase": "CaF2", "target_frames": [0],
+        "instrument": {"path": str(prm), "radiation": "xray_lab", "geometry": "debye_scherrer",
+                       "background_coeffs": 3, "max_cyc": 8},
+        "anchor_config": {"anchor_rwp_max": 100.0}, "gpx_dir": str(tmp / "gpx"),
+    }))
+
+
+def test_detection_limit_from_json_only(detection_spec):
+    """#262 要望 3: 既知量を足して検出限界を測る手順が、② から JSON だけで端から端まで走る。
+
+    足す量の正しさは、足す計算と別の経路 — 2 相の精密化が返す重量分率 — で確かめる。
+    """
+    from tsumugin.mcp.anchor_tools import measure_detection_limit
+
+    out = measure_detection_limit(**detection_spec, detection={"doses": [0.002, 0.03, 0.10]})
+    assert "error" not in out, out
+    json.dumps(out, allow_nan=False)
+    by_dose = {o["dose"]: o for o in out["outcomes"]}
+    assert {d: o["status"] for d, o in by_dose.items()} == {
+        0.0: "not_detected", 0.002: "not_detected", 0.03: "detected", 0.10: "detected"}
+    assert (out["detection_limit"], out["status"]) == (0.03, "bracketed")
+    # 足した量が、独立な 2 相の精密化の重量分率として返ってくる
+    assert by_dose[0.10]["weight_fraction"] == pytest.approx(0.10, abs=0.01)
+    assert by_dose[0.03]["weight_fraction"] == pytest.approx(0.03, abs=0.006)
+    assert by_dose[0.10]["delta_bic"]["refined"] < by_dose[0.03]["delta_bic"]["refined"] < 0
+
+
+def test_dose_is_a_fraction_of_all_phases_when_the_major_side_has_two(detection_spec, tmp_path):
+    """主相側が 2 相 (相分率の和の拘束つき) でも、足す量は全結晶相に対する重量分率になる。"""
+    import numpy as np
+
+    from tsumugin.mcp.anchor_tools import measure_detection_limit
+
+    s = detection_spec
+    (tmp_path / "KCl.cif").write_text(_CIF.format(name="KCl", a=6.2917, sg="F m -3 m", atoms=(
+        "K1 K 0 0 0 1.0 0.02\nCl1 Cl 0.5 0.5 0.5 1.0 0.02")), encoding="utf-8")
+    curves = [
+        _simulate(tmp_path, cif, s["instrument"]["path"])
+        for cif in (Path(s["phases"][0]["structure_path"]), tmp_path / "KCl.cif")]
+    y = np.random.default_rng(4).poisson(1.0e4 * (curves[0][1] + curves[1][1]) + 200.0).astype(float)
+    np.savetxt(tmp_path / "two.xye", np.column_stack([curves[0][0], y, np.sqrt(y)]), fmt="%.6f")
+    out = measure_detection_limit(**{
+        **s, "frames": [{"data_path": str(tmp_path / "two.xye"), "data_format": "XYE"}],
+        "phases": [*s["phases"], {"structure_path": str(tmp_path / "KCl.cif"), "phase_name": "KCl"}],
+        "gpx_dir": str(tmp_path / "gpx")}, detection={"doses": [0.1]})
+    assert out["base_phases"] == {"0": ["FeS2", "KCl"]}
+    at10 = out["outcomes"][-1]
+    assert at10["status"] == "detected" and at10["weight_fraction"] == pytest.approx(0.10, abs=0.01)
+
+
+def test_injected_phase_takes_the_given_cell_and_width(detection_spec, tmp_path):
+    """`injected_cell` は線の位置を、`crystallite_size_um` は線幅を動かす (指定が黙って無視されない)。"""
+    import numpy as np
+
+    from tsumugin.autorietveld.model import PhaseSpec
+    from tsumugin.insitu.anchor import DetectionConfig
+    from tsumugin.insitu.anchor.injection import gsas_injector
+
+    s = detection_spec
+    runner = make_gsas_runner(
+        instrument_path=s["instrument"]["path"], radiation=Radiation.XRAY_LAB,
+        geometry=Geometry.DEBYE_SCHERRER, max_cyc=8, background_coeffs=3)
+    frame = FrameSpec.from_dict(s["frames"][0])
+    major, minor = (PhaseSpec.from_dict(p) for p in s["phases"])
+    from tsumugin.gpxstore import GpxContext, gpx_context
+
+    with gpx_context(GpxContext(run_dir=str(tmp_path))):
+        base = runner(frame, (major,), None)
+
+    def added(name, **kw):
+        out = tmp_path / name
+        out.mkdir()
+        cfg = DetectionConfig(noise_seed=None, **kw)
+        got = gsas_injector(frame, base, minor, (0.0, 0.2, 0.5), str(out), cfg)
+        blank, y20, y50 = (np.loadtxt(got[d].data_path) for d in (0.0, 0.2, 0.5))
+        assert blank[:, 1] == pytest.approx(np.loadtxt(frame.data_path)[:, 1], rel=1e-6)
+        d20, d50 = y20[:, 1] - blank[:, 1], y50[:, 1] - blank[:, 1]
+        assert d50.max() / d20.max() == pytest.approx((0.5 / 0.5) / (0.2 / 0.8), rel=1e-3)
+        return blank[:, 0], d50
+
+    def peak(a, h, k, l_):
+        return 2 * np.degrees(np.arcsin(1.540598 / (2 * a / np.sqrt(h * h + k * k + l_ * l_))))
+
+    x, plain = added("plain")
+    assert x[plain.argmax()] == pytest.approx(peak(5.463, 1, 1, 1), abs=0.05)
+    _, moved = added("cell", injected_cell=(5.6, 5.6, 5.6, 90, 90, 90))
+    assert x[moved.argmax()] == pytest.approx(peak(5.6, 2, 2, 0), abs=0.05)
+    _, broad = added("size", crystallite_size_um=0.01)
+    assert broad.max() < 0.5 * plain.max()
+    assert broad.sum() == pytest.approx(plain.sum(), rel=0.1), "線幅だけが変わり、量は変わらない"

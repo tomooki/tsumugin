@@ -38,6 +38,15 @@ class UnsupportedHistogramSpecError(TsumuginError, ValueError):
     """
 
 
+class InjectionError(TsumuginError, ValueError):
+    """検出限界の陽性対照で、既知量の相をパターンへ足せないとき (#262 要望 3)。
+
+    例: TOF のヒストグラム・TOPAS の runner・主相の fit の .gpx が無い / 対象フレームを挟む
+    アンカーの差が、足す相 1 つだけになっていない。足したつもりで足していないパターンから
+    「検出できない」と報告しないよう、測る前に止める。
+    """
+
+
 class OriginChoiceError(InvalidPhaseSpecError):
     """原点の選択が 2 通りある空間群 (Fd-3m 等 24 群) で、CIF の設定を決められないとき (#293)。
 

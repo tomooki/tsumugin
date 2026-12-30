@@ -27,6 +27,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `assess_data_quality` | 計器 (データ品質) | 観測ファイル → 背景減算検出 + 2θ 上限提案 |
 | `sequential_rietveld` | 計器+アクチュエータ (前方単一パス) | frames + initial_phases spec (JSON) → フレーム別 Rwp/格子/相分率/残差レポート/**出版値 (重量分率±esd・格子 esd)**・変化点・自動出現相 |
 | `anchored_sequential` | 計器+アクチュエータ (M10 双方向) | frames + phases catalog + `anchor_table` {frame_index: [phase]} + instrument → アンカー起点の双方向精密化。`crossovers[].total_bic` で相集合を **Rwp でなく bic** で選定 (相数を抑制し偽相を全域に広げない)。**転移を含む operando の既定**。出力は sequential_rietveld と同型 + `anchors`/`crossovers` |
+| `measure_detection_limit` | 計器 (陽性対照) | `anchored_sequential` と同じ引数 + `minority_phase` + `target_frames` → 既知量の相を足して同じ手順で選ばせ、常に採用される最小の重量分率 (`detection_limit`)。**「少数相は無い」と報告する前に使う** (手順 3′) |
 | `check_phase_set` | 計器 (相集合) | 系列結果 → 相集合の完全性 + 相分率の非単調 (zigzag) フラグ + seed 張り付き + 分率凍結 |
 | `repair_frames` | 計器+アクチュエータ | 系列結果 + frames + phases (+ `target_frames` で対象明示) → 不連続/張り付きフレームの近傍 warm-start 修復。`repairs[]` に**修復後の出版値** (重量分率 ± esd・`cell_esd`) を同梱。修復試行の成果物は返り値の `gpx_dir` (`gpx_dir=`/`save_gpx=` を受ける) |
 | `identify_and_add_phase` | 計器 (相同定) | 残差/生パターン + elements + workdir (+ **`known_phases`** = そのフレームの現行相 [`initial_phases` の dict + `refined_cell`] + `wavelength`) → 物質化した PhaseSpec 候補 (CIF パス) + 根拠 + `prealign_basis`。**`known_phases` を渡して初めて**既知相を引いた残差から少数相を探し、返る CIF に異方セル補正 (#20) が入る |
@@ -473,6 +474,36 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
   crossover を動かした / `"kept"` = bic 最良が既に結合妥当 / `"no_valid_candidate"` = **僅差帯に
   結合妥当な経路が 1 つも無い** (= 相集合そのものが疑わしい。手順 5 の `check_phase_set` へ戻る)。
 - pymatgen 不在の環境では自動 skip される (ゲートを課さず bic のまま)。
+
+**「少数相は無い」と書く前に検出限界を測る** (#262, `measure_detection_limit`)。相が選ばれなかったことは、
+在れば選べたことを示して初めて結論になる。`anchored_sequential` に渡したのと**同じ** `frames` / `phases` /
+`anchor_table` / `anchor_config` / `two_theta_limits` / `instrument` に、次を足して呼ぶ:
+
+```json
+{"minority_phase": "tetra", "target_frames": [40, 60, 80],
+ "detection": {"doses": [0.01, 0.02, 0.05, 0.1, 0.15, 0.2]}}
+```
+
+- `target_frames` は、その相が無いと見ている**アンカーでない**フレームを 2–5 枚。両隣のアンカーの差がその相だけに
+  なる区間から選ぶ (両隣ともその相を含まなければ、在る側のアンカーは自動で作る)。パターン 1 枚だけなら
+  `anchor_table` を省く。1 枚ごとに (1 + 3 × 量の数) 回ほど精密化するので、まず 1 枚で試す。
+- `doses` は重量分率の**分数** (0.05 = 5 wt%)。何も足さない陰性対照は必ず入る。
+- `status` を読んでから `detection_limit` を使う:
+
+| `status` | 書いてよいこと |
+|---|---|
+| `bracketed` | 「この手順の検出限界は `detection_limit`」 |
+| `at_or_below_smallest_dose` | 「限界は `detection_limit` 以下」。詰めるなら、より少ない `doses` で測り直す |
+| `not_reached` | 「最大の量でも検出できない」。**相の有無は何も言えない** — 設定を見直す |
+| `detected_without_injection` | 何も足さなくても採用された。その相が在るか、偽相を採る設定。限界は決まらない |
+| `incomplete` | 測れなかった点がある (`outcomes[].status` が `not_contested` / `failed`)。`detection_limit` は上限 |
+
+- `outcomes[].weight_fraction` を足した量 (`dose`) と比べる。大きくずれるなら、採用されていても定量は信用しない。
+- 測った限界は**渡した設定と、足した相の線幅・格子での値**。線幅は既定で主相と同じにするので、細かい粒子の相には
+  甘い — `crystallite_size_um` を渡して測り直す。格子が構造ファイルと違う相は `injected_cell` を渡す。
+- `charge_constraint` (3″) には未対応。相分率を拘束した本番の限界としては報告しない。
+- GSAS-II の系列だけ。GSAS-II の系列では固定背景ピーク (#194) と格子の拘束幅を ② から渡せないので、セル由来の
+  ピークが残るデータでは限界が悪く出る。それも**その設定の実際の限界**なので、測った値をそのまま報告する。
 
 **TOPAS の系列はフレームを並列に回せる** (#249): `"backend": "topas"` のとき
 `{"anchor_config": {"max_workers": 4}}` で、互いの結果を使わない精密化 — **アンカーの確定**と

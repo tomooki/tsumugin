@@ -12,10 +12,15 @@ M10 anchor は 715 行の ① 実装があるのに ② ツール 0・skill 言�
 
 from __future__ import annotations
 
+import dataclasses
+import json
+
+import pytest
+
 from tsumugin.autorietveld.model import AutoRietveldResult, PhaseSpec, ValidityReport
 from tsumugin.insitu.anchor.model import AnchorConfig
 from tsumugin.insitu.model import FrameSpec
-from tsumugin.mcp.anchor_tools import ANCHOR_TOOLS, anchored_sequential
+from tsumugin.mcp.anchor_tools import ANCHOR_TOOLS, anchored_sequential, measure_detection_limit
 
 
 def _phase(name: str) -> dict:
@@ -48,9 +53,9 @@ def _runner(frame, phases, initial_cells):
     return _stub_result(phases)
 
 
-def test_anchor_tools_registry_exposes_anchored_sequential():
-    """ANCHOR_TOOLS が anchored_sequential を 1 ツールとして登録していること。"""
-    assert ANCHOR_TOOLS == {"anchored_sequential": anchored_sequential}
+def test_anchor_tools_registry():
+    assert ANCHOR_TOOLS == {
+        "anchored_sequential": anchored_sequential, "measure_detection_limit": measure_detection_limit}
 
 
 def test_anchored_sequential_runs_with_anchor_table_and_stub_runner():
@@ -452,3 +457,49 @@ def test_anchored_sequential_without_anchor_table_requires_only_the_base_phases(
     )
     assert "error" not in out, out
     assert calls and all(layer == ["mono"] for layer, _ in calls)
+
+
+# --- measure_detection_limit (#262 要望 3): ② の境界。手順そのものは tests/insitu/anchor/test_detection.py ---
+
+
+def _inject(frame, base, minority, doses, out_dir, cfg):
+    return {d: dataclasses.replace(frame, data_path=f"{frame.data_path}@{d}") for d in doses}
+
+
+def _limit(**kw):
+    args = dict(
+        frames=[_frame(i) for i in range(3)], phases=[_phase("mono"), _phase("cubic")],
+        minority_phase="cubic", target_frames=[1], anchor_table={"0": ["mono"], "2": ["mono", "cubic"]},
+        runner=_runner, injector=_inject, save_gpx=False)
+    return measure_detection_limit(**{**args, **kw})
+
+
+def test_detection_limit_result_is_json():
+    out = _limit(detection={"doses": [0.05]}, reason="r")
+    json.dumps(out, allow_nan=False)
+    # 足した相が χ² を下げないスタブ: どの量でも採用されない
+    assert (out["detection_limit"], out["status"], out["reason"]) == (None, "not_reached", "r")
+    assert [o["dose"] for o in out["outcomes"]] == [0.0, 0.05]
+    assert out["by_frame"] == {"1": {"detection_limit": None, "status": "not_reached"}}
+    assert out["detection"]["doses"] == [0.0, 0.05] and out["ledger_verified"]
+
+
+@pytest.mark.parametrize("bad, error_type", [
+    ({"target_frames": "1"}, "ValueError"),
+    ({"target_frames": [1.5]}, "ValueError"),
+    ({"target_frames": [0]}, "InjectionError"),
+    ({"minority_phase": "cubik"}, "ValueError"),
+    ({"anchor_table": {"0": "mono", "2": ["mono", "cubic"]}}, "ValueError"),
+    ({"detection": {"dose": [0.1]}}, "ValueError"),
+    ({"detection": []}, "ValueError"),
+    ({"anchor_config": {"typo": 1}}, "ValueError"),
+    ({"gpx_dir": 3}, "TypeError"),
+    ({"runner": None}, "MissingInstrumentError"),
+    ({"runner": None, "instrument": {"paths": ["a", "b", "c"]}}, "ValueError"),
+    ({"runner": None, "injector": None, "instrument": {
+        "path": "a.instprm", "backend": "topas", "geometry": "debye_scherrer"}}, "InjectionError"),
+    ({"runner": None, "injector": None, "instrument": {"path": "missing.instprm"}}, None),
+])
+def test_detection_limit_bad_input_is_an_error_dict(bad, error_type):
+    out = _limit(**bad)
+    assert out["error"] and (error_type is None or out["error_type"] == error_type), out
