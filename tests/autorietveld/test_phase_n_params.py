@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace as NS
 
-from tsumugin.autorietveld.engine import _phase_n_params_map
+from tsumugin.autorietveld.engine import _phase_n_clamped_map, _phase_n_params_map
 
 
 def _var(name):
@@ -42,6 +42,15 @@ def test_occupancy_sum_constraint_is_given_back_to_its_phase():
 def test_constraint_on_unreleased_occupancies_adds_nothing():
     gpx = _gpx(["1::AUiso:0"], eqns=[["1::Afrac:0", "1::Afrac:1"]])
     assert _phase_n_params_map(gpx, PHASES) == {"A": 0, "B": 1}
+
+
+def test_counts_the_variables_that_stopped_at_a_bound_by_phase():
+    stopped = {"1:0:Size;i", "1::A0", "1:0:Scale", ":0:Shift"}
+    gpx = _gpx(["0::A0"], start=["0::A0", *stopped])
+    assert _phase_n_clamped_map(gpx, PHASES, stopped) == {"A": 0, "B": 2}
+    # 後の段でフラグを下ろした Size は、止まっていない変数と同じく数えない
+    gpx = _gpx(["0::A0"], start=["0::A0", "1::A0"])
+    assert _phase_n_clamped_map(gpx, PHASES, stopped) == {"A": 0, "B": 1}
 
 
 def test_missing_covariance_is_unknown_not_zero():

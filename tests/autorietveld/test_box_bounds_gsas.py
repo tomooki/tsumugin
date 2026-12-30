@@ -129,9 +129,14 @@ class TestBoxBoundsWiring:
 
         T1 の試料変位は精密化で数百 µm 動く。1 µm の箱は必ず外れるので、GSAS が境界へ丸めて
         凍結し、engine がそれを検出して ledger (``m7_stage_bound_hit``) と
-        ``StageResult.note`` に出さなければならない。実測 (2026-07-29): Rwp 9.81% → 11.19%
-        = **拘束が実際に効いている**ことも同時に示す (効かない箱なら Rwp は変わらない)。
+        ``StageResult.note`` に出さなければならない。
+
+        **箱が効いた証拠は、当たった段の Rwp と保存値で見る** (箱なし 13.70% → 箱あり 30.57%,
+        2026-12-30 実測)。最終 Rwp では見ない: 以前の「最終 11.19% > 10」は、丸めた後の状態から
+        始まった S2–S4 が全部 revert された産物だった (#265)。いまは S2–S4 が受理され、Zero が変位を
+        肩代わりするので最終は 9.72% になる。
         """
+        free, _ = _run(None)
         result, ledger = _run(StabilityOptions(bound_displacement=1.0))
         hits = _hits(ledger)
         assert hits, "境界に当たったのに所見が出ていない (握り潰し)"
@@ -139,8 +144,11 @@ class TestBoxBoundsWiring:
         # 丸められる前の値から「どちら側へ出たか」まで判る (推測していない)。
         assert {side for _s, _v, side in hits} <= {"min", "max"}
         assert any("bound_hits=" in s.note for s in result.stage_results)
-        # 拘束が結果を実際に変えている (変位を封じたぶん Rwp は悪化するのが正しい挙動)。
-        assert result.final_rwp > 10.0
+        at = next(i for i, s in enumerate(result.stage_results) if "bound_hits=" in s.note)
+        assert result.stage_results[at].rwp > free.stage_results[at].rwp + 5.0
+        assert result.clamped_parameters == (":0:Shift",)
+        # 当たった段の後が全滅していない (丸める前の Rwp と比べて revert し続けない)
+        assert not any(s.reverted for s in result.stage_results[at + 1 : at + 4])
 
     def test_bound_hits_are_not_confused_with_esd_pruning(self) -> None:
         """境界到達 (箱) と esd プルーニング (診断) は**同じ parmFrozen を共有する**。

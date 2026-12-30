@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import numbers
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,7 @@ __all__ = [
     "accepted_stage",
     "check_freeze_threshold",
     "decide_stage",
+    "reverted_after_clamp",
     "revert_reason",
     "should_refine_cell",
 ]
@@ -44,8 +46,9 @@ DEFAULT_WORSEN_EPS = 1e-6
 
 #: engine が控える「rwp を inf にした原因」の語彙 (`revert_reason` の ``cause``)。
 #: ``error`` = バックエンドの精密化失敗 (例外・無言失敗の例外化) / ``gate:cell`` = 格子崩壊 /
-#: ``gate:profile`` = プロファイルの非物理化。
-REVERT_CAUSES = frozenset({"error", "gate:cell", "gate:profile"})
+#: ``gate:profile`` = プロファイルの非物理化 / ``gate:size_clamp`` = GSAS が書き戻しで丸めた
+#: Size を置き直して回し直しても丸めが残った (記録 Rwp の状態を保存できない)。
+REVERT_CAUSES = frozenset({"error", "gate:cell", "gate:profile", "gate:size_clamp"})
 
 
 @dataclass(frozen=True)
@@ -149,6 +152,26 @@ def revert_reason(decision: StageDecision, *, cause: "str | None") -> "str | Non
     if cause is not None:
         return cause
     return decision.reason
+
+
+def reverted_after_clamp(
+    reverted: "Sequence[bool]", clamped: "Sequence[int]"
+) -> "tuple[int, int] | None":
+    """境界で変数が凍結された段の**直後からの全段**が revert されたか (#265)。
+
+    1 段だけの revert は「その段が効かなかった」で普通に起きるので、2 段以上続いて段列の終わりまで
+    達したときだけ報告する。Rwp には現れない (最後の受理段の値のまま) ので、これが無いと後の段の
+    パラメータが出発値のまま残ったことに気付けない。
+
+    :param reverted: 段ごとの revert の有無
+    :param clamped: 境界の凍結を含んだまま受理された段の番号
+    :returns: ``(最後に受理された段の番号, 続いた revert の数)``。該当しなければ ``None``
+    """
+    last = max((i for i, r in enumerate(reverted) if not r), default=None)
+    if last is None or last not in clamped:
+        return None
+    tail = len(reverted) - 1 - last
+    return (last, tail) if tail >= 2 else None
 
 
 def should_refine_cell(

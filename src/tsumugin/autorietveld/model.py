@@ -1217,7 +1217,8 @@ class StageResult:
         目的関数の値であって、データへの合わなさではない。拘束がどれだけ引いているかを
         ``rwp_penalized`` と ``rwp`` の差として読むための診断値として残す。
     :param revert_reason: revert した理由 (`stagepolicy.revert_reason`: ``worse`` /
-        ``unconverged`` / ``non_finite`` / ``error`` / ``gate:cell`` / ``gate:profile``)。
+        ``unconverged`` / ``non_finite`` / ``error`` / ``gate:cell`` / ``gate:profile`` /
+        ``gate:size_clamp``)。
         ``None`` は「受理」か「理由を記録しない経路」— 必ず ``reverted`` と組で読む。
         **観測のみ** (判定には使わない)。
     :param is_noop: 受理されたが何も動いていない段か (REQ-SAR-102 の検出。ledger
@@ -1461,6 +1462,9 @@ class AutoRietveldResult:
     # この結果の fit で**凍結されていた**変数 (救済凍結 + 毎段プルーニング + 最終研磨の総和)。
     #   出版値がどの母数集合の上に載っているかを示す (空 = 何も凍結していない)。
     frozen_parameters: tuple[str, ...] = ()
+    # 上下限の外へ出たので**境界値 (Size は置き直した値) で止めた**変数。値はデータが決めたものでは
+    #   ないので、精密化結果や入力値と区別する (`claims` の出自 ``clamped``)。空 = 境界に達していない。
+    clamped_parameters: tuple[str, ...] = ()
     # 最終研磨 (opt-in) の記録。None = 研磨を要求していない。`FinalPolish` 参照。
     final_polish: "FinalPolish | None" = None
     # 拘束の χ² 寄与 (``Rvals['RestraintSum']`` = pSum) の最終値。拘束が「どれだけ引いているか」を
@@ -1639,3 +1643,7 @@ class AutoRietveldResult:
     #   名前 (``::constr0``) に置き換えるので、有無が拘束の書き方で変わる。相集合の違う fit を bic で
     #   比べるとき、足した相の罰の下限に使う。空 = 数えられなかった (共分散なし/スタブ)。
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
+    # 相名 → 解放したが上下限で止まって、最後の精密化の変数から外れた数 (`clamped_parameters` のうちその
+    #   相のもの。上の ``phase_n_params`` には入らない)。止まった値もデータが選んだものなので、相を足した
+    #   罰に数える — 数えないと、余分な相ほど変数が端で止まりやすい分だけ採られやすくなる。
+    phase_n_clamped: Mapping[str, int] = field(default_factory=dict)

@@ -104,6 +104,9 @@ def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int
     そこで両側に共通の部分 (相に属さない変数と、両方にある相の変数) を**多い方の数にそろえ**、違う相の
     変数と自由な相分率の数だけで差が付くようにする。
 
+    違う相の変数が上下限で止まると、変数から外れて素の数が減る。止まった値もデータが選んだものなので、
+    その数 (``phase_n_clamped``) も足した相の罰に入れる (余分な相ほど Size などが端で止まりやすい)。
+
     違う相の数 (``phase_n_params``) が無ければ ``None`` — 相の罰を決められないので、呼び出し側は固定母数へ
     落とす。失敗した fit は bic が inf で母数を使わないので、実際の数をそのまま返す。
     """
@@ -117,7 +120,9 @@ def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int
     own_f = sum(int(f.phase_n_params[p]) for p in only_f) + _free_fractions(f)
     own_b = sum(int(b.phase_n_params[p]) for p in only_b) + _free_fractions(b)
     common = max(nf - own_f, nb - own_b)
-    return common + own_f, common + own_b
+    stopped_f = sum(int(f.phase_n_clamped.get(p, 0)) for p in only_f)
+    stopped_b = sum(int(b.phase_n_clamped.get(p, 0)) for p in only_b)
+    return common + own_f + stopped_f, common + own_b + stopped_b
 
 
 def _delta_bic(

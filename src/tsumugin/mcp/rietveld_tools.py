@@ -304,9 +304,13 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         # この結果の fit で凍結されていた変数 (救済 + 毎段プルーニング + 最終研磨)。
         #   出版値がどの母数集合の上に載っているかを ③ が読める唯一の窓。
         "frozen_parameters": list(result.frozen_parameters),
+        # 上下限に達して境界値で止まった変数。値を精密化結果として報告しない。
+        "clamped_parameters": list(result.clamped_parameters),
         # 相名 → 実際に精密化したその相の変数の数 (相分率を除く; #262)。相数の違う fit を bic で比べる
         #   ときの、足した相の罰の検算に使う。
         "phase_n_params": {k: int(v) for k, v in result.phase_n_params.items()},
+        # 相名 → 上下限で止まって変数から外れた数。足した相の罰に数える。
+        "phase_n_clamped": {k: int(v) for k, v in result.phase_n_clamped.items()},
         # 最終研磨 (opt-in) の記録。null = 研磨していない。非 null かつ ``applied`` なら
         #   **final_rwp は一部の変数を凍結した fit の値**である (黙って意味を変えない)。
         "final_polish": result.final_polish.to_dict() if result.final_polish else None,
@@ -389,6 +393,7 @@ def _run_probe(payload: dict, request: "_ProbeRequest | None") -> object | None:
     outcome = run_initial_value_probe(
         str(payload.get("gpx_path") or ""), request.config,  # type: ignore[arg-type]
         prober=request.prober,
+        clamped=tuple(payload.get("clamped_parameters") or ()),  # type: ignore[arg-type]
     )
     payload["initial_value_probe"] = outcome.to_dict()
     return outcome

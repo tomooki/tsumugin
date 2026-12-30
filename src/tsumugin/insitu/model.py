@@ -436,6 +436,8 @@ class FrameRietveldResult:
         #262 の bic の母数)。**M10 の経路だけが埋める**。0 = 不明 (段の記録が無い runner/スタブ)。
     :param phase_n_params: 相名→その相の変数の数 (相分率を除く; `AutoRietveldResult.phase_n_params`)。
         M10 の経路だけが埋める。
+    :param phase_n_clamped: 相名→上下限で止まって変数から外れた数 (`AutoRietveldResult.phase_n_clamped`)。
+        M10 の経路だけが埋める。
     :param residual_report: このフレームの残差分解 (`autorietveld.residual_report` の
         `ResidualReport`)。None なら残差が復元不能 (runner が残差配列を返していない/スタブ)。
 
@@ -532,6 +534,7 @@ class FrameRietveldResult:
     inadmissible: tuple[str, ...] = ()
     n_params: int = 0
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
+    phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

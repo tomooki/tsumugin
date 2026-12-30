@@ -345,6 +345,17 @@ def test_a_moved_coordinate_without_a_recorded_shift_is_no_witness():
     assert claims["coord:P.O1.y"].determinacy is Determinacy.ESD_ONLY
 
 
+def test_variables_stopped_in_the_original_fit_reach_the_prober_through_the_tool(tmp_path):
+    from tsumugin.mcp.rietveld_tools import _ProbeRequest, _run_probe
+
+    gpx = tmp_path / "fit.gpx"
+    gpx.write_bytes(b"gpx")
+    calls = []
+    request = _ProbeRequest(ProbeConfig(), lambda p, **kw: calls.append(kw) or _result())
+    _run_probe({"gpx_path": str(gpx), "clamped_parameters": ["0::A0"]}, request)
+    assert [c["clamped"] for c in calls] == [("0::A0",)] * 2
+
+
 def test_both_probes_use_the_same_directions_with_opposite_signs(tmp_path):
     gpx = tmp_path / "fit.gpx"
     gpx.write_bytes(b"gpx")

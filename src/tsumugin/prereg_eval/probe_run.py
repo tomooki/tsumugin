@@ -176,7 +176,7 @@ def run_probe(
         return ProbeOutcome(probe_id, phase, 0, None, None, None, None, alpha, f"unevaluated({reason})")
 
     try:
-        from ..autorietveld.engine import _g2sc, _refine_once
+        from ..autorietveld.engine import _g2sc, _refine_with_retry
     except Exception as exc:  # noqa: BLE001
         return fail(f"gsas unavailable: {type(exc).__name__}")
     g2sc = _g2sc()
@@ -190,7 +190,8 @@ def run_probe(
         try:
             _release(gpx, probe_id, phase)
             gpx.data["Controls"]["data"]["max cyc"] = int(max_cyc)
-            _refine_once(gpx)
+            # 回し直さない: 変数が凍結されて減ると、大きい模型が小さい模型を含まなくなり Δχ² の意味が壊れる
+            _refine_with_retry(gpx)
         except Exception as exc:  # noqa: BLE001 — 反証の fit の失敗は unevaluated (P0 §5.3)
             return fail(f"{type(exc).__name__}: {exc}"[:200])
         chi2_big, gof2_big, vary_big = _chi2(gpx)

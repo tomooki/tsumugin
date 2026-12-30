@@ -181,7 +181,7 @@ def _frozen_cell_phases(claims: Mapping[str, Claim], phases: Sequence[object] | 
         if c.param_class == "cell" and c.phase is not None:
             cells.setdefault(c.phase, []).append(c)
     for phase, cell in cells.items():
-        if any(("input" in c.provenance or "pruned" in c.provenance) for c in cell) and not any(
+        if any((c.provenance & {"input", "pruned", "clamped"}) for c in cell) and not any(
             "refined" in c.provenance for c in cell
         ):
             frozen.add(phase)

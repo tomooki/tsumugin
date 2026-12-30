@@ -92,6 +92,7 @@ def _frame_result(
         refine_failed=not (float(res.final_rwp) < float("inf")),
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res),
         phase_n_params=dict(getattr(res, "phase_n_params", {})),
+        phase_n_clamped=dict(getattr(res, "phase_n_clamped", {})),
         phase_weight_fractions=weight_fracs, phase_weight_fraction_esd=weight_frac_esd,
         cell_esd=cell_esd,
         # #290: admissibility (結晶子サイズの下限) の入力。取れない相は載らない (判定しない)。
