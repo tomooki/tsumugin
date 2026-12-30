@@ -1011,7 +1011,8 @@ class StabilityOptions:
 
     :param bound_cell: 格子を**初期値の ±この割合**に閉じ込める (例 0.05 = ±5%)。GSAS が
         精密化するのは逆格子計量成分 ``A0..A5`` なので、常に正である対角 3 成分 ``A0,A1,A2``
-        (= a*², b*², c*²) にのみ箱を張る (`bounds.cell_box_bounds`)。None (既定) で無効。
+        (= a*², b*², c*²) にのみ箱を張る (`bounds.cell_box_bounds`)。端で止まった格子は、後で ``cell`` を解放する
+        段が止まる前の値からやり直す (note の ``cell_restarted=``)。None (既定) で無効。
     :param bound_displacement: 試料変位 (``Shift`` / ``DisplaceX,Y``, µm) の絶対値上限。
         変位は格子と強く相関し、暴走すると「格子が変位を吸収した自己整合な誤解」を作る
         (Rwp には現れない)。None (既定) で無効。

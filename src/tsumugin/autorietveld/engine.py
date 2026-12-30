@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import re
 import shutil
 import tempfile
 import warnings
@@ -644,8 +645,8 @@ def _freeze_variables(gpx, names: "Sequence[str]") -> list[str]:
     return frozen
 
 
-def _release_pinned_sizes(gpx, names: "Iterable[str]") -> None:
-    """engine が置き直して凍結した Size を解く (``size_strain`` を解放する段の前に呼ぶ)。
+def _release_frozen(gpx, names: "Iterable[str]") -> None:
+    """GSAS の丸めで止まった変数 (置き直した Size・箱の端の格子) の凍結を解く。
 
     ``parmFrozen`` に載った変数は精密化フラグが立っていても varyList に入らない。解かないと、Size を
     何度も解放する段列 (本気フィットの ``all_open`` 等) で、最初の行き過ぎがそのまま最後まで残る。
@@ -656,6 +657,43 @@ def _release_pinned_sizes(gpx, names: "Iterable[str]") -> None:
         frozen["FrozenList"] = [v for v in frozen["FrozenList"] if str(v) not in drop]
     except (KeyError, TypeError):
         return  # 凍結の表が無い = 解くものが無い
+
+
+_CELL_TERM = re.compile(r"^(\d+)::A[0-5]$")
+
+
+def _restart_stopped_cells(
+    gpx, g2phases, stage, clamped: "set[str]", cells_before: "Mapping[int, Sequence[float]]"
+) -> "tuple[set[str], list[str]]":
+    """箱の端で止まった格子を、この段が格子を解放する相に限って解き、止まる前の値からやり直す (#321)。
+
+    ``parmFrozen`` に載った格子項は、後の段が ``cell`` を立てても動かない。他のパラメータが未熟な段で
+    少数相の格子が主相の強いピークへ走ると、端に張り付いたまま最後まで残る。解くだけでは足りない:
+    端は谷の外にあり、そこから始めると反対側の端へ走ることがある (合成データで実測)。
+    ``_apply_stage`` の後に呼ぶ。やり直しで悪化した段は通常の revert で端の状態へ戻る。
+
+    :param clamped: 受理された段で止まった変数 (剪定・救済で凍結したものは含まない)
+    :param cells_before: 相 id → その格子が止まった段の直前の格子 (``General.Cell[1:8]``)
+    :returns: (解いた変数, やり直した相の名前)
+    """
+    released: set[str] = set()
+    names: list[str] = []
+    if not stage.flags.get("cell"):
+        return released, names
+    only = stage.flags.get("cell_phases")
+    scope = set(only) if isinstance(only, (list, tuple)) else None
+    stopped = clamped & _frozen_variables(gpx)
+    for ph in g2phases:
+        mine = {v for v in stopped if (m := _CELL_TERM.match(v)) and int(m[1]) == ph.id}
+        cell = ph.data["General"]["Cell"]
+        if not mine or not cell[0] or (scope is not None and ph.name not in scope):
+            continue  # この段で動かない相を戻すと、直されない値だけが残る
+        cell[1:8] = list(cells_before[ph.id])
+        released |= mine
+        names.append(ph.name)
+    if released:
+        _release_frozen(gpx, released)
+    return released, names
 
 
 def _record_clamps(ledger: Ledger, stage: str, reverted: bool, clamps: _ClampLog) -> None:
@@ -3568,6 +3606,8 @@ def run_auto_rietveld(
         clamped_vars: set[str] = set()
         pinned_sizes: set[str] = set()
         held_occupancy_esd: dict[str, float] = {}
+        # 相 id → 格子が箱の端で止まった段の直前の格子 (`_restart_stopped_cells` の開始点)。
+        cells_before_stop: dict[int, list[float]] = {}
 
         for stage in stages:
             snap = tmp_path / "snap.gpx"
@@ -3587,9 +3627,14 @@ def run_auto_rietveld(
             clamps = _ClampLog()
             # engine の置き直しで止まっている Size を解く (受理されたら下で集合から外すので、その後に
             #   剪定・救済で凍結された Size は解かない)。
+            stage_start_cells = {
+                ph.id: [float(x) for x in ph.data["General"]["Cell"][1:8]] for ph in g2phases
+            }
+            cells_restarted: list[str] = []
+            freed_cells: set[str] = set()
             released = set(pinned_sizes) if stage.flags.get("size_strain") else set()
             if released:
-                _release_pinned_sizes(gpx, released)
+                _release_frozen(gpx, released)
             # penalty 込みの生 Rwp (拘束を χ² に入れたときだけ非 None)。
             rwp_penalized: float | None = None
             # 箱の境界到達 (REQ-SAR-202) の差分基準。dropOOBvars はこの段の**すべての**精密化
@@ -3607,6 +3652,11 @@ def run_auto_rietveld(
                     gpx, g2hists, g2phases, phase_infos, atom_flag_maps, radiations, stage,
                     fixed_profile, auto_freeze_minor_cells,
                 )
+                freed_cells, cells_restarted = _restart_stopped_cells(
+                    gpx, g2phases, stage, clamped_vars, cells_before_stop
+                )
+                released |= freed_cells
+                frozen_before -= freed_cells  # もう一度端に当たったら境界到達として数え直す
                 # 【無言失敗の検出】: `G2Project.refine` は `GSASIIstrMain.Refine` の
                 #   (OK, Rvals) を捨てるため、精密化が失敗しても例外にならない。その場合
                 #   Covariance が前段のまま残り `_rvals` が**前段とビット同一**の値を返すので、
@@ -3944,15 +3994,36 @@ def run_auto_rietveld(
             if bound_hits:
                 note_extras.append(f"bound_hits={len(bound_hits)}")
             note_extras.extend(clamps.notes())
+            if cells_restarted:
+                note_extras.append(f"cell_restarted={len(cells_restarted)}")
+                ledger.append(
+                    "m7_stage_cell_restart",
+                    {
+                        "stage": stage.label,
+                        "reverted": reverted,
+                        "phases": cells_restarted,
+                        "variables": sorted(freed_cells),
+                        "note": "箱の端で止まっていた格子を解き、止まる前の値からやり直した"
+                        + (" (段が revert されたので端の状態へ戻した)" if reverted else ""),
+                    },
+                )
             if not reverted:
-                # 解いた Size は精密化された。もう一度止まったものは下で足し直す。
+                # 解いた Size・格子は精密化された。もう一度止まったものは下で足し直す。
                 pinned_sizes -= released
                 clamped_vars -= released
             if clamps.variables and not reverted:
                 clamped_stages.append(len(stage_results))
+                for name in clamps.variables - clamped_vars:
+                    if m := _CELL_TERM.match(name):
+                        # やり直してまた止まった相は、最初に止まる前の値を開始点に使い続ける。
+                        cells_before_stop.setdefault(int(m[1]), stage_start_cells[int(m[1])])
                 clamped_vars |= clamps.variables
                 pinned_sizes |= set(clamps.size_pinned)
                 held_occupancy_esd.update(clamps.held_occupancy_esd)
+            if freed_cells and not reverted:
+                # 端を離れた相は控えを捨てる (次に止まったら、その段の直前から始める)。
+                still = {int(m[1]) for v in clamped_vars if (m := _CELL_TERM.match(v))}
+                cells_before_stop = {k: v for k, v in cells_before_stop.items() if k in still}
             for extra in note_extras:
                 note = f"{note}; {extra}" if note else extra
 
