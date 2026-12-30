@@ -58,9 +58,9 @@ def equalize_fewer_phase_side(
     results = dict(few.results)
     records: list[dict[str, object]] = []
 
-    def rank(fr: FrameRietveldResult, basis: str) -> "tuple[bool, bool, float]":
+    def rank(fr: FrameRietveldResult, basis: str, charged: int) -> "tuple[bool, bool, float]":
         bad = cfg.admissibility and bool(pass_inadmissibility(fr, start, other, cfg))
-        return fr.refine_failed, bad, frame_bic(fr, cfg, basis)
+        return fr.refine_failed, bad, frame_bic(fr, cfg, basis, charged)
 
     def loses_validity(old: FrameRietveldResult, new: FrameRietveldResult) -> bool:
         """元の fit が通っていた妥当性 (結合距離はゲートが ON のとき) を、磨き直しで失うか。"""
@@ -85,7 +85,10 @@ def equalize_fewer_phase_side(
             )
         new = _frame_result(res, frames[j], j, names, charge_constraint, warn_sink)
         basis = bic_basis((old, new), cfg)
-        adopted = rank(new, basis) < rank(old, basis) and not loses_validity(old, new)
+        # 選択では共通の変数を多い方にそろえて罰する (`charged_params`)。ここでも同じ数を課し、段の revert で
+        #   変数が減っただけの χ² の悪い解を採らない (採ると足した相に有利になる)
+        charged = max(int(old.n_params), int(new.n_params))
+        adopted = rank(new, basis, charged) < rank(old, basis, charged) and not loses_validity(old, new)
         drop = _chi2(old) - _chi2(new) if old.n_params > 0 and new.n_params > 0 else math.nan
         records.append({
             "frame": j, "direction": direction, "adopted": adopted,

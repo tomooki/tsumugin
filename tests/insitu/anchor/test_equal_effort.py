@@ -190,6 +190,30 @@ def test_repolish_that_loses_validity_is_not_adopted(gate, monkeypatch):
     assert [e["adopted"] for e in p["equalized"]] == [False, False]
 
 
+def test_repolish_with_fewer_variables_but_worse_chi2_is_not_adopted():
+    """段の revert で変数が減っただけの解は、選択で共通の数にそろえると χ² の悪さだけが残る。"""
+    def runner(frame, phases, cells):
+        if len(phases) == 2:
+            return _res(180.0, 18, {"alpha": 5.1, "delta": 7.0})
+        if cells and cells["alpha"][0] == 5.1:
+            return _res(205.0, 13, {"alpha": 5.1})
+        return _res(200.0, 15, {"alpha": 5.0})
+    assert [e["adopted"] for e in _choice(_run(runner))["equalized"]] == [False, False]
+
+
+@pytest.mark.parametrize("chi2_two, warned", [(160.0, True), (100.0, False)])
+def test_choice_that_hinges_on_the_shared_stage_difference_is_warned(chi2_two, warned):
+    """1 相側だけ共通の段が revert されたとき、χ² の差が無関係な段の効果かもしれない → 断定させない。"""
+    def runner(frame, phases, cells):
+        return _res(200.0, 13, {"alpha": 5.0}) if len(phases) == 1 else _res(
+            chi2_two, 24, {"alpha": 5.0, "delta": 7.0})
+    res = _run(runner)
+    d = _choice(res)["delta_bic"][0]
+    assert d["refined"] == pytest.approx(chi2_two - 200.0 + 2 * math.log(N_OBS))
+    assert d["refined_uncorrected"] == pytest.approx(chi2_two - 200.0 + 11 * math.log(N_OBS))
+    assert any("refined_uncorrected" in w for w in res.warnings) is warned
+
+
 def _under_refined(calls):
     """alpha 単相は出発格子が悪い (5.0) と χ²=200、多相解の格子 (5.1) から出ると 165 に届く。"""
     def runner(frame, phases, cells):
@@ -286,7 +310,7 @@ def test_tool_returns_both_delta_bics_and_the_repolish_record():
         save_gpx=False)
     (c,) = out["crossovers"]
     assert c["bic_basis"] == "refined"
-    assert {"frame", "refined", "fixed", "n_params_forward", "n_params_backward",
+    assert {"frame", "refined", "fixed", "refined_uncorrected", "n_params_forward", "n_params_backward",
             "n_charged_forward", "n_charged_backward"} == set(c["delta_bic"][0])
     assert [e["frame"] for e in c["equalized"]] == [1, 2]
     assert out["frames"][1]["n_params"] == 11

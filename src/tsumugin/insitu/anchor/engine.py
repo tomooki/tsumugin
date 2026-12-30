@@ -300,6 +300,17 @@ def _run_anchored_sequential(
                 f"bic_params={cfg.bic_params!r} ですが、精密化した変数の数 (n_params か phase_n_params) が分からない fit があるため"
                 " 固定母数で相集合を選びました (#262) — 少数相の検出が鈍くなります"
             )
+        split = [
+            d["frame"] for d in choice.delta_bic
+            if choice.bic_basis == "refined" and d["refined"] is not None
+            and (d["refined"] < 0) != (d["refined_uncorrected"] < 0)
+        ]
+        if split:
+            warnings.append(
+                f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: フレーム {split} は、前方と後方で"
+                "受理された段が違い、共通の変数の数え方で相の採否が変わります (#262) — 相の有無を断定せず、"
+                "delta_bic の refined と refined_uncorrected を並べて報告してください"
+            )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い
         if choice.bond_gate == "moved":
             warnings.append(

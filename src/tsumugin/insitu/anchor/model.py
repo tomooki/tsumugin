@@ -276,9 +276,11 @@ class CrossoverChoice:
     :param bic_basis: bic の母数に実際に使った数え方 (#262; ``"refined"`` / ``"fixed"``)。
         bic で比べていない区間 (``rwp_per_frame``) と空の区間では ``""``。
     :param delta_bic: 異相集合の区間のフレームごとの ΔBIC = **後方 − 前方** (負 = 後方が良い)。
-        ``{"frame", "refined", "fixed", "n_params_forward", "n_params_backward", "n_charged_forward",
+        ``{"frame", "refined", "fixed", "refined_uncorrected", "n_params_forward", "n_params_backward", "n_charged_forward",
         "n_charged_backward"}`` の列。``n_params_*`` = 実際の変数の数、``n_charged_*`` = 罰に使った数
-        (共通の変数の数をそろえた後; `select.charged_params`)。選択に使わなかった数え方の値も残す。片側の失敗・母数の不明で差が定まらないものは ``None``。
+        (共通の変数の数をそろえた後; `select.charged_params`)。``refined_uncorrected`` =
+        実際の数のまま罰した差 (``refined`` と符号が違えば、採否が片側だけの段の revert に依る)。選択に使わなかった
+        数え方の値も残す。片側の失敗・母数の不明で差が定まらないものは ``None``。
     """
 
     crossover_frame: int | None

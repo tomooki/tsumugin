@@ -127,7 +127,7 @@ def _delta_bic(
     charged = charged_params(f, b)
     cf, cb = charged or (int(f.n_params), int(b.n_params))
 
-    def diff(basis: str) -> "float | None":
+    def diff(basis: str, cf: int = cf, cb: int = cb) -> "float | None":
         value = frame_bic(b, cfg, basis, cb) - frame_bic(f, cfg, basis, cf)
         return value if math.isfinite(value) else None
 
@@ -135,6 +135,8 @@ def _delta_bic(
     return {
         "frame": f.frame_index, "refined": diff("refined") if known else None,
         "fixed": diff("fixed"),
+        # 共通の変数の数をそろえない差。refined と符号が違えば、採否が段の受理の差に依っている
+        "refined_uncorrected": diff("refined", 0, 0) if known else None,
         "n_params_forward": int(f.n_params), "n_params_backward": int(b.n_params),
         "n_charged_forward": cf, "n_charged_backward": cb,
     }
