@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TextIO
 
 from ..errors import MCPUnavailableError
-from .tools import MCP_TOOLS, AnalysisSession
+from .tools import MCP_TOOLS, SESSION_TRANSITIONS, AnalysisSession
 
 if TYPE_CHECKING:  # 【型のみ参照】: 実行時 import を避けコア依存 (numpy のみ) を汚染しない 🔵 REQ-403
     pass
@@ -67,7 +67,8 @@ def create_mcp_server(session: AnalysisSession) -> object:
     【配線】: ``MCP_TOOLS`` を単一情報源に、低レベル ``mcp.server.Server`` の ``list_tools`` /
       ``call_tool`` ハンドラへ MCP ツール群を登録する。各ツールは第 1 引数 ``session`` を束縛して
       呼び出され、素の型 dict 応答を JSON テキストコンテンツとして返す。
-    【非破壊】: session を書き換えず、ツール実処理へ委譲するのみ (2 層分離, D7)。
+    【非破壊】: 渡された session は書き換えない (2 層分離, D7)。``submit_analysis`` の結果は、
+      ``SESSION_TRANSITIONS`` が返す新しい session をサーバ内で持ち替えて後続のツールへ渡す。
     🔵 信頼性レベル: シグネチャ・MCP ツール群配線は interfaces.py mcp/server 節 / REQ-021 に確定。
 
     Args:
@@ -87,6 +88,7 @@ def create_mcp_server(session: AnalysisSession) -> object:
     from mcp.server import Server
 
     server: Any = Server("tsumugin")
+    current = session
 
     # 【ツール記述子】: MCP_TOOLS の**全**ツールを list_tools で公開する。内訳は MCP_TOOLS 側が
     #   単一情報源 (M4 8 + M6 2 + M8 実構造 3 + M9 逐次 3 + M8-③ MEM 3 + operando 診断 4 = 23)。
@@ -112,6 +114,7 @@ def create_mcp_server(session: AnalysisSession) -> object:
         #   正常経路と同じ TextContent(JSON) 形で {"error", "error_type"} dict へ縮退する
         #   (CLAUDE.md 不変条件「② ツールは例外を送出しない」)。json.dumps(allow_nan=False) が
         #   NaN/inf 混入時に送出する ValueError もここで同様に縮退する 🔵
+        nonlocal current
         try:
             # 【配線】: 名前から実処理関数を引き当て、session を束縛して委譲する 🔵 REQ-021
             fn = MCP_TOOLS.get(name)
@@ -124,12 +127,17 @@ def create_mcp_server(session: AnalysisSession) -> object:
             import inspect
 
             params = list(inspect.signature(fn).parameters)  # type: ignore[arg-type]
-            if params and params[0] == "session":
-                result = fn(session, **kwargs)  # type: ignore[operator]
+            advanced = current
+            if name in SESSION_TRANSITIONS:
+                result, advanced = SESSION_TRANSITIONS[name](current, **kwargs)
+            elif params and params[0] == "session":
+                result = fn(current, **kwargs)  # type: ignore[operator]
             else:
                 result = fn(**kwargs)  # type: ignore[operator]
             # 【応答整形】: 素の型 dict を JSON テキストコンテンツで返す (SDK が転送) 🔵
             text = json.dumps(result, allow_nan=False)
+            # 応答を返せたときだけ持ち替える (失敗した投入で前の結果を失わない)
+            current = advanced
         except Exception as exc:  # 【境界縮退】: 例外は他の error dict と同型で返す 🔵
             text = json.dumps({"error": str(exc), "error_type": type(exc).__name__})
         return [mcp_types.TextContent(type="text", text=text)]

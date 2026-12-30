@@ -92,3 +92,15 @@ def test_command_references_skill():
     text = _COMMAND.read_text(encoding="utf-8")
     assert "hypothesis-search" in text
     assert "submit_analysis" in text
+
+
+def test_skill_submission_example_is_accepted_by_the_tool():
+    """手順 1 の JSON 例が ② の変換をそのまま通ること (書き方の指示が実装とずれない)。"""
+    import json
+
+    from tsumugin.mcp._session_spec import candidate_sets_from_spec
+
+    section = _skill_text().split("### 1. ")[1].split("### 2. ")[0]
+    example = json.loads(section.split("```json")[1].split("```")[0])
+    sets = candidate_sets_from_spec(example)
+    assert all(p.structure_ref for phases in sets for p in phases)
