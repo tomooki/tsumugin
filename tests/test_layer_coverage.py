@@ -1759,6 +1759,9 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
         "新相受理に要する**相対** Rwp 改善 (0.01=1%)。Rwp 基準であり相分率と比較しない "
         "(分率の下限は frac_min の方であり、そちらは Scale 基準)",
     ),
+    "phase_id.significance_acceptance": (
+        BASIS_FREE, "受理に残差の有意性も要求するか (bool)。残差の χ² の話であり相分率と比較しない"
+    ),
     "phase_id.require_validity": (
         BASIS_FREE, "受理に全相の物理妥当性を要求するか (bool)。妥当性ゲートであり相分率ではない"
     ),

@@ -18,7 +18,8 @@ argument-hint: <frame-files...> --initial <structure-file> [--elements Ca,Te,O]
    を既定にする (skill 手順3′; 相数を Rwp でなく bic で抑制し偽相の全域拡散を防ぐ)。
 5. MCP ツール `sequential_rietveld`/`anchored_sequential` を駆動し、フレーム別 Rwp/格子/相分率・
    変化点・自動出現相を得る。
-6. 系列途中で出現する新相は受理基準 (相分率有意 ∧ Rwp 改善 ∧ 妥当性) で自動追加されるが、
+6. 系列途中で出現する新相は受理基準 (相分率有意 ∧ Rwp 改善 ∧ 妥当性) で自動追加される
+   (根拠は `appearances[].evidence.acceptance`・棄却も含む全候補は `phase_trials`) が、
    化学的妥当性を確認し、疑わしければユーザーに承認を求める。自動追加が起きず未指数ピークが残る
    変化点は `identify_and_add_phase` で候補を探し、承認の上で相を足して再実行する。
 7. **必須・飛ばしてよい手順ではない** `check_phase_set` で相集合の完全性を疑う (skill 手順5)。

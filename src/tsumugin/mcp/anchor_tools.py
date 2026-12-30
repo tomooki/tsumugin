@@ -301,6 +301,8 @@ def anchored_sequential(
         charge_constraint=cc_cfg, gpx_dir=gpx_dir, save_gpx=save_gpx,
     )
     out = seq_result_to_dict(result)
+    # 本経路は候補を試行しない。空の列を返すと「候補が無かった」と読めるので欄ごと出さない。
+    del out["phase_trials"]
     anchors, crossovers = _anchor_summary(ledger)
     _attach_ab_checks(anchors, ledger)
     out["anchors"] = anchors

@@ -200,6 +200,11 @@ class PhaseIdConfig:
         (③ 化学ガード)。相転移は骨格元素を保存するため、元素部分集合の単純相 (元素 Ca・O₂・CaO 等) が
         少数相パターンに偶然マッチし上位化するのを防ぐ (実測: Ca-Te-O 三元限定で delta が frame90 #33→#1)。
         既定 True。副生成物 (二元分解相等) を許すなら False。
+    :param significance_acceptance: 受理に、残差の**自己相関を考慮した有意性** (`insitu.acceptance`) も
+        要求するか (既定 False)。固定の低下幅は旧相が合っていないフレームで偽相も通す (実測 CaTeO3 180:
+        CaO 8.6%・Ca3TeO6 18.7%) が、有意性はそれらを棄却する一方で**真の少数相も落とす** (実測
+        CuCr₂O₄ 系列の CuO)。既定では判定に使わず、測った値だけを `evidence["acceptance"]` と
+        `SequentialRietveldResult.phase_trials` に残す。
     :param snr_trigger: 残差 S/N トリガの閾値 (2相目追加判定)。既存相 fit の残差に、計数統計ノイズを
         超える未説明ピーク (S/N ≥ 本値) があれば新相探索を発火する。恣意的な Rwp 比でなくノイズ基準で
         「本物の未説明反射」を検出する (F 検定同型)。既定 20.0 (0 で無効)。**注意: この閾値は既知相の
@@ -213,9 +218,11 @@ class PhaseIdConfig:
     :param bic_acceptance: 単一フレームの新相受理を **bic モデル選択** で判定するか (**既定 False**)。
         `bic = gof²·(n_obs−n_params) + n_params·ln(n_obs)`, n_params = base + per_phase·相数、trial_bic <
         base_bic で採用。**ベンチマーク結論 (Issue #23 層1)**: 粉末パターンは n_obs~数千と大きく、相追加の
-        パラメータ罰 (~91) が chi2 改善スケール (~数百〜千) に対し微小なため、bic は forward-pass では
+        パラメータ罰 (~91) が chi2 改善スケール (~数百〜千) に対し微小なため、この (点数をそのまま使う) bic は
+        forward-pass では
         `min_rwp_gain` より**寛容**で偽相 (大分率で Rwp を下げる Ca3TeO6 等) も採ってしまい過剰適合ガードに
-        ならない。よって forward-pass は既定で相対 Rwp を用いる。bic の実効は**相集合が違う区間比較**
+        ならない。よって forward-pass は既定で相対 Rwp を用いる (`significance_acceptance` と両方 True なら
+        本フラグが優先)。bic の実効は**相集合が違う区間比較**
         (M10 anchor crossover, パラメータ罰がフレーム跨ぎで累積) にあり、そこでは既定 on。小 n_obs や
         原理的判定が要る時のみ本フラグを True。frac/セル/妥当性ガードは両方式で共通。
     :param bic_base_params: bic の非相パラメータ数 (背景/プロファイル/ゼロ等)。
@@ -267,6 +274,7 @@ class PhaseIdConfig:
     bic_per_phase_params: int = 12
     warm_start_known_phases: bool = True
     min_identify_score: "float | None" = 0.0
+    significance_acceptance: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> "PhaseIdConfig":
@@ -539,7 +547,8 @@ class PhaseAppearance:
     :param source: 供給元 ("materials_project"/"user_cif"/...)
     :param rwp_before: 相追加前の Rwp
     :param rwp_after: 相追加後の Rwp
-    :param evidence: 同定根拠 (dara_score・未指数説明数など)
+    :param evidence: 同定根拠 (dara_score・未指数説明数など) と受理の根拠 (``acceptance``:
+        `engine._judge_new_phase` の dict)
     """
 
     phase_name: str
@@ -569,6 +578,8 @@ class SequentialRietveldResult:
         ``manifest.jsonl`` が役割/Rwp 付きの索引になる (2026-08-20 規定)。
         全フレームが失敗しても**どこに書こうとしたか**は分かるよう、フレームからの
         導出でなく系列が直接持つ。
+    :param phase_trials: 新相の試行の全件 (**棄却も含む**; 台帳 ``m9_phaseid_trial`` と同じ dict)。
+        受理の判定と根拠は各件の ``acceptance`` (`engine._judge_new_phase`)
     """
 
     frames: tuple[FrameRietveldResult, ...]
@@ -577,6 +588,7 @@ class SequentialRietveldResult:
     warnings: tuple[str, ...] = ()
     ledger: object | None = None
     gpx_dir: str = ""
+    phase_trials: tuple[Mapping[str, object], ...] = ()
 
     def axis_values(self) -> tuple[float | None, ...]:
         """全フレームの軸値。"""

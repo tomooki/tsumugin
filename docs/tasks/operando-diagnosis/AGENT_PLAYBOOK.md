@@ -141,6 +141,7 @@ phase_id={"elements": ["K", "Mn", "Fe", "C", "N"],
 | `require_full_element_system` | `true` | 全元素系に限定する化学ガード。副生成物を許すときだけ `false` |
 | `require_validity` | `false` | 転移域では旧相のセル急変で新相を巻き添えに弾くため既定 off |
 | `min_rwp_gain` | 0.01 | 受理に要する**相対** Rwp 改善。junk が通るなら上げる |
+| `significance_acceptance` | `false` | 残差の自己相関を考慮した有意性も要求する。偽相を止めるが**真の少数相も落とす**。既定でも `appearances[].evidence.acceptance` / `phase_trials[].acceptance` に値は返るので、受理なのに `significant=false` の相を疑う |
 | `snr_trigger` | 20.0 | 探索発火の残差 S/N。**データセット固有** (常時発火するなら上げる・0 で無効) |
 | `max_new_phases` | 0 (無制限) | 想定相数が既知で探索を打ち切りたいときだけ |
 | `warm_start_known_phases` | `true` | 現行相を精密化格子で残差から先に減算 (少数新相の検出感度が上がる) |

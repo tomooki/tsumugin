@@ -67,6 +67,8 @@ def test_anchored_sequential_runs_with_anchor_table_and_stub_runner():
     # アンカーは table のフレーム (0, 2) が確定していること
     anchor_frames = {a["frame"] for a in out["anchors"]}
     assert anchor_frames == {0, 2}
+    # 候補を試行しない経路なので、空の列 (=「候補が無かった」) を返さない
+    assert "phase_trials" not in out
 
 
 def test_anchored_sequential_exposes_per_segment_bic_for_phase_count_suppression():

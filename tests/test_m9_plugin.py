@@ -420,6 +420,7 @@ _PHASE_ID_KNOBS_TAUGHT = (
     "require_full_element_system",
     "require_validity",
     "min_rwp_gain",
+    "significance_acceptance",
     "snr_trigger",
     "max_new_phases",
     "warm_start_known_phases",

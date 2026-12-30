@@ -93,7 +93,54 @@ def test_sequential_rietveld_reports_appearance():
     assert ap["phase_name"] == "new_delta"
     assert ap["frame_index"] == 2
     assert ap["evidence"]["dara_score"] == 0.5
+    # 受理の根拠は dict のまま届く (文字列に潰さない)
+    assert ap["evidence"]["acceptance"]["accepted"] is True
+    assert out["phase_trials"][0]["acceptance"] == ap["evidence"]["acceptance"]
     json.dumps(out, allow_nan=False)
+
+
+def test_sequential_rietveld_returns_rejected_trials_with_the_reason():
+    """★棄却された候補も理由と観測値つきで ③ に届く (台帳にしか無いと ③ から見えない)。"""
+    import numpy as np
+
+    x = np.linspace(10.0, 70.0, 3000)
+    noise = np.random.default_rng(0).normal(size=x.size)
+    wave = 6.0 * np.sin(x / 4.0)
+
+    def fit(rwp, cells, fracs, resid):
+        return AutoRietveldResult(
+            stage_results=(), final_rwp=rwp, final_gof=1.0, refined_cells=cells,
+            validity=ValidityReport(passed=True), phase_fractions=fracs,
+            residual_two_theta=tuple(x), residual_intensity=tuple(resid), residual_sigma=(1.0,) * x.size,
+        )
+
+    alpha = {"alpha": (14.8, 6.8, 8.0, 90, 90, 90)}
+
+    def runner(frame, phases, initial_cells):
+        if len(phases) > 1:
+            return fit(19.0, {**alpha, "ghost": (5.0, 5.0, 5.0, 90, 90, 90)},
+                       {"alpha": 0.8, "ghost": 0.2}, noise + 0.95 * wave)
+        return fit(20.0, alpha, {"alpha": 1.0}, noise + wave)
+
+    def finder(frame, elements, exclude, workdir, known_phases=()):
+        return [(PhaseSpec("g.cif", "ghost"), {"source": "mp"})]
+
+    frames = [FrameSpec("f0.xrdml", axis_value=0.0).to_dict()]
+    initial = [PhaseSpec("alpha.cif", "alpha").to_dict()]
+    spec = {"elements": ["Ca"], "snr_trigger": 0.1, "significance_acceptance": True}
+    out = sequential_rietveld(frames, initial, phase_id=spec, runner=runner, phase_finder=finder)
+    assert out["appearances"] == []
+    [trial] = out["phase_trials"]
+    assert trial["candidate"] == "ghost" and trial["acceptance"]["rejected_by"] == ["not_significant"]
+    assert trial["acceptance"]["significance"]["n_effective"] < x.size / 10
+    json.dumps(out, allow_nan=False)
+
+    # 既定 (相対 Rwp だけ) は同じ候補を採るが、「有意でない」という観測値は ③ に届く
+    default = sequential_rietveld(frames, initial, phase_id={**spec, "significance_acceptance": False},
+                                  runner=runner, phase_finder=finder)
+    [ap] = default["appearances"]
+    assert ap["phase_name"] == "ghost"
+    assert ap["evidence"]["acceptance"]["significance"]["significant"] is False
 
 
 # --- Issue #93: JSON 境界から実運用設定 (装置/背景/#80/#82) に到達できるか -----------------------

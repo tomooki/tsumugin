@@ -94,6 +94,8 @@ def run_sequential_rietveld(
 
 **受理基準 (相追加, §1 過剰適合ガード)**: `(1) 新相の相分率 > frac_min` かつ
 `(2) 全体 Rwp が eps 超改善` かつ `(3) validity.passed 維持`。3 条件全てで採用。
+改善の有意性 (残差の自己相関を考慮した ΔBIC) は観測値として結果に載せる
+([phase-acceptance-significance](../phase-acceptance-significance/architecture.md))。
 
 ## 4. 要素2 — 相同定→PhaseSpec ブリッジ (phaseid.py) 【M6 ギャップの解消】
 
