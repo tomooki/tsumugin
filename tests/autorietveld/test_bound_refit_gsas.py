@@ -105,6 +105,8 @@ def test_cell_stopped_by_its_box_is_the_cell_the_rwp_was_computed_with(tmp_path)
     assert not cell_stage.reverted and "bound_hits=1" in cell_stage.note
     assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
     assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
+    assert result.clamped_parameters == ("0::A0", "0::A1")
+    assert result.cell_esd["x"][:2] == (None, None) and result.cell_esd["x"][2] > 0.0
     # 境界のどちら側へ出たかは、回し直した後も丸める前の値から判る
     hit = next(e for e in ledger.entries if e.kind == "m7_stage_bound_hit").payload["hits"][0]
     assert (hit["variable"], hit["side"]) == ("0::A0", "min")
@@ -123,6 +125,15 @@ def test_stages_after_a_size_strain_bound_hit_are_not_all_reverted(tmp_path):
     assert not by_label["size_strain"].reverted
     assert not by_label["uiso"].reverted
     assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
+
+
+def test_a_pinned_size_is_released_again_by_a_later_size_strain_stage(tmp_path):
+    again = RefinementStage("size_strain again", {"size_strain": True}, "")
+    result, ledger = _run(tmp_path, 6.999, (_BG, _CELL, _SIZE_STRAIN, again), None,
+                          broad_instrument=True)
+    clamps = [e.payload["stage"] for e in ledger.entries if e.kind == "m7_stage_size_clamp"]
+    assert clamps == ["size_strain", "size_strain again"]  # 2 回目も Size を実際に動かした
+    assert "0:0:Size;i" in result.clamped_parameters
 
 
 def test_without_a_bound_hit_the_box_changes_nothing(tmp_path):

@@ -66,7 +66,7 @@ description: 粉末回折 (X線/中性子) の全自動 Rietveld 解析を閉ル
 | キー | 中身 |
 |---|---|
 | `publishable_values` | **出版してよい値だけ** `{キー: {value, esd, unit, scope, determinacy}}`。⚠ `scope` が `relative_within_sample` の値 (内部標準の宣言が無い格子) は**同じ試料・同じ測定の中の比・差にだけ**有効 — 絶対値として報告しない。キーは `cell:<相>.a`・`coord:<相>.<原子>.x`・`uiso:<相>.<原子>`・`occupancy:…`・`weight_fraction:<相>.wt`・`microstructure:…`・`profile:hist0.U` |
-| `claims` | 全値の状態。`determinacy` (`exact`/`determined`/`locally_stable`/`esd_only`/`undetermined_esd`/`initial_value_dependent`/`unconverged`)・`provenance` (`refined`/`symmetry`/`input`/`pruned`。**空 `[]` は出自不明** — TOPAS 経路など、最終の共分散が無い)・`checks` (検査ごとに `pass`/`fail`/`unevaluated`)・`gate` (止めている判断要求)・`witnesses` (根拠)・`publishable` |
+| `claims` | 全値の状態。`determinacy` (`exact`/`determined`/`locally_stable`/`esd_only`/`undetermined_esd`/`initial_value_dependent`/`unconverged`)・`provenance` (`refined`/`symmetry`/`input`/`pruned`/`clamped` (上下限に達して境界値で止まった)。**空 `[]` は出自不明** — TOPAS 経路など、最終の共分散が無い)・`checks` (検査ごとに `pass`/`fail`/`unevaluated`)・`gate` (止めている判断要求)・`witnesses` (根拠)・`publishable` |
 | `judgment_requests` | 決まらなかったこと・検査できなかったこと。`blocking`・`blocks` (止めた値)・`trigger`・`evidence`・`default` (既定ポリシー D の回答 = 常に `hold`) |
 | `claims_sidecar` | 精密化済み gpx の隣に書いた `<名前>.claims.json` (gpx の内容ハッシュ付き)。書かなかったときは `claims_sidecar_reason` に理由 |
 
@@ -338,7 +338,9 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   どちらも**境界値で止めた後**の状態の値で、保存 gpx と一致する。境界値は「データが決めた値」では
   ないので、精密化結果として報告せず、箱かモデルのどちらが違うかを先に確かめる。
   validity の警告「変数が上下限に達して凍結された後、残りの N 段がすべて revert された」が出たら、
-  その後の段のパラメータは**出発値のまま** (Rwp には現れない)。占有率などを結果として報告しない。
+  その後の段のパラメータは**出発値のまま** (Rwp には現れない)。止まった変数は出力の `clamped_parameters` にある。占有率などを結果として報告しない。
+- **段の note `lm_retry=N` (GSAS)**: 1 回目の精密化が失敗し、初期 λ を上げた再試行で通った。失敗の理由は台帳
+  `m7_stage_lm_retry` にある。
 - **段の note `size_pinned=N` / `revert_reason: "gate:size_clamp"` (GSAS)**: GSAS は Size を
   `[0.001, 10]` µm へ Rwp を計算した**後で**黙って丸める。engine は丸められた Size を置き直し
   (1/Size が 0 を跨いだ = 分解能に埋もれた大結晶 → 10 µm) て凍結し、同じ段を回し直す。

@@ -85,6 +85,16 @@ def test_a_pruned_variable_is_undetermined():
     assert c.determinacy is Determinacy.UNDETERMINED_ESD
 
 
+def test_a_value_stopped_at_its_bound_is_neither_input_nor_refined():
+    claims = base_claims(_result(
+        clamped_parameters=("0::A0",), cell_esd={"P": (None, 0.001, 0.001, 0.0, 0.0, 0.0)},
+    ))
+    assert claims["cell:P.a"].provenance == {"clamped"}
+    assert claims["cell:P.a"].determinacy is Determinacy.UNDETERMINED_ESD
+    assert claims["cell:P.a"].publishable is False
+    assert claims["cell:P.alpha"].provenance == {"symmetry"}
+
+
 def test_an_esd_as_large_as_the_value_is_undetermined():
     """Uiso O1 は esd 0.03 ≥ 値 0.02 — 決まっていない (`undetermined_parameters` を頼んでいなくても)。"""
     claims = base_claims(_result())

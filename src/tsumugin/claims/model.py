@@ -126,7 +126,7 @@ def required_checks_for(param_class: str) -> frozenset[str]:
 
 
 #: 出自の語彙。`declared:<id>` と `policy_default:<版>` は id/版付きでのみ許す。
-_PROVENANCE_ATOMS = frozenset({"refined", "input", "symmetry", "origin_fix", "pruned"})
+_PROVENANCE_ATOMS = frozenset({"refined", "input", "symmetry", "origin_fix", "pruned", "clamped"})
 _PROVENANCE_PREFIXES = ("declared:", "policy_default:")
 #: これらのどれかを含まない値は出版しない (入力値・出自不明)。
 _PUBLISHABLE_ORIGINS = frozenset({"refined", "symmetry", "origin_fix"})

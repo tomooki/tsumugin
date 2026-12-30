@@ -106,11 +106,11 @@ def test_repinned_size_stays_inside_a_user_box(monkeypatch):
     assert gpx.ph.data["Histograms"]["PWDR a"]["Size"][1][0] == 2.0
 
 
-def test_unpinnable_size_is_an_error_unless_the_caller_takes_the_log(monkeypatch):
+def test_unpinnable_size_is_an_error_unless_the_caller_handles_it(monkeypatch):
     bad = (5.0, {"7:0:Size;i": -5.0}, [])  # 相 7 は無い
     calls = _script(monkeypatch, [bad, bad])
     log = eng._ClampLog()
-    eng._refine_once(_Gpx(), None, log)
+    eng._refine_once(_Gpx(), None, log, strict=False)
     assert [c.variable for c in log.unresolved] == ["7:0:Size;i"]
     with pytest.raises(eng.RefinementFailedError, match="7:0:Size;i"):
         eng._refine_once(_Gpx())
@@ -131,3 +131,53 @@ def test_unpinnable_size_is_an_error_unless_the_caller_takes_the_log(monkeypatch
 )
 def test_reverted_after_clamp(reverted, clamped, expected):
     assert reverted_after_clamp(reverted, clamped) == expected
+
+
+def test_a_successful_lm_retry_is_recorded(monkeypatch):
+    outcomes = [eng.RefinementFailedError("index -1 is out of bounds"), None]
+
+    def attempt(gpx, dlg):
+        out = outcomes.pop(0)
+        if out is not None:
+            raise out
+
+    monkeypatch.setattr(eng, "_refine_attempt", attempt)
+    log = eng._ClampLog()
+    eng._refine_once(_Gpx(), None, log)
+    assert log.retries == ["index -1 is out of bounds"]
+    assert log.notes() == ["lm_retry=1"]
+
+
+def test_a_retry_that_gsas_aborted_is_a_failure(monkeypatch):
+    calls = []
+
+    def attempt(gpx, dlg):
+        calls.append(1)
+        if len(calls) == 1:
+            raise eng.RefinementFailedError("first boom")
+        gpx.data["Covariance"]["data"] = {"Rvals": {"Rwp": 9.0, "Aborted": True}}
+
+    monkeypatch.setattr(eng, "_refine_attempt", attempt)
+    with pytest.raises(eng.RefinementFailedError, match="中断"):
+        eng._refine_once(_Gpx())
+
+
+def test_only_the_pinned_sizes_are_released_again():
+    gpx = _Gpx()
+    gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": [_SIZE, "0::A0"]}
+    eng._release_pinned_sizes(gpx, {_SIZE})
+    assert gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"] == ["0::A0"]
+
+
+def test_a_length_stopped_by_its_box_is_not_reported_as_fixed_by_symmetry(monkeypatch):
+    class P:
+        id, name = 0, "x"
+
+    monkeypatch.setattr(
+        eng, "_cell_esd_from_covariance", lambda ph: (0.0, 0.0, 0.002, 0.0, 0.0, 0.0)
+    )
+    hexagonal = {"x": (0.0,) * 6}  # GSAS は A 項が 1 つ欠けると全軸を 0.0 にする
+    esd, terms = eng._mark_clamped_lengths([P()], hexagonal, {"0::A0"})
+    assert esd == {"x": (None, None, 0.002, 0.0, 0.0, 0.0)}
+    assert terms == {"0::A0", "0::A1"}
+    assert eng._mark_clamped_lengths([P()], hexagonal, {"1::A0"}) == (hexagonal, set())

@@ -1462,6 +1462,9 @@ class AutoRietveldResult:
     # この結果の fit で**凍結されていた**変数 (救済凍結 + 毎段プルーニング + 最終研磨の総和)。
     #   出版値がどの母数集合の上に載っているかを示す (空 = 何も凍結していない)。
     frozen_parameters: tuple[str, ...] = ()
+    # 上下限の外へ出たので**境界値 (Size は置き直した値) で止めた**変数。値はデータが決めたものでは
+    #   ないので、精密化結果や入力値と区別する (`claims` の出自 ``clamped``)。空 = 境界に達していない。
+    clamped_parameters: tuple[str, ...] = ()
     # 最終研磨 (opt-in) の記録。None = 研磨を要求していない。`FinalPolish` 参照。
     final_polish: "FinalPolish | None" = None
     # 拘束の χ² 寄与 (``Rvals['RestraintSum']`` = pSum) の最終値。拘束が「どれだけ引いているか」を

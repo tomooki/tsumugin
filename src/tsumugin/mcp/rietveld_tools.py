@@ -304,6 +304,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         # この結果の fit で凍結されていた変数 (救済 + 毎段プルーニング + 最終研磨)。
         #   出版値がどの母数集合の上に載っているかを ③ が読める唯一の窓。
         "frozen_parameters": list(result.frozen_parameters),
+        # 上下限に達して境界値で止まった変数。値を精密化結果として報告しない。
+        "clamped_parameters": list(result.clamped_parameters),
         # 最終研磨 (opt-in) の記録。null = 研磨していない。非 null かつ ``applied`` なら
         #   **final_rwp は一部の変数を凍結した fit の値**である (黙って意味を変えない)。
         "final_polish": result.final_polish.to_dict() if result.final_polish else None,

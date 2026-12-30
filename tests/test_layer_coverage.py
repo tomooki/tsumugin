@@ -732,6 +732,7 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     "undetermined_parameters": ("undetermined_parameters", ""),
     "undetermined_exempt": ("undetermined_exempt", ""),
     "frozen_parameters": ("frozen_parameters", ""),
+    "clamped_parameters": ("clamped_parameters", ""),
     "final_polish": ("final_polish", ""),
     "coord_jitter_moved": (
         UNEXPOSED,

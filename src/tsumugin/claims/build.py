@@ -14,6 +14,7 @@ engine が作る `claim_variables`。esd の三状態だけでは「未解放・
 | 対称性で厳密に決まる (格子・分率の esd が 0.0 / 座標の自由度 0) | symmetry | exact |
 | 共分散か変数対応が無い | (空) — `provenance_known` が unevaluated | esd_only |
 | 依存変数が剪定で凍結された (`frozen_parameters`) | pruned | undetermined_esd |
+| 依存変数が上下限に達して境界値で止まった (`clamped_parameters`) | clamped | undetermined_esd |
 | 依存変数が varyList にも従属にも無い (解放しなかった・revert) | input | esd_only (出版はしない) |
 | `undetermined_parameters` に名がある / esd ≥ \\|値\\| (Uiso・占有率・分率・微細構造) | refined | undetermined_esd |
 | それ以外で精密化した | refined | esd_only (最終段が非収束なら unconverged) |
@@ -33,7 +34,9 @@ __all__ = ["CLAIMS_VERSION", "base_claims", "with_convergence", "with_probe"]
 #: claims の写像規則の版 (② の出力・sidecar に記録する)。
 # 1B/1: 入力値を昇格しない・`locally_stable` (初期値プローブ)・座標の証人は動かした座標だけ・
 #   テンプレートの判断要求と `declared:*` の出自 (fit-then-judge P1-1B)。
-CLAIMS_VERSION = "fit-then-judge/1B/3"  # /2: 出自の違いだけでは初期値依存にしない・/3: 明らかに悪い開始点を比較から外す (P1.5)
+# /2: 出自の違いだけでは初期値依存にしない・/3: 明らかに悪い開始点を比較から外す (P1.5)・
+# /4: 上下限で止まった値の出自 `clamped` (#263)。凍結済みの manifest (v1.7 まで) は /3 で採ったもの。
+CLAIMS_VERSION = "fit-then-judge/1B/4"
 
 _CELL_AXES = ("a", "b", "c", "alpha", "beta", "gamma")
 #: esd ≥ |値| を「決まっていない」とする種類 (格子・座標・プロファイルは値の原点が任意なので除く)。
@@ -57,6 +60,7 @@ class _Origins:
         self.variables: Mapping[str, tuple[str, ...]] = result.claim_variables or {}
         self.refined = frozenset(cov.vary_list) | frozenset(cov.dependent) if cov else frozenset()
         self.frozen = frozenset(result.frozen_parameters)
+        self.clamped = frozenset(result.clamped_parameters)
         self.undetermined = frozenset(w.name for w in result.undetermined_parameters)
         stages = result.stage_results
         self.converged = bool(stages[-1].converged) if stages else False
@@ -73,6 +77,8 @@ class _Origins:
         names = frozenset(self.variables.get(key, ()))
         if names & self.frozen:
             return frozenset({"pruned"}), Determinacy.UNDETERMINED_ESD
+        if names & self.clamped:
+            return frozenset({"clamped"}), Determinacy.UNDETERMINED_ESD
         if not names & self.refined:
             return frozenset({"input"}), Determinacy.ESD_ONLY
         det = Determinacy.ESD_ONLY
