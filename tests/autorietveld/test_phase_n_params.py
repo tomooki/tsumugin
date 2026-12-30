@@ -45,8 +45,12 @@ def test_constraint_on_unreleased_occupancies_adds_nothing():
 
 
 def test_counts_the_variables_that_stopped_at_a_bound_by_phase():
-    assert _phase_n_clamped_map(PHASES, {"1:0:Size;i", "1::A0", "1:0:Scale", ":0:Shift"}) == {
-        "A": 0, "B": 2}
+    stopped = {"1:0:Size;i", "1::A0", "1:0:Scale", ":0:Shift"}
+    gpx = _gpx(["0::A0"], start=["0::A0", *stopped])
+    assert _phase_n_clamped_map(gpx, PHASES, stopped) == {"A": 0, "B": 2}
+    # 後の段でフラグを下ろした Size は、止まっていない変数と同じく数えない
+    gpx = _gpx(["0::A0"], start=["0::A0", "1::A0"])
+    assert _phase_n_clamped_map(gpx, PHASES, stopped) == {"A": 0, "B": 1}
 
 
 def test_missing_covariance_is_unknown_not_zero():

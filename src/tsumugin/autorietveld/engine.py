@@ -2624,12 +2624,19 @@ def _phase_n_params_map(gpx, g2phases) -> dict[str, int]:
     return out
 
 
-def _phase_n_clamped_map(g2phases, stopped: "Iterable[str]") -> dict[str, int]:
+def _phase_n_clamped_map(gpx, g2phases, stopped: "Iterable[str]") -> dict[str, int]:
     """相名 → 上下限で止まって varyList から外れた、その相の変数の数 (`_phase_n_params_map` の残り)。
 
     :param stopped: 自分が境界に当たった変数だけ (拘束で一緒に止まった相手は独立な変数ではないので渡さない)
+
+    最後の精密化で解放フラグが立っていたもの (``varyListStart``; 凍結を除く前の並び) だけを数える。後の段が
+    フラグごと下ろした変数は、止まっていなくても `_phase_n_params_map` に入らないので、同じ扱いにする。
     """
-    owners = [v.split(":")[0] for v in stopped if not v.endswith(":Scale")]
+    try:
+        released = {str(v) for v in gpx.data["Covariance"]["data"]["varyListStart"]}
+    except Exception:  # noqa: BLE001 — 共分散が無ければ相ごとの数も空で、罰の計算に使われない
+        return {}
+    owners = [v.split(":")[0] for v in released.intersection(stopped) if not v.endswith(":Scale")]
     return {ph.name: owners.count(str(ph.id)) for ph in g2phases}
 
 
@@ -4146,7 +4153,7 @@ def run_auto_rietveld(
         # 出版用の不確かさ: 格子 esd と GSAS 自身が算出した重量分率 (±esd)。共分散が無ければ空へ縮退。
         # 改めて解放した Size は落とし、拘束で一緒に止まった占有率は足す。
         clamped_vars &= _frozen_variables(gpx)
-        phase_n_clamped = _phase_n_clamped_map(g2phases, clamped_vars)
+        phase_n_clamped = _phase_n_clamped_map(gpx, g2phases, clamped_vars)
         clamped_vars |= set(held_occupancy_esd)
         cell_esd = _cell_esd_map(g2phases)
         cell_esd, clamped_terms = _mark_clamped_lengths(g2phases, cell_esd, clamped_vars)
