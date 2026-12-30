@@ -3,7 +3,7 @@
 前方/後方パスは別のアンカーから出発するので、少ない相数の解が多い側より浅い極小に残ることがある。
 その差は相の有無と無関係なのに ΔBIC に混ざり、新相に有利に働く。そこで区間の相集合が包含関係に
 あるとき、争点の各フレームで**多相解の終状態から余分な相を外したもの**を出発点に少数相を磨き直し、
-同じ相集合の中で良くなったときだけ差し替える。
+同じ相集合の中で良くなったときだけ差し替える (物理妥当性や結合距離の合格を失う解は採らない)。
 
 runner が受け取る出発値は格子と相分率だけで、残り (背景・プロファイル・原子) は両パスとも毎フレーム
 同じ初期値から始まる。よってパス間で違っていた出発値は、この 2 つでそろう。warm-start の連鎖
@@ -23,7 +23,7 @@ from .admissibility import pass_inadmissibility
 from .extract import AnchorRunner
 from .model import AnchorConfig, Segment, SegmentPass
 from .segment import _frame_result, _seg_label
-from .select import bic_basis, frame_bic
+from .select import bic_basis, bond_valid, frame_bic
 
 __all__ = ["equalize_fewer_phase_side"]
 
@@ -62,6 +62,15 @@ def equalize_fewer_phase_side(
         bad = cfg.admissibility and bool(pass_inadmissibility(fr, start, other, cfg))
         return fr.refine_failed, bad, frame_bic(fr, cfg, basis)
 
+    def loses_validity(old: FrameRietveldResult, new: FrameRietveldResult) -> bool:
+        """元の fit が通っていた妥当性 (結合距離はゲートが ON のとき) を、磨き直しで失うか。"""
+        if old.refine_failed:
+            return False
+        if old.validity_passed and not new.validity_passed:
+            return True
+        return cfg.require_bond_validity and not bond_valid(new, start.phase_specs, cfg) and (
+            bond_valid(old, start.phase_specs, cfg))
+
     for j in sorted(seg.frame_indices):
         old, rich = results.get(j), many.results.get(j)
         if old is None or rich is None or rich.refine_failed:
@@ -76,7 +85,7 @@ def equalize_fewer_phase_side(
             )
         new = _frame_result(res, frames[j], j, names, charge_constraint, warn_sink)
         basis = bic_basis((old, new), cfg)
-        adopted = rank(new, basis) < rank(old, basis)
+        adopted = rank(new, basis) < rank(old, basis) and not loses_validity(old, new)
         drop = _chi2(old) - _chi2(new) if old.n_params > 0 and new.n_params > 0 else math.nan
         records.append({
             "frame": j, "direction": direction, "adopted": adopted,

@@ -297,7 +297,7 @@ def _run_anchored_sequential(
         if choice.delta_bic and choice.bic_basis != cfg.bic_params:
             warnings.append(
                 f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: "
-                f"bic_params={cfg.bic_params!r} ですが、精密化した変数の数が分からない fit があるため"
+                f"bic_params={cfg.bic_params!r} ですが、精密化した変数の数 (n_params か phase_n_params) が分からない fit があるため"
                 " 固定母数で相集合を選びました (#262) — 少数相の検出が鈍くなります"
             )
         # FR-335: 結合ゲートが経路を動かした/動かせなかったことは ③ に見えないと意味が無い

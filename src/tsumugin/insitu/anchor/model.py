@@ -52,7 +52,7 @@ class AnchorConfig:
         ``base_params + per_phase_params·相数``。**どちらで選んでも両方の ΔBIC が台帳に残る**。
     :param equalize_starts: 相集合が包含関係にある区間で、比較の前に**少ない相数の側を、多い側の解
         (格子と相分率) から余分な相を外して磨き直す**か (#262; 既定 True)。同じ相集合の中で bic が
-        下がったときだけ差し替える。争点のフレームごとに精密化が 1 回増える。
+        下がり、妥当性の合格を失わないときだけ差し替える。争点のフレームごとに精密化が 1 回増える。
     :param base_params: bic の n_params 推定のベース (背景/プロファイル/ゼロ等の非相パラメータ)。
     :param per_phase_params: bic の n_params 推定の 1 相あたりパラメータ数 (scale+格子+プロファイル概算)。
     :param require_bond_validity: crossover 選定に結合距離/配位数の妥当性を課すか (pymatgen 不在は自動 skip)。

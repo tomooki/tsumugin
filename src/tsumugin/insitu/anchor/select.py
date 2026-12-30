@@ -41,7 +41,7 @@ if TYPE_CHECKING:  # 型注釈専用 — 実行時 import は遅延させ numpy-
 
     BondChecker = Callable[..., "ValidityReport"]
 
-__all__ = ["bic_basis", "frame_bic", "select_crossover", "assemble_path"]
+__all__ = ["bic_basis", "bond_valid", "charged_params", "frame_bic", "select_crossover", "assemble_path"]
 
 
 def frame_bic(
@@ -87,54 +87,63 @@ def bic_basis(frames: "Iterable[FrameRietveldResult]", cfg: AnchorConfig) -> str
     return "refined" if all(f.n_params > 0 for f in usable) else "fixed"
 
 
-def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int, int]":
+def _free_fractions(fr: FrameRietveldResult) -> int:
+    """自由な相分率の数。和=1 で 1 つ、``lock_fractions`` (総量の拘束) が効けばさらに 1 つ減る。"""
+    locked = fr.alkali_constraint_applied == "lock_fractions"
+    return max(len(fr.phase_names) - 1 - int(locked), 0)
+
+
+def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int, int] | None":
     """相集合の違う 2 つの fit の罰に使う母数 (前方, 後方) (#262)。
 
     段の受理は Rwp で決まるので、2 つの fit で**受理された段が違う**ことがある。相を足した側で
     プロファイルや格子の段が revert されると総数は少ない相数の側を下回り、足した相の罰が 0 や負に
     なる (合成データの実測: 1 相 15 変数・2 相 13 変数)。相の有無と関係ない差なので、相集合が
-    包含関係にあるとき、多い側の数は「少ない側の数 + 足した相ごとに (相分率 1 + その相の変数)」を
+    包含関係にあるとき、多い側の数は「少ない側の数 + 増えた自由な相分率 + 足した相の変数」を
     下回らせない。
 
     包含関係に無い (A→B の入れ替わり) ときは「少ない側」が無いので、相に属さない変数と共通の相の
-    変数を**両側とも多い方**にそろえ、違う相の変数だけで差が付くようにする。相ごとの数が分から
-    なければ、相数の差 (相分率) だけを下限に課す。
+    変数を**両側とも多い方**にそろえ、違う相の変数だけで差が付くようにする。
+
+    必要な相ごとの数 (``phase_n_params``) が無ければ ``None`` — 相の罰を決められないので、呼び出し側は
+    固定母数へ落とす。失敗した fit は bic が inf で母数を使わないので、実際の数をそのまま返す。
     """
     nf, nb = int(f.n_params), int(b.n_params)
     names_f, names_b = frozenset(f.phase_names), frozenset(b.phase_names)
+    if names_f == names_b or f.refine_failed or b.refine_failed:
+        return nf, nb
+    nested = names_f < names_b or names_b < names_f
+    for fr, names in ((f, names_f), (b, names_b)):
+        needed = names - (names_f & names_b) if nested else names
+        if not needed <= fr.phase_n_params.keys():
+            return None
+
+    def own(fr: FrameRietveldResult, names: "frozenset[str]") -> int:
+        return sum(int(fr.phase_n_params[p]) for p in names)
+
+    df, db = _free_fractions(f), _free_fractions(b)
     if names_f < names_b:
-        nb = max(nb, nf + sum(1 + b.phase_n_params.get(p, 0) for p in names_b - names_f))
-    elif names_b < names_f:
-        nf = max(nf, nb + sum(1 + f.phase_n_params.get(p, 0) for p in names_f - names_b))
-    elif names_f != names_b:
-        if names_f <= f.phase_n_params.keys() and names_b <= b.phase_n_params.keys():
-            both = sum(max(f.phase_n_params[p], b.phase_n_params[p]) for p in names_f & names_b)
-
-            def split(n: int, fr: FrameRietveldResult, names: "frozenset[str]") -> "tuple[int, int]":
-                """(相に属さない変数の数, 違う相の変数 + 相分率の数)。"""
-                other = n - sum(fr.phase_n_params[p] for p in names) - (len(names) - 1)
-                own = sum(fr.phase_n_params[p] for p in names - (names_f & names_b))
-                return other, own + len(names) - 1
-
-            (other_f, own_f), (other_b, own_b) = split(nf, f, names_f), split(nb, b, names_b)
-            common = max(other_f, other_b) + both
-            return common + own_f, common + own_b
-        extra = len(names_b) - len(names_f)
-        nf, nb = max(nf, nb - extra if extra < 0 else 0), max(nb, nf + extra if extra > 0 else 0)
-    return nf, nb
+        return nf, max(nb, nf + max(db - df, 0) + own(b, names_b - names_f))
+    if names_b < names_f:
+        return max(nf, nb + max(df - db, 0) + own(f, names_f - names_b)), nb
+    shared = names_f & names_b
+    common = max(nf - own(f, names_f) - df, nb - own(b, names_b) - db)
+    common += sum(max(int(f.phase_n_params[p]), int(b.phase_n_params[p])) for p in shared)
+    return common + own(f, names_f - shared) + df, common + own(b, names_b - shared) + db
 
 
 def _delta_bic(
     f: FrameRietveldResult, b: FrameRietveldResult, cfg: AnchorConfig,
 ) -> "dict[str, object]":
     """1 フレームの ΔBIC (後方 − 前方) を両方の数え方で (#262)。定まらない差は None。"""
-    cf, cb = charged_params(f, b)
+    charged = charged_params(f, b)
+    cf, cb = charged or (int(f.n_params), int(b.n_params))
 
     def diff(basis: str) -> "float | None":
         value = frame_bic(b, cfg, basis, cb) - frame_bic(f, cfg, basis, cf)
         return value if math.isfinite(value) else None
 
-    known = f.n_params > 0 and b.n_params > 0
+    known = charged is not None and f.n_params > 0 and b.n_params > 0
     return {
         "frame": f.frame_index, "refined": diff("refined") if known else None,
         "fixed": diff("fixed"),
@@ -192,6 +201,14 @@ def _bond_ok_frame(
             break
     cache[key] = ok
     return ok
+
+
+def bond_valid(fr: FrameRietveldResult, specs: "Iterable[PhaseSpec]", cfg: AnchorConfig) -> bool:
+    """1 フレームの結合距離/配位数が妥当か (`select_crossover` の結合ゲートと同じ判定)。"""
+    from ...autorietveld.validity import check_bond_validity  # 遅延 import
+
+    by_name = {s.phase_name: s for s in specs}
+    return _bond_ok_frame(fr, by_name, cfg, check_bond_validity, {}, direction="")
 
 
 def select_crossover(
@@ -263,9 +280,12 @@ def select_crossover(
     # 異相集合 → 総 bic 最小の crossover を全探索 (s = 前方採用する先頭フレーム数)
     new_phases = right_names - left_names
     basis = bic_basis((src[j] for src in (fr_, br_) for j in inner), cfg)
-    charged = {j: charged_params(fr_[j], br_[j]) for j in inner}
-    fb = [frame_bic(fr_[j], cfg, basis, charged[j][0]) for j in inner]
-    bb = [frame_bic(br_[j], cfg, basis, charged[j][1]) for j in inner]
+    charged = [charged_params(fr_[j], br_[j]) for j in inner]
+    if any(c is None for c in charged):
+        basis = "fixed"  # 相ごとの数が無く、足した相の罰を決められない
+    pairs = [c or (0, 0) for c in charged]
+    fb = [frame_bic(fr_[j], cfg, basis, c[0]) for j, c in zip(inner, pairs)]
+    bb = [frame_bic(br_[j], cfg, basis, c[1]) for j, c in zip(inner, pairs)]
     m = len(inner)
     cands: list[tuple[int, float, bool]] = []
     for s in range(0, m + 1):

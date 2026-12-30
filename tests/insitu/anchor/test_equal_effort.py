@@ -32,7 +32,7 @@ def _res(chi2, n_params, cells, *, reverted_tail=False):
         stage_results=stages, final_rwp=math.sqrt(chi2), final_gof=math.sqrt(chi2 / (N_OBS - p)),
         refined_cells={k: (a, a, a, 90.0, 90.0, 90.0) for k, a in cells.items()},
         validity=ValidityReport(passed=True), n_obs=N_OBS,
-        phase_fractions={k: 1.0 / len(names) for k in names},
+        phase_fractions={k: 1.0 / len(names) for k in names}, phase_n_params={k: 1 for k in names},
     )
 
 
@@ -122,9 +122,9 @@ def test_charged_params_for_swapped_phase_sets():
     # 相に属さない変数: 15−4=11 / 13−5−1=7 → 両側 11
     assert charged_params(one, two) == (15, 11 + 5 + 1)
     assert charged_params(two, one) == (17, 15)
-    # 相ごとの数が分からなければ相数の差だけ
-    assert charged_params(fr(("A",), 15, {}), fr(("B", "C"), 13, {})) == (15, 16)
-    assert charged_params(fr(("B", "C"), 13, {}), fr(("A",), 15, {})) == (16, 15)
+    # 相ごとの数が分からなければ決めない (呼び出し側が固定母数へ落とす)
+    assert charged_params(fr(("A",), 15, {}), fr(("B", "C"), 13, {})) is None
+    assert charged_params(fr(("A",), 15, {}), fr(("A", "B"), 13, {"A": 3})) is None
     # 同じ相集合は実際の数のまま
     assert charged_params(fr(("A",), 9, {}), fr(("A",), 12, {})) == (9, 12)
 
@@ -139,6 +139,45 @@ def test_missing_count_falls_back_to_fixed_for_the_whole_segment_and_warns():
     b = FrameRietveldResult(0, 0.0, "f", 1.0, 1.0, {}, {}, ("alpha",), n_obs=10)
     assert bic_basis([a, a], AnchorConfig()) == "refined"
     assert bic_basis([a, b], AnchorConfig()) == "fixed"
+
+
+def test_missing_per_phase_count_also_falls_back_and_warns():
+    """総数だけあって足した相の数が無いとき、罰の下限を黙って小さくしない。"""
+    base = _weak_minority()
+
+    def runner(frame, phases, cells):
+        return dataclasses.replace(base(frame, phases, cells), phase_n_params={})
+    res = _run(runner)
+    assert _choice(res)["bic_basis"] == "fixed"
+    assert all(d["refined"] is None for d in _choice(res)["delta_bic"])
+    assert any("bic_params" in w for w in res.warnings)
+
+
+def test_locked_fraction_is_not_charged():
+    """lock_fractions の 2 相は相分率が完全に決まる → 足した相の変数だけを罰する。"""
+    def fr(names, n, own, applied=""):
+        return FrameRietveldResult(0, 0.0, "f", 1.0, 1.0, {}, {}, names, n_obs=N_OBS, n_params=n,
+                                   phase_n_params=own, alkali_constraint_applied=applied)
+    one = fr(("A",), 15, {"A": 4})
+    assert charged_params(one, fr(("A", "B"), 17, {"A": 4, "B": 2}, "lock_fractions")) == (15, 17)
+    assert charged_params(one, fr(("A", "B"), 17, {"A": 4, "B": 2})) == (15, 18)
+
+
+@pytest.mark.parametrize("gate", ["validity", "bond"])
+def test_repolish_that_loses_validity_is_not_adopted(gate, monkeypatch):
+    """χ² が少し良くても、妥当性や結合距離の合格を失う解で健全な fit を上書きしない。"""
+    def check(path, cell, **_):
+        return ValidityReport(passed=cell[0] != 5.1)
+    monkeypatch.setattr("tsumugin.autorietveld.validity.check_bond_validity", check)
+    base = _under_refined([])
+
+    def runner(frame, phases, cells):
+        r = base(frame, phases, cells)
+        if gate == "validity" and len(phases) == 1 and r.refined_cells["alpha"][0] == 5.1:
+            r = dataclasses.replace(r, validity=ValidityReport(passed=False))
+        return r
+    p = _choice(_run(runner, require_bond_validity=gate == "bond"))
+    assert [e["adopted"] for e in p["equalized"]] == [False, False]
 
 
 def _under_refined(calls):
