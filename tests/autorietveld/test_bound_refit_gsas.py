@@ -159,3 +159,50 @@ def test_without_a_bound_hit_the_box_changes_nothing(tmp_path):
     assert not [e for e in ledger.entries if e.kind.startswith("m7_stage_bound")]
     assert boxed.final_rwp == free.final_rwp
     assert boxed.refined_cells == free.refined_cells
+
+
+def test_the_probe_keeps_a_stopped_axis_where_it_stopped_and_says_so(tmp_path):
+    """上下限の凍結は gpx に残る。止まった軸を振ると、振った値のまま最終値になり偽の「割れ」になる。"""
+    from tsumugin.autorietveld.probe import ProbeConfig, run_initial_value_probe
+
+    result, _ = _run(tmp_path, 6.98, (_BG, _CELL), StabilityOptions(bound_cell=0.002))
+    outcome = run_initial_value_probe(
+        result.gpx_path, ProbeConfig(cell_frac=0.001, coord_jitter_ang=0.0),
+        clamped=result.clamped_parameters,
+    )
+    assert outcome.complete, outcome.errors
+    for probe in outcome.probes:
+        assert probe.refined_cells["x"][0] == pytest.approx(result.refined_cells["x"][0], abs=1e-9)
+        assert probe.refined_cells["x"][2] == pytest.approx(result.refined_cells["x"][2], abs=1e-3)
+        assert probe.clamped_parameters == result.clamped_parameters
+        assert probe.cell_esd["x"][:2] == (None, None) and probe.cell_esd["x"][2] > 0.0
+
+
+def test_a_size_pruned_after_its_release_is_not_released_again(tmp_path, monkeypatch):
+    """置き直した Size は次の size_strain 段で解くが、その後に剪定で凍結した Size は解かない。"""
+    from tsumugin.autorietveld import engine as eng
+    from tsumugin.autorietveld.diagnostics import WeakVariable
+
+    size, varied = "0:0:Size;i", []
+    refine = eng._refine_once
+
+    def refine_and_pin_the_first_size(gpx, dlg=None, clamps=None, **kw):
+        refine(gpx, dlg, clamps, **kw)
+        vary = gpx.data["Covariance"]["data"]["varyList"]
+        varied.append(size in vary)
+        if size in vary and varied.count(True) == 1:
+            gpx.set_Frozen(size, mode="add")
+            clamps.size_pinned.append(size)
+
+    def prune_the_released_size(weak, frozen, exempt):
+        again = varied.count(True) == 2 and size not in frozen
+        return (WeakVariable(size, 1.0, 2.0, 2.0),) if again else ()
+
+    monkeypatch.setattr(eng, "_refine_once", refine_and_pin_the_first_size)
+    monkeypatch.setattr(eng, "_prune_candidates", prune_the_released_size)
+    stages = tuple(RefinementStage(f"size {i}", {"size_strain": True}, "") for i in range(3))
+    result, _ = _run(tmp_path, 6.999, (_BG, _CELL, *stages),
+                     StabilityOptions(prune_weak_vars_each_stage=True))
+    assert varied == [False, False, True, True, False]
+    assert not any(r.reverted for r in result.stage_results)
+    assert size in result.frozen_parameters and size not in result.clamped_parameters

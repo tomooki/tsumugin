@@ -101,7 +101,7 @@ def _refine_anchor(
     alkali: dict[str, object] = {}
     ab_check: dict[str, float] | None = None
     if use_charge:
-        from ..charge import alkali_fields, plan_frame_constraint  # 遅延 import (numpy-only)
+        from ..charge import alkali_fields, clamped_site_labels, plan_frame_constraint  # 遅延 import (numpy-only)
 
         names = tuple(s.phase_name for s in specs)
         # A は**制約なし**で精密化した — 報告もそれに合わせ mode=diagnose で作る (レビュー M1:
@@ -135,8 +135,14 @@ def _refine_anchor(
                         # (esd が付いた) ときのみ "x_refined"。既定 (占有率グループ非宣言) では
                         # 占有率は CIF 固定値なので "x_model" — x₀ 校正の根拠にはならない
                         # (校正したいなら anchor 相の PhaseSpec に free_occupancy_labels を設定)。
-                        refined = alkali.get("alkali_x_xrd_esd") is not None
-                        ab_check["x_refined" if refined else "x_model"] = float(x_a)
+                        # 上下限で止まった占有率は境界値なので "x_clamped" (これも校正の根拠にしない)。
+                        if clamped_site_labels(charge_constraint, names, res):
+                            origin = "x_clamped"
+                        elif alkali.get("alkali_x_xrd_esd") is not None:
+                            origin = "x_refined"
+                        else:
+                            origin = "x_model"
+                        ab_check[origin] = float(x_a)
                     ab_check["x_echem"] = float(tc.total)
             elif warn_sink is not None:
                 for w in plan_b.warnings:

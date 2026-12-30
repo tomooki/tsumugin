@@ -407,9 +407,9 @@ def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
     ``index -1 is out of bounds``) と λ を上げて再試行せず**精密化全体を失敗**にする。初期 λ
     (``Controls['Marquardt']``, 既定 −3 = 10⁻³) を上げると最初のステップが短くなり、同じ段が
     通る (実測 T4 CaF2 Uiso 凍結: S5 が 36.4 → 12.7%)。GSAS は精密化ごとに λ を −3 へ戻すが、
-    失敗した精密化は保存されないので、ここで必ず元へ戻す。再試行が 1 歩も進めずに止まった場合
-    (``Rvals['Aborted']``: どの λ でも χ² が下がらない) GSAS は成功を返すが、失敗として扱う —
-    受理すると「失敗した段」が変化なしの段に化ける。
+    失敗した精密化は保存されないので、ここで必ず元へ戻す。再試行が **1 歩も進めずに**止まった場合
+    (`_aborted_without_progress`) GSAS は成功を返すが、失敗として扱う — 受理すると「失敗した段」が
+    変化なしの段に化ける。途中まで下げてから止まった再試行は未収束の結果として受け取る。
 
     :returns: 再試行で通ったときの初回の失敗理由。1 回目で通れば None
     """
@@ -421,7 +421,7 @@ def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
         controls["Marquardt"] = _RETRY_MARQUARDT
         try:
             _refine_attempt(gpx, dlg)
-            if gpx.data.get("Covariance", {}).get("data", {}).get("Rvals", {}).get("Aborted"):
+            if _aborted_without_progress(gpx):
                 raise RefinementFailedError("再試行は χ² を下げられずに中断した")
         except RefinementFailedError as second:
             raise RefinementFailedError(
@@ -439,6 +439,23 @@ def _refine_with_retry(gpx, dlg: object | None = None) -> "str | None":
 
 #: 精密化が失敗したときの再試行で使う LM の初期 λ の指数 (GSAS 既定 −3)。
 _RETRY_MARQUARDT = 0.0
+
+
+def _aborted_without_progress(gpx) -> bool:
+    """直前の精密化が、χ² を一度も下げられないまま中断したか。
+
+    ``Rvals['Aborted']`` は「ある回でどの λ でも χ² が下がらなかった」で立ち、それまでの回が進んでいても
+    立つ。開始点の χ² (``GOF0`` は restraint の項数を含めない自由度で割ってある) と比べて見分ける。
+    比べる値が無ければ、進んだとは言えないので True。
+    """
+    rvals = gpx.data.get("Covariance", {}).get("data", {}).get("Rvals", {})
+    if not rvals.get("Aborted"):
+        return False
+    try:
+        start = float(rvals["GOF0"]) ** 2 * (int(rvals["Nobs"]) - int(rvals["Nvars"]))
+        return not float(rvals["chisq"]) < start * (1.0 - 1e-9)
+    except (KeyError, TypeError, ValueError):
+        return True
 
 
 def _refine_attempt(gpx, dlg: object | None) -> None:
@@ -682,6 +699,7 @@ def _run_final_polish(
     histograms,
     ledger: Ledger,
     clamped: "set[str] | None" = None,
+    held_occupancy_esd: "dict[str, float] | None" = None,
 ) -> "tuple[object, FinalPolish, tuple[WeakVariable, ...], tuple[WeakVariable, ...]]":
     """**最終研磨** (opt-in): 決まらなかった変数を凍結して 1 回だけ精密化し、再報告する。
 
@@ -705,6 +723,7 @@ def _run_final_polish(
     :param undetermined: 研磨前に判定した「決まらなかったパラメータ」
     :param exempt: 研磨前に判定した「判定対象外」(``dAx`` 等)。早期 return ではこれをそのまま返す
     :param clamped: 研磨が採用されたとき、上下限で止まった変数を足す集合 (結果の ``clamped_parameters``)
+    :param held_occupancy_esd: 同じく、境界で止まった占有率の esd を足す辞書 (`_ClampLog.held_occupancy_esd`)
     :returns: ``(gpx, 研磨の記録, 研磨後の undetermined, 研磨後の判定対象外)``。gpx は
         revert 時にスナップショットから読み直した**新しい** `G2Project` になり得る
     """
@@ -759,6 +778,8 @@ def _run_final_polish(
 
     if clamped is not None:
         clamped |= clamps.variables
+    if held_occupancy_esd is not None:
+        held_occupancy_esd.update(clamps.held_occupancy_esd)
     _record_clamps(ledger, "final polish", False, clamps)
     diag = read_diagnostics(gpx, corr_threshold=stab.corr_threshold)
     after, after_exempt = split_weak_variables(
@@ -2641,6 +2662,21 @@ def _cell_esd_from_covariance(ph) -> CellEsd:
         return (None,) * 6
 
 
+#: ラウエ類 (GSAS の ``SGLaue``) → 対称性で等しい軸長の組。`GSASIIlattice.getCellEsd` と同じ分け方。
+_EQUAL_LENGTHS: dict[str, tuple[int, ...]] = {
+    **dict.fromkeys(("m3", "m3m", "3R", "3mR"), (0, 1, 2)),
+    **dict.fromkeys(("3", "3m1", "31m", "6/m", "6/mmm", "4/m", "4/mmm"), (0, 1)),
+}
+
+
+def _held_lengths(ph, names: "Iterable[str]") -> set[int]:
+    """``names`` の変数が止まっているとき動かない軸長 (0=a, 1=b, 2=c)。対称性で等しい軸を含む。"""
+    names = set(names)
+    held = {i for i in range(3) if f"{ph.id}::A{i}" in names}
+    equal = _EQUAL_LENGTHS.get(ph.data["General"]["SGData"]["SGLaue"], ())
+    return held | set(equal) if held & set(equal) else held
+
+
 def _mark_clamped_lengths(
     g2phases, cell_esd: "Mapping[str, CellEsd]", clamped: "set[str]"
 ) -> "tuple[dict[str, CellEsd], set[str]]":
@@ -2650,6 +2686,8 @@ def _mark_clamped_lengths(
     「対称性で厳密に決まる」(`_cell_esd_map` の表) と読める。軸長が対称性で決まることは無いので、
     箱に当たった相の 0.0 の軸長はすべて「境界値で止まった」である (立方晶の b・c のように、
     止まった a に等しいだけの軸も含む)。角度の 0.0 は本当に対称拘束なので触らない。
+    単斜・三斜・菱面体の軸設定では、止まった軸の esd が角度の項から正の値で出る。境界で決まった軸長の
+    不確かさではないので、これも ``None`` にする (`_held_lengths`)。
 
     さらに GSAS の `get_cell_and_esd` は、A 項が 1 つでも varyList に無いと**全軸を 0.0 にする**
     (KeyError の握り潰し)。精密化した残りの軸 (六方晶の c・単斜晶の β) の esd まで消えるので、
@@ -2658,10 +2696,11 @@ def _mark_clamped_lengths(
     out = dict(cell_esd)
     terms: set[str] = set()
     for ph in g2phases:
-        if ph.name not in out or not any(f"{ph.id}::A{i}" in clamped for i in range(3)):
+        held = _held_lengths(ph, clamped) if ph.name in out else set()
+        if not held:
             continue
         esd = _cell_esd_from_covariance(ph)
-        stopped = [i for i in range(3) if not esd[i]]
+        stopped = [i for i in range(3) if i in held or not esd[i]]
         out[ph.name] = tuple(None if i in stopped else v for i, v in enumerate(esd))  # type: ignore[assignment]
         terms |= {f"{ph.id}::A{i}" for i in stopped}
     return out, terms
@@ -3460,8 +3499,11 @@ def run_auto_rietveld(
             bound_hits: tuple[BoundHit, ...] = ()
             # GSAS が Rvals の後で丸めた変数 (`_refine_once` が段の全精密化ぶんを溜める)。
             clamps = _ClampLog()
-            if pinned_sizes and stage.flags.get("size_strain"):
-                _release_pinned_sizes(gpx, pinned_sizes)
+            # engine の置き直しで止まっている Size を解く (受理されたら下で集合から外すので、その後に
+            #   剪定・救済で凍結された Size は解かない)。
+            released = set(pinned_sizes) if stage.flags.get("size_strain") else set()
+            if released:
+                _release_pinned_sizes(gpx, released)
             # penalty 込みの生 Rwp (拘束を χ² に入れたときだけ非 None)。
             rwp_penalized: float | None = None
             # 箱の境界到達 (REQ-SAR-202) の差分基準。dropOOBvars はこの段の**すべての**精密化
@@ -3816,6 +3858,10 @@ def run_auto_rietveld(
             if bound_hits:
                 note_extras.append(f"bound_hits={len(bound_hits)}")
             note_extras.extend(clamps.notes())
+            if not reverted:
+                # 解いた Size は精密化された。もう一度止まったものは下で足し直す。
+                pinned_sizes -= released
+                clamped_vars -= released
             if clamps.variables and not reverted:
                 clamped_stages.append(len(stage_results))
                 clamped_vars |= clamps.variables
@@ -3954,6 +4000,7 @@ def run_auto_rietveld(
                 histograms=histograms,
                 ledger=ledger,
                 clamped=clamped_vars,
+                held_occupancy_esd=held_occupancy_esd,
             )
             # 研磨は revert しても新しい `G2Project` を返す (スナップショット再読込) ので、
             # live オブジェクトは**常に**取り直す (片方だけ古いと最終抽出が食い違う)。
@@ -4231,6 +4278,7 @@ def probe_from_gpx(
     max_cyc: int = 12,
     blas_threads: int | None = None,
     save: bool = True,
+    clamped: "Sequence[str]" = (),
 ) -> AutoRietveldResult:
     """保存した精密化済み gpx から開始し、解放されているパラメータだけを摂動して精密化し直す
     (fit-then-judge P1-1B, proposal §4.5 の初期値プローブ)。
@@ -4243,6 +4291,7 @@ def probe_from_gpx(
     混ざり「戻った」が空虚になる)。結束した座標は組ごと動かし、最も大きく動く軸がちょうど ``coord_jitter_ang`` Å。
     動かした座標は結果の ``coord_jitter_moved``、軸ごとの実際の変位は ``coord_jitter_shift``。
     凍結した値を振らない (振ると摂動値がそのまま最終値になり、偽の「割れ」になる — PR #226 と同じ理由)。
+    格子の一部の軸だけが凍結している相は、残りの軸だけを振る。
 
     結果は値の比較 (`agreement.parameter_agreements`) に要るフィールドだけを持つ `AutoRietveldResult`
     (段は 1 つ ``probe``)。精密化の失敗は `RefinementFailedError` として送出する (呼び手が「回らなかった
@@ -4252,6 +4301,8 @@ def probe_from_gpx(
     :param save: **規定どおり成果物を残す** (2026-08-20「全解析で保存する」)。元の gpx と同じディレクトリに
         ``<元の名前>.probe-plus.gpx`` / ``.probe-minus.gpx`` (既にあれば連番) を書き、結果の ``gpx_path`` に載せる。
         書けなくてもプローブは落とさない (``gpx_path`` が空)
+    :param clamped: 元の fit の ``clamped_parameters``。上下限の凍結は gpx に残るのでプローブでも動かない。
+        gpx からは剪定の凍結と区別できないため呼び手が渡し、結果の ``clamped_parameters`` と esd に引き継ぐ
     """
     if sign not in (1, -1):
         raise ValueError(f"sign は +1 か -1 です: {sign!r}")
@@ -4265,10 +4316,12 @@ def probe_from_gpx(
         g2phases, g2hists = gpx.phases(), gpx.histograms()
         moved_cells: list[str] = []
         if cell_frac > 0.0:
+            stopped = _frozen_variables(gpx) | set(clamped)
             for ph in g2phases:
                 if _cell_was_refined(ph):
+                    held = _held_lengths(ph, stopped)
                     f = 1.0 + sign * cell_frac
-                    _perturb_initial_cell(ph, (f, f, f))
+                    _perturb_initial_cell(ph, tuple(1.0 if i in held else f for i in range(3)))
                     moved_cells.append(ph.name)
         n_axes = 0
         moved: list[str] = []
@@ -4292,8 +4345,10 @@ def probe_from_gpx(
         micro = _microstructure_maps(g2phases, g2hists)
         wt_fracs, wt_frac_esd = _weight_fraction_maps(g2phases, g2hists)
         prof_full = _extract_profile(g2hists)
+        varied = {str(v) for v in gpx.data["Covariance"]["data"].get("varyList") or ()}
+        clamped_vars = clamps.variables | set(clamps.held_occupancy_esd) | (set(clamped) - varied)
         probe_cell_esd, clamped_terms = _mark_clamped_lengths(
-            g2phases, _cell_esd_map(g2phases), clamps.variables
+            g2phases, _cell_esd_map(g2phases), clamped_vars
         )
         result = AutoRietveldResult(
             stage_results=(
@@ -4310,9 +4365,7 @@ def probe_from_gpx(
             validity=ValidityReport(passed=True),
             n_obs=_nobs(gpx),
             cell_esd=probe_cell_esd,
-            clamped_parameters=tuple(sorted(
-                clamps.variables | clamped_terms | set(clamps.held_occupancy_esd)
-            )),
+            clamped_parameters=tuple(sorted(clamped_vars | clamped_terms)),
             phase_weight_fractions=wt_fracs,
             phase_weight_fraction_esd=wt_frac_esd,
             atom_uiso=atom_maps.uiso,

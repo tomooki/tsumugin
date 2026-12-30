@@ -388,6 +388,7 @@ def _run_probe(payload: dict, request: "_ProbeRequest | None") -> object | None:
     outcome = run_initial_value_probe(
         str(payload.get("gpx_path") or ""), request.config,  # type: ignore[arg-type]
         prober=request.prober,
+        clamped=tuple(payload.get("clamped_parameters") or ()),  # type: ignore[arg-type]
     )
     payload["initial_value_probe"] = outcome.to_dict()
     return outcome

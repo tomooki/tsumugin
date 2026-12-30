@@ -162,6 +162,32 @@ def test_a_retry_that_gsas_aborted_is_a_failure(monkeypatch):
         eng._refine_once(_Gpx())
 
 
+@pytest.mark.parametrize(
+    ("chisq", "restraint_terms", "accepted"),
+    [(900.0, 0, True), (1000.0, 0, False), (900.0, 50, True), (1000.0, 50, False)],
+)
+def test_an_aborted_retry_is_kept_only_if_it_lowered_chi2(
+    monkeypatch, chisq, restraint_terms, accepted
+):
+    calls = []
+
+    def attempt(gpx, dlg):
+        calls.append(1)
+        if len(calls) == 1:
+            raise eng.RefinementFailedError("first boom")
+        gpx.data["Covariance"]["data"] = {"Rvals": {  # GSASIIstrMain.RefineCore と同じ式
+            "Rwp": 9.0, "Aborted": True, "converged": False, "chisq": chisq, "Nobs": 110, "Nvars": 10,
+            "GOF0": (1000.0 / 100) ** 0.5, "GOF": (chisq / (100 + restraint_terms)) ** 0.5,
+        }}
+
+    monkeypatch.setattr(eng, "_refine_attempt", attempt)
+    if accepted:
+        assert eng._refine_with_retry(_Gpx()) == "first boom"
+    else:
+        with pytest.raises(eng.RefinementFailedError, match="中断"):
+            eng._refine_with_retry(_Gpx())
+
+
 def test_only_the_pinned_sizes_are_released_again():
     gpx = _Gpx()
     gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": [_SIZE, "0::A0"]}
@@ -169,15 +195,32 @@ def test_only_the_pinned_sizes_are_released_again():
     assert gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"] == ["0::A0"]
 
 
-def test_a_length_stopped_by_its_box_is_not_reported_as_fixed_by_symmetry(monkeypatch):
-    class P:
-        id, name = 0, "x"
+class _CellPhase:
+    id, name = 0, "x"
 
+    def __init__(self, laue):
+        self.data = {"General": {"SGData": {"SGLaue": laue}}}
+
+
+def test_a_length_stopped_by_its_box_is_not_reported_as_fixed_by_symmetry(monkeypatch):
     monkeypatch.setattr(
         eng, "_cell_esd_from_covariance", lambda ph: (0.0, 0.0, 0.002, 0.0, 0.0, 0.0)
     )
     hexagonal = {"x": (0.0,) * 6}  # GSAS は A 項が 1 つ欠けると全軸を 0.0 にする
-    esd, terms = eng._mark_clamped_lengths([P()], hexagonal, {"0::A0"})
+    esd, terms = eng._mark_clamped_lengths([_CellPhase("3")], hexagonal, {"0::A0"})
     assert esd == {"x": (None, None, 0.002, 0.0, 0.0, 0.0)}
     assert terms == {"0::A0", "0::A1"}
-    assert eng._mark_clamped_lengths([P()], hexagonal, {"1::A0"}) == (hexagonal, set())
+    assert eng._mark_clamped_lengths([_CellPhase("3")], hexagonal, {"1::A0"}) == (
+        hexagonal, set()
+    )
+
+
+@pytest.mark.parametrize(
+    ("laue", "expected"),
+    [("2/m", {0}), ("-1", {0}), ("3R", {0, 1, 2}), ("m3m", {0, 1, 2}), ("4/mmm", {0, 1})],
+)
+def test_a_stopped_length_has_no_esd_even_if_the_angles_give_one(monkeypatch, laue, expected):
+    monkeypatch.setattr(eng, "_cell_esd_from_covariance", lambda ph: (0.001,) * 6)
+    esd, terms = eng._mark_clamped_lengths([_CellPhase(laue)], {"x": (0.0,) * 6}, {"0::A0"})
+    assert {i for i in range(6) if esd["x"][i] is None} == expected
+    assert terms == {f"0::A{i}" for i in expected}

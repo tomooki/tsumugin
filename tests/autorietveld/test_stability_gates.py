@@ -647,7 +647,7 @@ class _PolishProject:
 _EXEMPT = (_weak("0::dAx:2"), _weak("0::dAy:5"))
 
 
-def _polish(monkeypatch, tmp_path, *, refine, rwp=9.9, physical=True):
+def _polish(monkeypatch, tmp_path, *, refine, rwp=9.9, physical=True, **kw):
     """`_run_final_polish` を GSAS 無しで回す (段列ループ外の分岐を直接測る)。"""
     from tsumugin.autorietveld import engine as eng
     from tsumugin.autorietveld.model import StageResult
@@ -690,6 +690,7 @@ def _polish(monkeypatch, tmp_path, *, refine, rwp=9.9, physical=True):
         radiations=[],
         histograms=[],
         ledger=ledger,
+        **kw,
     )
     return polish, stages, ledger, out_gpx, undet, exempt
 
@@ -705,6 +706,21 @@ def test_polish_applies_even_though_freezing_costs_a_little_rwp(monkeypatch, tmp
     assert (polish.rwp_before, polish.rwp_after) == (9.8, 9.86)
     assert stages[-1].label == "final polish", "出版値がどの段の産物か段列から判る"
     assert [e.kind for e in ledger.entries] == ["m7_final_polish"]
+
+
+def _refine_that_stops_an_occupancy(_gpx, _dlg, clamps, **_k):
+    clamps.bound_raw["0::Afrac:1"] = 1.03
+    clamps.held_occupancy_esd.update({"0::Afrac:1": 0.02, "0::Afrac:2": 0.02})
+
+
+@pytest.mark.parametrize("physical", [True, False])
+def test_an_occupancy_stopped_during_the_polish_keeps_its_esd(monkeypatch, tmp_path, physical):
+    clamped, held = {"0::A0"}, {"0::Afrac:7": 0.1}
+    _polish(monkeypatch, tmp_path, refine=_refine_that_stops_an_occupancy, physical=physical,
+            clamped=clamped, held_occupancy_esd=held)
+    stopped = {"0::Afrac:1": 0.02, "0::Afrac:2": 0.02} if physical else {}
+    assert held == {"0::Afrac:7": 0.1, **stopped}
+    assert clamped == ({"0::A0", "0::Afrac:1"} if physical else {"0::A0"})
 
 
 def test_polish_is_thrown_away_when_the_refinement_breaks(monkeypatch, tmp_path):
