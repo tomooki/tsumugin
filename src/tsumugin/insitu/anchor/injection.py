@@ -58,14 +58,16 @@ def inject_pattern(
     known = np.isfinite(esd)
     if not known.any():
         raise InjectionError("観測パターンに重みのある点がありません")
-    # 強度の順に区切った中央値で直線を引く (esd を極端に大きくして無効にした点に引かれない)
-    order = np.argsort(y[known], kind="stable")
-    bins = np.array_split(order, min(20, order.size))
-    y0 = np.array([np.median(y[known][b]) for b in bins])
-    var0 = np.array([np.median(esd[known][b] ** 2) for b in bins])
+    # esd を極端に大きくして無効にした点を外し (強いピークが外れても直線は変わらない)、強度の順に区切った
+    # 中央値で直線を引く
+    typical = known & (esd <= 10.0 * np.median(esd[known]))
+    ys, variances = y[typical], esd[typical] ** 2
+    bins = np.array_split(np.argsort(ys, kind="stable"), min(20, ys.size))
+    y0 = np.array([np.median(ys[b]) for b in bins])
+    var0 = np.array([np.median(variances[b]) for b in bins])
     covariance, spread = float(np.mean((y0 - y0.mean()) * (var0 - var0.mean()))), float(np.var(y0))
     k = covariance / spread if spread > 0 else 0.0
-    if not k > 0:
+    if not k * float(np.ptp(y0)) > 1e-2 * float(var0.mean()):  # 分散が強度とともに増えていない (丸めの傾きを含む)
         k = float(var0.mean() / y0.mean()) if y0.mean() > 0 else math.nan
     if not (math.isfinite(k) and k > 0):
         raise InjectionError("観測の誤差 (esd) と強度の関係が読めないため、足す強度の計数雑音を決められません")
@@ -95,9 +97,11 @@ def _check_cell_symmetry(phase, name: str) -> None:
         [a * a, a * b * cos[2], a * c * cos[1]],
         [a * b * cos[2], b * b, b * c * cos[0]],
         [a * c * cos[1], b * c * cos[0], c * c]])
+    lengths = np.array([a, b, c])
+    tolerance = 1e-3 * np.outer(lengths, lengths)  # 成分ごと (長い軸の許容で短い軸の違いを見逃さない)
     for op in phase.data["General"]["SGData"]["SGOps"]:
         m = np.asarray(op[0], dtype=float)
-        if not np.allclose(m.T @ metric @ m, metric, rtol=0, atol=1e-3 * metric.max()):
+        if np.any(np.abs(m.T @ metric @ m - metric) > tolerance):
             raise InjectionError(
                 f"injected_cell {[a, b, c, al, be, ga]} は、足す相 {name!r} の空間群 "
                 f"{phase.data['General']['SGData']['SpGrp']} の対称性に合いません")

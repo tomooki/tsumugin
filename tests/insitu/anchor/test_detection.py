@@ -12,7 +12,7 @@ from tsumugin.autorietveld.model import AutoRietveldResult, PhaseSpec, StageResu
 from tsumugin.errors import InjectionError
 from tsumugin.insitu.anchor import AnchorConfig, DetectionConfig, measure_detection_limit
 from tsumugin.insitu.anchor.detection import DoseOutcome, summarize_detection
-from tsumugin.insitu.anchor.injection import _original_intensity, _used_range, inject_pattern
+from tsumugin.insitu.anchor.injection import _check_cell_symmetry, _original_intensity, _used_range, inject_pattern
 from tsumugin.insitu.model import FrameSpec
 
 MAJOR, MINOR, OTHER = (PhaseSpec(f"{n}.cif", n) for n in ("major", "minor", "other"))
@@ -24,7 +24,9 @@ class Bench:
     """量に比例して「少数相の無い fit」の χ² が悪くなる世界。呼び出しを数える。"""
 
     def __init__(self, gain: float = 1000.0, *, real: float = 0.0, fail=lambda frame, names: False,
-                 target_a: float = 5.0):
+                 target_a: float = 5.0, rwp: "dict[str, float] | None" = None):
+        self.rwp = rwp or {}
+        self.starts: dict[str, object] = {}
         self.gain, self.real, self.fail = gain, real, fail
         self.target_a = target_a
         self.calls: list[tuple[str, tuple[str, ...]]] = []
@@ -33,13 +35,14 @@ class Bench:
     def runner(self, frame, phases, initial_cells, initial_fractions=None):
         names = tuple(p.phase_name for p in phases)
         self.calls.append((frame.data_path, names))
+        self.starts.setdefault(frame.data_path, initial_cells)
         n_params = 10 + 3 * len(names)
         dose = float(frame.data_path.split("@")[1]) if "@" in frame.data_path else 0.0
         missed = 0.0 if "minor" in names else self.gain * (dose + self.real)
         bad = self.fail(frame, names)
         a = self.target_a if "@" in frame.data_path else 5.0
         return AutoRietveldResult(
-            stage_results=(StageResult("S", 7.0, 1.0, n_params, True),), final_rwp=math.inf if bad else 7.0,
+            stage_results=(StageResult("S", 7.0, 1.0, n_params, True),), final_rwp=math.inf if bad else self.rwp.get(frame.data_path, 7.0),
             final_gof=math.inf if bad else math.sqrt((200.0 + missed) / (N_OBS - n_params)),
             refined_cells={n: (a, a, a, 90.0, 90.0, 90.0) for n in names}, validity=ValidityReport(passed=True),
             phase_fractions={n: 1 / len(names) for n in names}, n_obs=N_OBS,
@@ -152,7 +155,7 @@ def test_phase_already_there_or_false_positive_gives_no_limit():
 
 
 def test_rejected_anchor_is_unmeasured_not_undetected():
-    res = Bench().measure(cfg=AnchorConfig(anchor_rwp_max=1.0))  # Rwp 7 のアンカーは全部落ちる
+    res = Bench(rwp={"f4.xye": 30.0}).measure()  # 少数相の在るアンカーが確定しない
     assert {o.status for o in res.outcomes} == {"not_contested"}
     assert res.limit.status == "incomplete" and res.limit.weight_fraction is None
     assert any("未測定" in w for w in res.warnings)
@@ -165,6 +168,15 @@ def test_one_failed_fit_is_not_a_detection(side):
     status = {o.dose: o.status for o in res.outcomes}
     assert status[0.1] == "failed" and status[0.15] == "detected"
     assert (res.limit.weight_fraction, res.limit.status) == (0.15, "incomplete")
+
+
+def test_dose_scale_comes_from_a_warm_started_and_trusted_base_fit():
+    bench = Bench()
+    bench.measure()
+    assert bench.starts["f2.xye"] == {"major": (5.0, 5.0, 5.0, 90.0, 90.0, 90.0)}
+    res = Bench(rwp={"f2.xye": 30.0}).measure()
+    assert {o.status for o in res.outcomes} == {"failed"}
+    assert "anchor_rwp_max" in res.outcomes[0].warnings[0]
 
 
 def test_failed_base_fit_marks_every_dose_failed():
@@ -310,3 +322,34 @@ def test_disabled_points_are_separated_from_negative_ones(tmp_path):
     got = _original_intensity(FrameSpec(str(path), data_format="XYE"), x, y, y == 0)
     assert np.array_equal(got, [5.0, -3.0, np.nan, 5.0], equal_nan=True)
     assert _used_range(x, [(0, 99), [10, 12.5], [10.5, 11.5]]).tolist() == [True, False, True, False]
+
+
+@pytest.mark.parametrize("value", [5.0, 7.3, 33.1])
+def test_noise_does_not_hinge_on_rounding_for_constant_esd(value):
+    for seed in range(20):
+        y = np.random.default_rng(seed).uniform(10.0, 1000.0, 3000)
+        y2, _ = inject_pattern(y, np.full(3000, value), np.full(3000, 500.0), gof=1.0, seed=1)
+        assert np.std(y2 - y) == pytest.approx(value * math.sqrt(500.0 / y.mean()), rel=0.1)
+
+
+@pytest.mark.parametrize("share, filler", [(0.03, 1.0), (0.06, 200.0)])
+def test_a_masked_stretch_does_not_set_the_noise(share, filler):
+    y = np.random.default_rng(0).poisson(np.linspace(200.0, 3000.0, 3000)).astype(float)
+    esd = np.sqrt(y)
+    n = int(share * y.size)
+    y[:n], esd[:n] = filler, 1e6
+    y2, _ = inject_pattern(y, esd, np.full(3000, 500.0), gof=1.0, seed=1)
+    assert np.std((y2 - y)[n:]) == pytest.approx(math.sqrt(500.0), rel=0.05)
+
+
+def test_cell_symmetry_is_checked_per_axis():
+    from types import SimpleNamespace
+
+    three_fold = [np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]]), np.zeros(3)]
+
+    def phase(*cell):
+        return SimpleNamespace(data={"General": {
+            "Cell": [False, *cell, 0.0], "SGData": {"SGOps": [three_fold], "SpGrp": "P 3"}}})
+    _check_cell_symmetry(phase(2.9, 2.9, 30, 90, 90, 120), "layer")
+    with pytest.raises(InjectionError, match="対称性"):
+        _check_cell_symmetry(phase(2.9, 3.0, 30, 90, 90, 120), "layer")

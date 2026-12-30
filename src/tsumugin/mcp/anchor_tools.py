@@ -445,7 +445,7 @@ def measure_detection_limit(
                 instrument, frame_specs, limits, None,
                 series_phase_names=[p.phase_name for p in phase_specs],
             )
-    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
     try:
         result = measure(

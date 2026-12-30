@@ -28,7 +28,7 @@ from ...autorietveld.model import PhaseSpec
 from ...errors import InjectionError
 from ...gpxstore import GpxContext, fallback_warning, gpx_context, series_context
 from ...store.ledger import Ledger
-from .._warmstart import call_runner
+from .._warmstart import call_runner, seed_fractions
 from ..model import Cell, FrameSpec
 from .engine import run_anchored_sequential
 from .extract import AnchorRunner
@@ -383,10 +383,19 @@ def _measure_target(
 ) -> "list[DoseOutcome]":
     target = frames[plan.target]
     doses = detection.doses
+    cells_, fractions = None, None
+    if plan.without is not None:  # 本番の前方パスと同じく、隣のアンカーの解から出発する (`_memoized` で 1 回)
+        with gpx_context(GpxContext(run_dir=root, role="anchor", index=plan.without)):
+            start = call_runner(runner, frames[plan.without], plan.base, None)
+        if math.isfinite(start.final_rwp):
+            cells_ = dict(start.refined_cells)
+            fractions = seed_fractions(start.phase_fractions, [p.phase_name for p in plan.base])
     with gpx_context(GpxContext(run_dir=root, role="injection_base", index=plan.target)):
-        base = call_runner(runner, target, plan.base, None)
-    if not math.isfinite(base.final_rwp):
-        note = (f"frame {plan.target}: 主相だけの fit が失敗したため、相を足せませんでした",)
+        base = call_runner(runner, target, plan.base, cells_, fractions)
+    if not base.final_rwp <= cfg.anchor_rwp_max:  # 量の目盛り (主相の Scale) と線幅をこの fit から取る
+        note = (
+            f"frame {plan.target}: 主相だけの fit の Rwp {base.final_rwp:.4g} が anchor_rwp_max "
+            f"{cfg.anchor_rwp_max:g} を超える (か失敗した) ため、足す量を決められませんでした",)
         return [DoseOutcome(plan.target, d, FAILED, warnings=note) for d in doses]
     out_dir = os.path.join(root, f"injected_f{plan.target:04d}")
     os.makedirs(out_dir, exist_ok=True)

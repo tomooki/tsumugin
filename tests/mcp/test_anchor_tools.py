@@ -485,6 +485,7 @@ def test_detection_limit_result_is_json():
 
 
 @pytest.mark.parametrize("bad, error_type", [
+    ({"frames": [{"data_path": "a", "two_theta_limits": [10]}]}, "IndexError"),
     ({"target_frames": "1"}, "ValueError"),
     ({"target_frames": [1.5]}, "ValueError"),
     ({"target_frames": [0]}, "InjectionError"),
