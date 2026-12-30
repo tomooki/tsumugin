@@ -45,7 +45,8 @@ def inject_pattern(
     """観測 ``(y, esd)`` に計算強度 ``added`` を足した ``(y, esd)`` を返す。
 
     足した強度の分散は ``k·added``。``k`` (強度 1 あたりの分散) は元データの ``esd² ≈ c + k·y`` の傾きから
-    読む — 点ごとの ``esd²/y`` は背景を引いたデータで発散する。計数雑音も ``seed`` から足す (None なら足さない)。
+    読む — 点ごとの ``esd²/y`` は背景を引いたデータで発散する。esd が強度とともに増えないデータ (一定の esd など)
+    では平均の比 ``⟨esd²⟩/⟨y⟩`` にする (雑音なしで足して甘い限界を出さない)。計数雑音も ``seed`` から足す (None なら足さない)。
     esd を過大評価したデータ (GOF < 1) では実際の雑音は ``GOF·esd`` なので同じ割合を掛ける。GOF > 1 はモデルの
     合わせ残しなので 1 で止める。
 
@@ -58,11 +59,12 @@ def inject_pattern(
     if not known.any():
         raise InjectionError("観測パターンに重みのある点がありません")
     y0, var0 = y[known], esd[known] ** 2
-    spread = float(np.var(y0))
-    if spread > 0:
-        k = max(float(np.mean((y0 - y0.mean()) * (var0 - var0.mean()))) / spread, 0.0)
-    else:
-        k = float(var0.mean() / y0.mean()) if y0.mean() > 0 else 0.0
+    covariance, spread = float(np.mean((y0 - y0.mean()) * (var0 - var0.mean()))), float(np.var(y0))
+    k = covariance / spread if spread > 0 else 0.0
+    if not k > 0:
+        k = float(var0.mean() / y0.mean()) if y0.mean() > 0 else math.nan
+    if not (math.isfinite(k) and k > 0):
+        raise InjectionError("観測の誤差 (esd) と強度の関係が読めないため、足す強度の計数雑音を決められません")
     line = np.maximum(var0.mean() + k * (y - y0.mean()), var0.min())
     variance = np.where(known, np.where(known, esd, 0.0) ** 2, line) + k * added
     noise = np.zeros_like(y)
@@ -72,13 +74,53 @@ def inject_pattern(
     return y + added + noise, np.sqrt(variance)
 
 
-def _isotropic(term: object, default: float) -> float:
-    """HAP の Size / Mustrain から等方の値を読む (異方・一般化は代表値の等方成分)。"""
+def _major_width(term: "Sequence", phase: str, key: str) -> float:
+    """主相の等方の線幅 (HAP の Size / Mustrain)。等方でない・非物理な値なら、代わりを決めずに指定を求める。"""
+    value = float(term[1][0])
+    if term[0] != "isotropic" or not math.isfinite(value) or value < 0 or (value == 0 and key != "microstrain"):
+        raise InjectionError(
+            f"主相 {phase!r} の線幅 ({term[0]}, {value:.4g}) を足す相に使えません。detection.{key} を指定してください")
+    return value
+
+
+def _check_cell_symmetry(phase, name: str) -> None:
+    """格子が相の空間群の対称操作で不変か (立方晶に a≠c などの、在りえない格子で測らない)。"""
+    a, b, c, al, be, ga = (float(v) for v in phase.data["General"]["Cell"][1:7])
+    cos = np.cos(np.radians([al, be, ga]))
+    metric = np.array([
+        [a * a, a * b * cos[2], a * c * cos[1]],
+        [a * b * cos[2], b * b, b * c * cos[0]],
+        [a * c * cos[1], b * c * cos[0], c * c]])
+    for op in phase.data["General"]["SGData"]["SGOps"]:
+        m = np.asarray(op[0], dtype=float)
+        if not np.allclose(m.T @ metric @ m, metric, rtol=0, atol=1e-3 * metric.max()):
+            raise InjectionError(
+                f"injected_cell {[a, b, c, al, be, ga]} は、足す相 {name!r} の空間群 "
+                f"{phase.data['General']['SGData']['SpGrp']} の対称性に合いません")
+
+
+def _original_intensity(frame: FrameSpec, x: np.ndarray, y: np.ndarray, lost: np.ndarray) -> np.ndarray:
+    """読み込みで 0 にされた負の強度を、元のファイルの値へ戻す (GSAS は 0 以下の点を y=0・重み 0 で読む)。
+
+    0 のまま足すと、足していない強度まで主相の無い所に現れ、検出しやすい側へずれる。
+    """
+    from ...reference.io import load_pattern
+
+    if frame.absorber_layers:
+        raise InjectionError("強度 0 以下の点があるパターンでは、吸収層の補正と相の注入を併用できません")
     try:
-        value = float(term[1][0])  # type: ignore[index]
-    except (TypeError, ValueError, IndexError):
-        return default
-    return value if math.isfinite(value) and value > 0 else default
+        x0, y0 = load_pattern(frame.data_path, frame.data_format)[:2]
+    except (ValueError, OSError) as exc:
+        raise InjectionError(f"強度 0 以下の点の元の値を読めません: {exc}") from exc
+    order = np.argsort(x0)
+    x0, y0 = np.asarray(x0, dtype=float)[order], np.asarray(y0, dtype=float)[order]
+    near = np.clip(np.searchsorted(x0, x[lost]), 1, len(x0) - 1)
+    near -= (x[lost] - x0[near - 1]) < (x0[near] - x[lost])
+    if np.max(np.abs(x0[near] - x[lost])) > 1e-3 or np.any(y0[near] > 0):
+        raise InjectionError("強度 0 以下の点が、元のファイルの点と対応しません")
+    out = y.copy()
+    out[lost] = y0[near]
+    return out
 
 
 def _unit_intensity(
@@ -106,12 +148,17 @@ def _unit_intensity(
         raise InjectionError(f"主相の fit に、足す相 {minority.phase_name!r} が既に入っています")
 
     snap = _snap_special_positions(minority, workdir / "special-positions")
-    phase = gpx.add_phase(
-        snap.path, phasename=minority.phase_name, histograms=[hist], fmthint=minority.format_hint)
+    try:
+        phase = gpx.add_phase(
+            snap.path, phasename=minority.phase_name, histograms=[hist], fmthint=minority.format_hint)
+    except Exception as exc:  # G2ImportException は素の Exception
+        raise InjectionError(
+            f"足す相 {minority.phase_name!r} の構造 {minority.structure_path} を読めません: {exc}") from exc
     if cfg.injected_cell is not None:
         from ...autorietveld.cell_refine import _set_cell
 
         _set_cell(phase, cfg.injected_cell)
+        _check_cell_symmetry(phase, minority.phase_name)
 
     def hap(p) -> dict:
         return p.data["Histograms"][hist.name]
@@ -124,9 +171,9 @@ def _unit_intensity(
     if not (math.isfinite(total) and total > 0 and mass > 0):
         raise InjectionError("主相の fit のスケールが正でないため、足す量を重量分率で決められません")
     main = max(major, key=scaled_mass)
-    size = cfg.crystallite_size_um or _isotropic(hap(main).get("Size"), 1.0)
-    strain = cfg.microstrain if cfg.microstrain is not None else _isotropic(
-        hap(main).get("Mustrain"), 1000.0)
+    size = cfg.crystallite_size_um or _major_width(hap(main)["Size"], main.name, "crystallite_size_um")
+    strain = cfg.microstrain if cfg.microstrain is not None else _major_width(
+        hap(main)["Mustrain"], main.name, "microstrain")
     own = hap(phase)
     own["Size"][0], own["Size"][1][0] = "isotropic", float(size)
     own["Mustrain"][0], own["Mustrain"][1][0] = "isotropic", float(strain)
@@ -171,6 +218,9 @@ def gsas_injector(
             "主相の fit の .gpx が無いため、既知量の相を足せません (足せるのは GSAS-II の fit だけ)")
     with tempfile.TemporaryDirectory(prefix="inject-") as tmp:
         x, y, esd, unit, factor = _unit_intensity(base.gpx_path, minority, cfg, Path(tmp))
+    lost = np.isinf(esd) & (y <= 0)
+    if lost.any():
+        y = _original_intensity(frame, x, y, lost)
     # 強度が正なのに重み 0 の点は、元データが使わないと決めた点 (xye では表せないので書かない)。強度 0 以下の
     # 点は読み込みで重みを失っただけなので書く (足しても 0 以下なら、また重み 0 で読まれる)
     keep = np.isfinite(esd) | (y <= 0)

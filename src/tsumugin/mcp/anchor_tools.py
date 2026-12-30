@@ -30,7 +30,7 @@ from typing import Callable, Mapping, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld import PhaseSpec
-from .._config_spec import check_int, check_str
+from .._config_spec import check_int, check_str, check_str_tuple
 from ..insitu.anchor.detection import DetectionConfig
 from ..insitu.anchor.model import AnchorConfig
 from ..insitu.model import FrameSpec
@@ -422,11 +422,9 @@ def measure_detection_limit(
         targets = [check_int("target_frames", t) for t in target_frames]
         table = None
         if anchor_table is not None:
-            table = {}
-            for key, row in anchor_table.items():
-                if isinstance(row, (str, bytes)):
-                    raise ValueError(f"anchor_table[{key!r}] は相名のリストです: {row!r}")
-                table[int(key)] = tuple(row)
+            table = {
+                int(k): check_str_tuple(f"anchor_table[{k!r}]", row, item="相名") for k, row in anchor_table.items()
+            }
         cfg = AnchorConfig.from_dict(anchor_config or {})
         det = DetectionConfig.from_dict(detection if detection is not None else {})
         limits = _parse_two_theta_limits(two_theta_limits)

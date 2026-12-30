@@ -490,6 +490,7 @@ def test_detection_limit_result_is_json():
     ({"target_frames": [0]}, "InjectionError"),
     ({"minority_phase": "cubik"}, "ValueError"),
     ({"anchor_table": {"0": "mono", "2": ["mono", "cubic"]}}, "ValueError"),
+    ({"anchor_table": {"0": [["mono"]], "2": ["mono", "cubic"]}}, "ValueError"),
     ({"detection": {"dose": [0.1]}}, "ValueError"),
     ({"detection": []}, "ValueError"),
     ({"anchor_config": {"typo": 1}}, "ValueError"),

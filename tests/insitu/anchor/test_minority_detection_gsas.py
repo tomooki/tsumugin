@@ -233,6 +233,17 @@ def test_injected_phase_takes_the_given_cell_and_width(detection_spec, tmp_path)
     assert broad.max() < 0.5 * plain.max()
     assert broad.sum() == pytest.approx(plain.sum(), rel=0.1), "線幅だけが変わり、量は変わらない"
 
+    # 測れない指定は、もっともらしい限界を返さずに止まる (主相の fit は使い回す)
+    from tsumugin.errors import InjectionError
+
+    (tmp_path / "bad.cif").write_text("not a cif", encoding="utf-8")
+    for phase, cfg, text in (
+        (minor, DetectionConfig(injected_cell=(5.463, 5.463, 6.2, 90, 90, 90)), "対称性"),
+        (PhaseSpec(str(tmp_path / "bad.cif"), "CaF2"), DetectionConfig(), "bad.cif"),
+    ):
+        with pytest.raises(InjectionError, match=text):
+            gsas_injector(frame, base, phase, (0.1,), str(tmp_path), cfg)
+
 
 def test_points_at_or_below_zero_are_kept_so_that_injected_peaks_have_no_holes(detection_spec, tmp_path):
     """背景を引いて 0 以下になった点は GSAS が重み 0 で読む。足した相のピークがそこに立つなら使う点に戻す。"""
@@ -257,6 +268,9 @@ def test_points_at_or_below_zero_are_kept_so_that_injected_peaks_have_no_holes(d
         base = runner(frame, (major,), None)
     got = gsas_injector(frame, base, minor, (0.0, 0.1), str(tmp_path), DetectionConfig(noise_seed=None))
     assert (net <= 0).sum() > 500
+    blank, dosed = (np.loadtxt(got[d].data_path)[:, 1] for d in (0.0, 0.1))
+    assert blank == pytest.approx(net, abs=1e-3), "負の強度が 0 に切り上げられていない"
+    assert ((dosed - blank) > 0).any() and (dosed - blank).min() > -1e-3
     for dose in (0.0, 0.1):
         written = np.loadtxt(got[dose].data_path)
         assert len(written) == len(x)

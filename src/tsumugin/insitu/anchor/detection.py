@@ -315,7 +315,7 @@ def measure_detection_limit(
             "frames の target_composition (電気化学の組成目標) は検出限界の測定では使いません。本番が "
             "charge_constraint で相分率を拘束しているなら、限界はここで測る値と違います")
     outcomes: list[DoseOutcome] = []
-    refused: list[InjectionError] = []
+    refused: list[Exception] = []
     # 保存しない指定でも、足す強度の計算に主相の .gpx が、精密化に足したパターンが要る。終われば消す。
     with tempfile.TemporaryDirectory(prefix="detection-") as tmp:
         for plan in plans:
@@ -324,7 +324,7 @@ def measure_detection_limit(
                     plan, frames, catalog[minority_phase], runner, cfg, detection, injector,
                     ctx.run_dir if ctx.enabled else tmp, ctx.enabled,
                 ))
-            except InjectionError as exc:  # 1 枚の失敗で、測り終えた他のフレームを捨てない
+            except (InjectionError, OSError) as exc:  # 1 枚の失敗で、測り終えた他のフレームを捨てない
                 refused.append(exc)
                 outcomes.extend(
                     DoseOutcome(plan.target, d, FAILED, warnings=(str(exc),)) for d in detection.doses)

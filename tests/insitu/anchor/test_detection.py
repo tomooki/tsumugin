@@ -166,19 +166,20 @@ def test_failed_base_fit_marks_every_dose_failed():
     assert len(bench.injected) == 1
 
 
-def test_one_frame_that_cannot_be_injected_keeps_the_others():
+@pytest.mark.parametrize("exc", [InjectionError, FileNotFoundError])
+def test_one_frame_that_cannot_be_injected_keeps_the_others(exc):
     bench = Bench()
     ok = bench.injector
 
     def injector(frame, *rest):
         if frame.data_path == "f3.xye":
-            raise InjectionError("計算できない")
+            raise exc("計算できない")
         return ok(frame, *rest)
     bench.injector = injector
     res = bench.measure(targets=(2, 3))
     assert res.by_frame[2].status == "bracketed" and res.by_frame[3].status == "incomplete"
     assert {o.warnings for o in res.outcomes if o.frame == 3} == {("計算できない",)}
-    with pytest.raises(InjectionError, match="計算できない"):
+    with pytest.raises(exc, match="計算できない"):
         bench.measure(targets=(3,))
 
 
@@ -267,3 +268,13 @@ def test_background_subtracted_data_do_not_blow_up_the_errors():
     y2, esd2 = inject_pattern(net, esd, np.full(5000, 300.0), gof=1.0, seed=2)
     assert esd2 == pytest.approx(np.sqrt(net + 400.0), rel=0.03)
     assert np.std(y2 - net) == pytest.approx(math.sqrt(300.0), rel=0.05)
+
+
+def test_constant_esd_still_gets_counting_noise():
+    y = np.linspace(10.0, 1000.0, 5000)
+    y2, esd2 = inject_pattern(y, np.full(5000, 5.0), np.full(5000, 300.0), gof=1.0, seed=0)
+    k = 25.0 / 505.0
+    assert esd2 == pytest.approx(np.full(5000, math.sqrt(25.0 + 300.0 * k)))
+    assert np.std(y2 - y) == pytest.approx(math.sqrt(300.0 * k), rel=0.05)
+    with pytest.raises(InjectionError, match="雑音"):
+        inject_pattern(y - 2000.0, np.full(5000, 5.0), np.full(5000, 300.0), gof=1.0, seed=0)
