@@ -3611,7 +3611,7 @@ def run_auto_rietveld(
                     },
                 )
 
-            # 【Size の書き戻し丸め】: revert された段でも記録する (境界到達と同じ規律)。
+            # 【GSAS の丸め】: revert された段でも記録する (境界到達と同じ規律)。
             if clamps.bound_raw:
                 # 箱の丸めで回し直した事実。`m7_stage_bound_hit` は `StabilityOptions` の箱しか見ない
                 #   ので、占有率・`profile_bounds` の凍結はここにだけ現れる。
