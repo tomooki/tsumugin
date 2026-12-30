@@ -432,6 +432,10 @@ class FrameRietveldResult:
     :param validity_passed: 物理妥当性ゲート合格か
     :param refine_failed: 精密化が失敗 (inf 変換) したフレームか
     :param n_obs: 精密化に使った観測点数 (bic 算出用, M10)。既定 0 で後方互換 (bic 未使用時は不要)
+    :param n_params: 最終状態で**実際に精密化した変数の数** (最後に受理された段の ``n_params``;
+        #262 の bic の母数)。**M10 の経路だけが埋める**。0 = 不明 (段の記録が無い runner/スタブ)。
+    :param phase_n_params: 相名→その相の変数の数 (相分率を除く; `AutoRietveldResult.phase_n_params`)。
+        M10 の経路だけが埋める。
     :param residual_report: このフレームの残差分解 (`autorietveld.residual_report` の
         `ResidualReport`)。None なら残差が復元不能 (runner が残差配列を返していない/スタブ)。
 
@@ -526,6 +530,8 @@ class FrameRietveldResult:
     fit_pattern_paths: tuple[str, ...] = ()
     crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
     inadmissible: tuple[str, ...] = ()
+    n_params: int = 0
+    phase_n_params: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

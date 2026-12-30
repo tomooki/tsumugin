@@ -25,6 +25,10 @@ __all__ = [
 ]
 
 
+#: `AnchorConfig.bic_params` の語彙 (#262)。
+BIC_PARAMS = ("refined", "fixed")
+
+
 @dataclass(frozen=True)
 class AnchorConfig:
     """アンカー抽出・双方向解析・crossover 選定の設定。
@@ -41,6 +45,14 @@ class AnchorConfig:
     :param w_unknown: 信頼度合成の未知相フラグ ペナルティ重み。
     :param margin_cap: スコアマージンの飽和上限 (これ以上のマージンは頭打ち)。
     :param bic_tie: crossover 選定で総 bic 同点とみなす許容差 (これ以内は単調性で tie-break)。
+    :param bic_params: 相集合の比較に使う bic の母数 (#262)。``"refined"`` (既定) = 各フレームで
+        **実際に精密化した変数の数** (``FrameRietveldResult.n_params``)。片側だけ段が revert されて共通の
+        変数の数が違うときは多い方にそろえ、違う相の変数だけで差を付ける。区間に数の分からない fit が
+        1 つでもあれば、その区間は両側とも固定母数へ落とし警告する。``"fixed"`` = 旧来の
+        ``base_params + per_phase_params·相数``。**どちらで選んでも両方の ΔBIC が台帳に残る**。
+    :param equalize_starts: 相集合が包含関係にある区間で、比較の前に**少ない相数の側を、多い側の解
+        (格子と相分率) から余分な相を外して磨き直す**か (#262; 既定 True)。同じ相集合の中で bic が
+        下がり、妥当性の合格を失わないときだけ差し替える。争点のフレームごとに精密化が 1 回増える。
     :param base_params: bic の n_params 推定のベース (背景/プロファイル/ゼロ等の非相パラメータ)。
     :param per_phase_params: bic の n_params 推定の 1 相あたりパラメータ数 (scale+格子+プロファイル概算)。
     :param require_bond_validity: crossover 選定に結合距離/配位数の妥当性を課すか (pymatgen 不在は自動 skip)。
@@ -76,6 +88,8 @@ class AnchorConfig:
     w_unknown: float = 0.5
     margin_cap: float = 0.5
     bic_tie: float = 2.0
+    bic_params: str = "refined"
+    equalize_starts: bool = True
     base_params: int = 30
     per_phase_params: int = 12
     require_bond_validity: bool = False
@@ -98,6 +112,14 @@ class AnchorConfig:
                 raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"AnchorConfig.{name} は 0 以上の有限値である必要があります: {value!r}")
+        if self.bic_params not in BIC_PARAMS:
+            raise ValueError(
+                f"AnchorConfig.bic_params は {list(BIC_PARAMS)} のいずれか: {self.bic_params!r}"
+            )
+        if not isinstance(self.equalize_starts, bool):
+            raise ValueError(
+                f"AnchorConfig.equalize_starts は真偽値である必要があります: {self.equalize_starts!r}"
+            )
         if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int):
             raise ValueError(f"AnchorConfig.max_workers は整数である必要があります: {self.max_workers!r}")
         if self.max_workers < 1:
@@ -170,6 +192,8 @@ class Anchor:
     :param fit_pattern_paths: 段階 B の計算パターン (ヒストグラム順, #294)。
     :param crystallite_size_nm: 相名→結晶子サイズ [nm] (段階 B 由来, #290)。アンカーフレーム自身の
         admissibility の入力。既定空 dict (取れない runner/スタブ)。
+    :param n_params: 段階 B で実際に精密化した変数の数 (#262; 0 = 不明)。
+    :param phase_n_params: そのうち相ごとの数 (相分率を除く)。
     """
 
     frame_index: int
@@ -194,6 +218,8 @@ class Anchor:
     exported_cifs: Mapping[str, str] = field(default_factory=dict)
     fit_pattern_paths: tuple[str, ...] = ()
     crystallite_size_nm: Mapping[str, float] = field(default_factory=dict)
+    n_params: int = 0
+    phase_n_params: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def phase_names(self) -> tuple[str, ...]:
@@ -248,6 +274,14 @@ class CrossoverChoice:
     :param rejected: 区間で非許容だった候補フレーム (``{"frame", "direction", "reasons"}`` の列)。
         採られなかった側も含む — ③ が「なぜその相集合を採らなかったか」を検算する根拠。
     :param unconverged: **採用経路**で条件を満たさないフレーム → 理由 (「収束せず」)。
+    :param bic_basis: bic の母数に実際に使った数え方 (#262; ``"refined"`` / ``"fixed"``)。
+        bic で比べていない区間 (``rwp_per_frame``) と空の区間では ``""``。
+    :param delta_bic: 異相集合の区間のフレームごとの ΔBIC = **後方 − 前方** (負 = 後方が良い)。
+        ``{"frame", "refined", "fixed", "refined_uncorrected", "n_params_forward", "n_params_backward", "n_charged_forward",
+        "n_charged_backward"}`` の列。``n_params_*`` = 実際の変数の数、``n_charged_*`` = 罰に使った数
+        (共通の変数の数をそろえた後; `select.charged_params`)。``refined_uncorrected`` =
+        実際の数のまま罰した差 (``refined`` と符号が違えば、採否が片側だけの段の revert に依る)。選択に使わなかった
+        数え方の値も残す。片側の失敗・母数の不明で差が定まらないものは ``None``。
     """
 
     crossover_frame: int | None
@@ -260,3 +294,5 @@ class CrossoverChoice:
     # dict を含む欄は hash に入れない (frozen dataclass の hash 可能性を保つ)
     rejected: tuple[Mapping[str, object], ...] = field(default=(), hash=False)
     unconverged: Mapping[int, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    bic_basis: str = ""
+    delta_bic: tuple[Mapping[str, object], ...] = field(default=(), hash=False)

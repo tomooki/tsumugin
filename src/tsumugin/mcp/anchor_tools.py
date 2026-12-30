@@ -140,6 +140,14 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 # FR-335: 結合ゲートの効き ("" 未適用 / kept / moved / no_valid_candidate)。
                 # "no_valid_candidate" は ③ が相集合を疑い直す手掛かりなので必ず出す。
                 "bond_gate": str(p.get("bond_gate", "")),
+                # #262: 選択に使った母数の数え方 ("refined" / "fixed")、両方の ΔBIC (後方 − 前方)、
+                # 少ない相数の側を多相解から磨き直した記録。
+                "bic_basis": str(p.get("bic_basis", "")),
+                "delta_bic": [
+                    {k: finite_or_none(v) if isinstance(v, float) else v for k, v in d.items()}
+                    for d in p.get("delta_bic", ())
+                ],
+                "equalized": [dict(e_) for e_ in p.get("equalized", ())],
                 # #290 相ごとの admissibility ("" 未適用 = 既定 OFF / kept / unconverged)・
                 # 非許容だった候補フレームと理由 (採られなかった側を含む)・「収束せず」のフレーム。
                 "admissibility": str(p.get("admissibility", "")),
@@ -187,7 +195,12 @@ def anchored_sequential(
     :param anchor_confidence: anchor_table のフレームに与える段階 A 信頼度 (既定 1.0)。
         ``anchor_config.anchor_confidence_min`` 以上であること (既定 0.5 なので 1.0 で通る)
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
-        ``anchor_confidence_min`` / ``base_params`` / ``per_phase_params`` (bic の n_params 推定) 等。
+        ``anchor_confidence_min`` 等。
+        **相集合の比較 (#262)**: ``bic_params`` (既定 ``"refined"``) は bic の母数を実際に精密化した変数の
+        数にする。``"fixed"`` は旧来の ``base_params + per_phase_params·相数``。``equalize_starts`` (既定
+        true) は比較の前に少ない相数の側を多相解の格子・相分率から磨き直す (争点のフレームごとに精密化
+        +1 回)。使った数え方は ``crossovers[].bic_basis``、両方の ΔBIC (後方 − 前方; 負 = 後方が良い) は
+        ``crossovers[].delta_bic``、磨き直しは ``crossovers[].equalized``。
         **相ごとの admissibility (#290, 既定 OFF)**: ``admissibility: true`` で、bic の比較の前に
         結晶子サイズ ≥ ``min_crystallite_size_nm`` (既定 5 nm)・格子長が軸ごとに区間を挟むアンカーの
         値の範囲 ±``max_cell_drift`` (既定 0.05)・争点の相 (両アンカーに共通でない相) の重量分率 >
@@ -228,7 +241,8 @@ def anchored_sequential(
         JSON 越しには渡せない。明示指定時は instrument より優先
     :returns: M9 と同型の系列結果 dict (frames/phase_names/appearances/warnings; per-frame に出版値
         重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
-        ``admissibility``・``rejected``・``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
+        ``bic_basis``・``delta_bic``・``equalized``・``admissibility``・``rejected``・
+        ``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
         ``{"error", "error_type"}`` (③ は LLM なので例外は回復不能)
     """
     from ..insitu.anchor.engine import run_anchored_sequential

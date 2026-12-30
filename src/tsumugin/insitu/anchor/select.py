@@ -9,9 +9,10 @@ Rwp は自由パラメータ増で単調減少するため、相数の多い後�
   k+1..R は後方 (新相あり) を採用 → 相分率が単調な転移経路。同点は単調性で tie-break。
 - **片方向** (端点区間 or 片パス空): 存在する方を全採用。
 
-bic は `AutoRietveldResult` に n_params/chi2 が無いため `chi2 ≈ gof²·(n_obs−n_params)` と相数ベースの
-n_params 推定 (base + per_phase·相数) で再構成する (operando `_frame_bic` と同式)。相数ペナルティのみが
-前方/後方比較を分けるため、n_params の絶対精度は不要。numpy-only。
+bic は `chi2 = gof²·(n_obs−n_params)` から組む。n_params は**実際に精密化した変数の数** (#262, 既定)。
+旧来の固定の推定 (base + per_phase·相数) は 1 相あたり 12 変数分を罰し、GOF が 1 を大きく下回るデータ
+(esd の過大評価) では全 χ² の半分を消さないと新相が採られなかった。`AnchorConfig.bic_params="fixed"`
+で旧来の数え方に戻せる。どちらで選んでも両方の ΔBIC を `CrossoverChoice.delta_bic` に残す。numpy-only。
 
 **相ごとの admissibility (#290, `AnchorConfig.admissibility`; 既定 OFF)**: ON のとき、比較の前に各候補
 フレームを `admissibility.pass_inadmissibility` で検め、候補 crossover を (失敗の数, 非許容の数) の
@@ -33,29 +34,112 @@ from .admissibility import pass_inadmissibility
 from .model import AnchorConfig, CrossoverChoice, Segment, SegmentPass
 
 if TYPE_CHECKING:  # 型注釈専用 — 実行時 import は遅延させ numpy-only を保つ
-    from typing import Mapping
+    from typing import Iterable, Mapping
 
     from ...autorietveld.model import PhaseSpec, ValidityReport
     from .model import Anchor
 
     BondChecker = Callable[..., "ValidityReport"]
 
-__all__ = ["frame_bic", "select_crossover", "assemble_path"]
+__all__ = ["bic_basis", "bond_valid", "charged_params", "frame_bic", "select_crossover", "assemble_path"]
 
 
-def frame_bic(fr: FrameRietveldResult, cfg: AnchorConfig) -> float:
+def frame_bic(
+    fr: FrameRietveldResult, cfg: AnchorConfig, basis: "str | None" = None, charged: int = 0,
+) -> float:
     """フレーム結果の bic = chi2 + n_params·ln(n_obs)。chi2=gof²·(n_obs−n_params)。
 
-    n_params = base_params + per_phase_params·相数。n_obs=0 (未設定) or gof 非有限は inf に縮退させず
-    penalty=0 の縮退 bic (=chi2) を返す (テストスタブは n_obs を設定して相数ペナルティを効かせる)。
+    n_params は ``basis`` (None なら ``cfg.bic_params``) で決まる (#262): ``"refined"`` =
+    ``fr.n_params`` (実際に精密化した変数の数。分からないフレームは固定母数へ落とす)、``"fixed"`` =
+    base_params + per_phase_params·相数。**フレーム同士を比べるときは `bic_basis` で決めた同じ
+    ``basis`` を両方に渡す** (片側だけ固定母数になると罰が不公平)。n_obs=0 (未設定) は penalty=0 の
+    縮退 bic (=chi2) を返す。
+
+    ``charged`` (``"refined"`` のときだけ効く): 罰に使う母数の下限 (`charged_params`)。χ² の復元には
+    常に実際の数を使う。
     """
     if not math.isfinite(fr.gof) or fr.refine_failed:
         return float("inf")
     n_obs = max(int(fr.n_obs), 1)
-    n_params = cfg.base_params + cfg.per_phase_params * max(len(fr.phase_names), 1)
+    n_params = _bic_n_params(fr, cfg, basis or cfg.bic_params)
     dof = max(n_obs - n_params, 1)
     chi2 = fr.gof * fr.gof * dof
+    if (basis or cfg.bic_params) == "refined":
+        n_params = max(n_params, charged)
     return chi2 + n_params * math.log(n_obs)
+
+
+def _bic_n_params(fr: FrameRietveldResult, cfg: AnchorConfig, basis: str) -> int:
+    if basis == "refined" and fr.n_params > 0:
+        return int(fr.n_params)
+    return cfg.base_params + cfg.per_phase_params * max(len(fr.phase_names), 1)
+
+
+def bic_basis(frames: "Iterable[FrameRietveldResult]", cfg: AnchorConfig) -> str:
+    """比べるフレーム全部に使う bic の母数の数え方 (`BIC_PARAMS`)。
+
+    実際の変数の数が 1 つでも分からなければ全体を固定母数にする。失敗した fit は bic が inf で
+    母数を使わないので数えない。
+    """
+    if cfg.bic_params != "refined":
+        return cfg.bic_params
+    usable = (f for f in frames if not f.refine_failed and math.isfinite(f.gof))
+    return "refined" if all(f.n_params > 0 for f in usable) else "fixed"
+
+
+def _free_fractions(fr: FrameRietveldResult) -> int:
+    """自由な相分率の数。和=1 で 1 つ、``lock_fractions`` (総量の拘束) が効けばさらに 1 つ減る。"""
+    locked = fr.alkali_constraint_applied == "lock_fractions"
+    return max(len(fr.phase_names) - 1 - int(locked), 0)
+
+
+def charged_params(f: FrameRietveldResult, b: FrameRietveldResult) -> "tuple[int, int] | None":
+    """相集合の違う 2 つの fit の罰に使う母数 (前方, 後方) (#262)。
+
+    段の受理は Rwp で決まるので、2 つの fit で**受理された段が違う**ことがある。どちらの側でも起き、
+    素の数で比べると相の有無と関係ない変数の差が罰に混ざる: 相を足した側で共通の段が revert されると
+    足した相の罰が 0 や負になり (合成データの実測: 1 相 15 変数・2 相 13 変数)、少ない側で revert
+    されると、無関係な変数まで足した相の罰になる (同 1 相 13 変数・2 相 24 変数)。
+
+    そこで両側に共通の部分 (相に属さない変数と、両方にある相の変数) を**多い方の数にそろえ**、違う相の
+    変数と自由な相分率の数だけで差が付くようにする。
+
+    違う相の数 (``phase_n_params``) が無ければ ``None`` — 相の罰を決められないので、呼び出し側は固定母数へ
+    落とす。失敗した fit は bic が inf で母数を使わないので、実際の数をそのまま返す。
+    """
+    nf, nb = int(f.n_params), int(b.n_params)
+    names_f, names_b = frozenset(f.phase_names), frozenset(b.phase_names)
+    if names_f == names_b or f.refine_failed or b.refine_failed:
+        return nf, nb
+    only_f, only_b = names_f - names_b, names_b - names_f
+    if not (only_f <= f.phase_n_params.keys() and only_b <= b.phase_n_params.keys()):
+        return None
+    own_f = sum(int(f.phase_n_params[p]) for p in only_f) + _free_fractions(f)
+    own_b = sum(int(b.phase_n_params[p]) for p in only_b) + _free_fractions(b)
+    common = max(nf - own_f, nb - own_b)
+    return common + own_f, common + own_b
+
+
+def _delta_bic(
+    f: FrameRietveldResult, b: FrameRietveldResult, cfg: AnchorConfig,
+) -> "dict[str, object]":
+    """1 フレームの ΔBIC (後方 − 前方) を両方の数え方で (#262)。定まらない差は None。"""
+    charged = charged_params(f, b)
+    cf, cb = charged or (int(f.n_params), int(b.n_params))
+
+    def diff(basis: str, cf: int = cf, cb: int = cb) -> "float | None":
+        value = frame_bic(b, cfg, basis, cb) - frame_bic(f, cfg, basis, cf)
+        return value if math.isfinite(value) else None
+
+    known = charged is not None and f.n_params > 0 and b.n_params > 0
+    return {
+        "frame": f.frame_index, "refined": diff("refined") if known else None,
+        "fixed": diff("fixed"),
+        # 共通の変数の数をそろえない差。refined と符号が違えば、採否が段の受理の差に依っている
+        "refined_uncorrected": diff("refined", 0, 0) if known else None,
+        "n_params_forward": int(f.n_params), "n_params_backward": int(b.n_params),
+        "n_charged_forward": cf, "n_charged_backward": cb,
+    }
 
 
 def _new_phase_fraction(fr: FrameRietveldResult, new_phases: "frozenset[str]") -> float:
@@ -109,6 +193,14 @@ def _bond_ok_frame(
     return ok
 
 
+def bond_valid(fr: FrameRietveldResult, specs: "Iterable[PhaseSpec]", cfg: AnchorConfig) -> bool:
+    """1 フレームの結合距離/配位数が妥当か (`select_crossover` の結合ゲートと同じ判定)。"""
+    from ...autorietveld.validity import check_bond_validity  # 遅延 import
+
+    by_name = {s.phase_name: s for s in specs}
+    return _bond_ok_frame(fr, by_name, cfg, check_bond_validity, {}, direction="")
+
+
 def select_crossover(
     seg: Segment, fwd: SegmentPass, bwd: SegmentPass, cfg: AnchorConfig = AnchorConfig(),
     bond_checker: "BondChecker | None" = None,
@@ -151,8 +243,11 @@ def select_crossover(
     # 片方向のみ (端点区間 or 片パス空) → 存在する方を全採用 (非許容は「収束せず」と印を付ける)
     if have_f != have_b:
         src, bad = (fr_, bad_f) if have_f else (br_, bad_b)
-        tb = sum(frame_bic(src[j], cfg) for j in inner if j in src)
-        return _with_adm(CrossoverChoice(None, tb, reason="single_direction"), dict(bad))
+        basis = bic_basis((src[j] for j in inner if j in src), cfg)
+        tb = sum(frame_bic(src[j], cfg, basis) for j in inner if j in src)
+        return _with_adm(
+            CrossoverChoice(None, tb, reason="single_direction", bic_basis=basis), dict(bad)
+        )
 
     left_names = frozenset(seg.left.phase_names) if seg.left is not None else frozenset()
     right_names = frozenset(seg.right.phase_names) if seg.right is not None else frozenset()
@@ -174,8 +269,13 @@ def select_crossover(
 
     # 異相集合 → 総 bic 最小の crossover を全探索 (s = 前方採用する先頭フレーム数)
     new_phases = right_names - left_names
-    fb = [frame_bic(fr_[j], cfg) for j in inner]
-    bb = [frame_bic(br_[j], cfg) for j in inner]
+    basis = bic_basis((src[j] for src in (fr_, br_) for j in inner), cfg)
+    charged = [charged_params(fr_[j], br_[j]) for j in inner]
+    if any(c is None for c in charged):
+        basis = "fixed"  # 相ごとの数が無く、足した相の罰を決められない
+    pairs = [c or (0, 0) for c in charged]
+    fb = [frame_bic(fr_[j], cfg, basis, c[0]) for j, c in zip(inner, pairs)]
+    bb = [frame_bic(br_[j], cfg, basis, c[1]) for j, c in zip(inner, pairs)]
     m = len(inner)
     cands: list[tuple[int, float, bool]] = []
     for s in range(0, m + 1):
@@ -258,7 +358,8 @@ def select_crossover(
     adopted_tb = cands[best_s][1]
     choice = CrossoverChoice(
         crossover_frame=crossover_frame, total_bic=adopted_tb, onset_frame=onset_frame,
-        monotonic=best_mono, reason="bic_crossover", bond_gate=bond_gate,
+        monotonic=best_mono, reason="bic_crossover", bond_gate=bond_gate, bic_basis=basis,
+        delta_bic=tuple(_delta_bic(fr_[j], br_[j], cfg) for j in inner),
     )
     adopted = {j: (bad_f if idx < best_s else bad_b).get(j, ()) for idx, j in enumerate(inner)}
     return _with_adm(choice, adopted)
