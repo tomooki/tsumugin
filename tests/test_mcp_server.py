@@ -248,7 +248,8 @@ def test_create_mcp_server_wires_all_eight_tools():
     # +5: 装置パラメータ (FR-502: list_instrument_presets/read_pattern_metadata/
     #     create_instrument_params/inspect_instrument_params/calibrate_instrument) → 43
     # +1: export_brml_frames (Bruker .brml の operando 系列をフレームへ書き出す, 設計 #281 T6) → 45
-    assert len(MCP_TOOLS) == 45
+    # +1: measure_detection_limit (相選択の検出限界の陽性対照, #262 要望 3) → 46
+    assert len(MCP_TOOLS) == 46
 
 
 def _collect_tool_names(server: object) -> list[str]:

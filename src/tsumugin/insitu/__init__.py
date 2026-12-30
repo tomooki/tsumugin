@@ -35,7 +35,13 @@ from .parametric import (
     transition_from_fractions,
 )
 from .phaseid import IdentifiedPhase, identify_new_phases, phasespec_to_reference
-from .anchor import AnchorConfig, run_anchored_sequential
+from .anchor import (
+    AnchorConfig,
+    DetectionConfig,
+    DetectionLimitResult,
+    measure_detection_limit,
+    run_anchored_sequential,
+)
 from .repair import (
     Discontinuity,
     FrameRepair,
@@ -64,6 +70,8 @@ __all__ = [
     "CONSTRAINT_MODES",
     "Cell",
     "ChargeConstraintConfig",
+    "DetectionConfig",
+    "DetectionLimitResult",
     "Discontinuity",
     "FractionBasis",
     "FractionBasisUnavailableError",
@@ -96,6 +104,7 @@ __all__ = [
     "lattice_baseline",
     "make_gsas_runner",
     "make_runner",
+    "measure_detection_limit",
     "phasespec_to_reference",
     "pseudo_variable_series",
     "repair_isolated",

@@ -25,10 +25,13 @@ per-frame 独立 3 相固定 fit で再生産した。本ツールはその ②�
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Callable, Mapping, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld import PhaseSpec
+from .._config_spec import check_int, check_str, check_str_tuple
+from ..insitu.anchor.detection import DetectionConfig
 from ..insitu.anchor.model import AnchorConfig
 from ..insitu.model import FrameSpec
 from ._degrade import degrade_domain_errors, degrade_oserror
@@ -40,7 +43,7 @@ from .insitu_tools import (
     seq_result_to_dict,
 )
 
-__all__ = ["ANCHOR_TOOLS", "anchored_sequential"]
+__all__ = ["ANCHOR_TOOLS", "anchored_sequential", "measure_detection_limit"]
 
 
 def _identifier_from_table(
@@ -347,7 +350,131 @@ def _attach_ab_checks(anchors: "list[dict]", ledger) -> None:
             a["ab_check"] = ab
 
 
+def _jsonable(value: object) -> object:
+    """dict/列を辿り、非有限の float を None にする。"""
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return finite_or_none(value) if isinstance(value, float) else value
+
+
+@degrade_oserror
+@degrade_domain_errors
+def measure_detection_limit(
+    frames: Sequence[Mapping[str, object]],
+    phases: Sequence[Mapping[str, object]],
+    minority_phase: str,
+    target_frames: Sequence[int],
+    *,
+    anchor_table: Mapping[str, Sequence[str]] | None = None,
+    anchor_config: Mapping[str, object] | None = None,
+    detection: Mapping[str, object] | None = None,
+    two_theta_limits: Sequence[float] | None = None,
+    instrument: Mapping[str, object] | None = None,
+    gpx_dir: str | None = None,
+    save_gpx: bool = True,
+    runner: Callable | None = None,
+    injector: Callable | None = None,
+    reason: str = "",
+) -> dict:
+    """**相選択の検出限界を測る陽性対照** (#262): 既知量の少数相を実測フレームへ足し、`anchored_sequential`
+    と同じ手順に相を選ばせて、常に採用される最小の量を返す。
+
+    「少数相は無い」と報告する前に呼ぶ。``anchored_sequential`` に渡したのと**同じ** ``frames`` /
+    ``phases`` / ``anchor_table`` / ``anchor_config`` / ``two_theta_limits`` / ``instrument`` を渡すこと —
+    設定が違えば検出限界も違う。``charge_constraint`` には未対応 (相分率を拘束した本番の限界は測れない)。
+
+    :param minority_phase: 検出限界を測る相の名前 (``phases`` に在ること)
+    :param target_frames: 量を足すフレーム番号の列。**その相が無いと見ている、アンカーでないフレーム**を
+        2–5 枚。1 枚ごとに (1 + 3 × 量の数) 回ほど精密化する (アンカーは全体で 1 回ずつ)
+    :param anchor_table: 本番と同じ表。対象の両隣のアンカーの差が ``minority_phase`` だけであること。両隣とも
+        その相を含まなければ、在る側のアンカーを対象フレームから作る (``synthetic_anchors``)。省略すると両側とも
+        対象フレームから作り、主相は ``phases`` の残り全部 (パターン 1 枚でも測れる)
+    :param detection: ``{"doses": [0.01, 0.02, 0.05, 0.1, 0.15, 0.2], "reference_dose": 0.3, "noise_seed": 0,
+        "injected_cell": null, "crystallite_size_um": null, "microstrain": null}`` (既定)。``doses`` は
+        **重量分率の分数** (5 wt% = 0.05)。0 (陰性対照) は必ず測る。``injected_cell`` [a,b,c,α,β,γ] は足す相の格子
+        (null = 在る側の実アンカーの精密化格子、実アンカーが無ければ構造ファイルの値)。
+        線幅は null なら主相と同じ — **細かい粒子の相なら ``crystallite_size_um`` を渡す** (広い線は検出しにくい)
+    :param instrument: `anchored_sequential` と同じ spec。**GSAS-II だけ** (``backend: "topas"`` と、フレームごとの
+        ``paths`` は error dict)
+    :param gpx_dir: 成果物の根。足したパターン (``injected_f*/*.xye``) と全精密化の .gpx を 1 つの run の下に残す
+    :param save_gpx: 保存の opt-out (既定 True)
+    :param runner: **注入/テスト用** callable (JSON では渡せない)
+    :param injector: **注入/テスト用** callable (JSON では渡せない)
+    :returns: ``detection_limit`` (重量分率; 決まらなければ null) と ``status``:
+        ``bracketed`` = 1 つ下の量で落ちた / ``at_or_below_smallest_dose`` = 限界は最小の量以下 (より少ない量を
+        足して測り直せる) / ``not_reached`` = 最大の量でも落ちた / ``detected_without_injection`` = 何も足さなくても
+        採用された (その相が在るか、偽相を採る設定) / ``incomplete`` = 測れなかった点があり ``detection_limit`` は
+        上限でしかない。``by_frame`` はフレームごとの同じ 2 値、
+        ``injected_cells`` は足した相の格子 (null = 構造ファイルの値)、``outcomes[]`` は 1 点ごとの ``status``
+        (``detected``/``not_detected``/``not_contested``/``failed``)・``delta_bic`` (**少数相あり − なし**、
+        負 = ありを採る)・採用した fit の ``weight_fraction``±esd (足した量と比べる)・``ambiguous``・``inadmissible``。
+        spec 不正は ``{"error", "error_type"}``
+    """
+    from ..insitu.anchor.detection import measure_detection_limit as measure
+
+    try:
+        gpx_dir, save_gpx = gpx_args(gpx_dir, save_gpx)
+        frame_specs = [FrameSpec.from_dict(f) for f in frames]
+        phase_specs = [PhaseSpec.from_dict(p) for p in phases]
+        check_str("minority_phase", minority_phase)
+        if isinstance(target_frames, (str, bytes)) or not isinstance(target_frames, Sequence):
+            raise ValueError(f"target_frames はフレーム番号のリストです: {target_frames!r}")
+        targets = [check_int("target_frames", t) for t in target_frames]
+        table = None
+        if anchor_table is not None:
+            table = {
+                int(k): check_str_tuple(f"anchor_table[{k!r}]", row, item="相名") for k, row in anchor_table.items()
+            }
+        cfg = AnchorConfig.from_dict(anchor_config or {})
+        det = DetectionConfig.from_dict(detection if detection is not None else {})
+        limits = _parse_two_theta_limits(two_theta_limits)
+        if runner is None:
+            if instrument is None:
+                return {
+                    "error": "measure_detection_limit には anchored_sequential に渡したのと同じ instrument spec が"
+                             "必要です",
+                    "error_type": "MissingInstrumentError",
+                }
+            if instrument.get("paths") is not None:
+                raise ValueError(
+                    "measure_detection_limit は instrument.paths (フレームごとの装置ファイル) に未対応です。"
+                    "対象フレームの装置ファイルを path に 1 つ渡してください")
+            runner = _runner_from_instrument(
+                instrument, frame_specs, limits, None,
+                series_phase_names=[p.phase_name for p in phase_specs],
+            )
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        return {"error": str(exc), "error_type": type(exc).__name__}
+    try:
+        result = measure(
+            frame_specs, phase_specs, minority_phase, targets, runner=runner, anchor_table=table, cfg=cfg,
+            detection=det, injector=injector, gpx_dir=gpx_dir, save_gpx=save_gpx,
+        )
+    except ValueError as exc:  # 組み合わせの誤り (対象がアンカー等)。それ以外の型は論理バグなので隠さない
+        return {"error": str(exc), "error_type": type(exc).__name__}
+    return _jsonable({  # type: ignore[return-value]
+        "minority_phase": result.minority_phase,
+        "detection_limit": result.limit.weight_fraction,
+        "status": result.limit.status,
+        "by_frame": {
+            k: {"detection_limit": v.weight_fraction, "status": v.status} for k, v in result.by_frame.items()
+        },
+        "outcomes": [dataclasses.asdict(o) for o in result.outcomes],
+        "injected_cells": result.injected_cells,
+        "base_phases": result.base_phases,
+        "synthetic_anchors": result.synthetic_anchors,
+        "detection": dataclasses.asdict(det),
+        "warnings": result.warnings,
+        "gpx_dir": result.gpx_dir,
+        "ledger_verified": result.ledger.verify(),
+        "reason": reason,
+    })
+
+
 #: MCP_TOOLS へマージする M10 ツール (Issue #97: ①→② カバレッジ規則④)。
 ANCHOR_TOOLS: Mapping[str, object] = {
     "anchored_sequential": anchored_sequential,
+    "measure_detection_limit": measure_detection_limit,
 }
