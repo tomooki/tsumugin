@@ -181,6 +181,10 @@ result = run_auto_rietveld([hx, ht1, ht2], phases)
 13. **実験室 X 線は背景項を多く** (M9): 背景が複雑で 6 項では不足。`make_gsas_runner(background_coeffs=24)`
     等で 20+ 項にする (CaTeO3 で 6→24 が Rwp を大きく下げた)。**Kα2 除去済データ (HighScore 等) は Kα1
     単色 instprm** を使う (Kα2 satellite の phantom が最大の系統残差)。
+14. **GSAS の Size は [0.001, 10] µm へ Rwp 計算の後で黙って丸められる** (T4 実測 2026-11-03):
+    engine は丸められた Size を置き直して凍結し、段を回し直す (note `size_pinned=N`; 残れば
+    `gate:size_clamp` で revert)。修正前の GSAS T4 12.76% は保存 gpx に存在しない状態の値だった
+    (再評価 27.4%)。`size_pinned` の Size と、負の等方 Mustrain (validity 警告) は**物理値として報告しない**。
 
 **TOPAS の既定の段列と最終検査 (2026-12-22)**: 低角 (d ≥ 1.34 Å) だけで合わせてから全域へ広げる
 (`full_range` 段で Rwp が上がるのは正常)。結晶子サイズ・微小歪みは `instrument_profile` を与えたとき
