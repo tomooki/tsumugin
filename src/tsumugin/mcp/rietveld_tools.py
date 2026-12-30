@@ -784,6 +784,10 @@ def auto_rietveld(
         既定レシピに ``cell_displacement`` 段 (入射面の変位 s₀) が入る。既知格子の集電体 1 相を
         ``refine_cell: false`` にして内部標準にすること (s₀ は全相共通の格子のずれと縮退する)。返り値の
         ``hist_cell_displacement_mm`` / ``hist_cell_layer_mu`` を系列の固定値に使う。雛形は skills/insitu。
+        **``hap_size`` / ``hap_mustrain`` (GSAS) は ``validity.warnings`` とセットで読む**:
+        ``histograms[].instrument_profile`` (``calibrate_instrument`` の ``profile`` を ``values`` に入れる)
+        を与えないヒストグラムの値は結晶子サイズ・微小歪みとして引用できず、その旨の警告が付く。
+        esd が小さいことは決まった証拠にならない。esd が null で 1.0 / 1000 なら解いていない初期値。
     :param seed_profile: **``backend="topas"`` 専用**。装置ファイルの Caglioti 係数を TCHZ の
         初期値へ換算して渡す (TOPAS は装置ファイルのプロファイルを読まないため)。
         **放射光では効果が大きい** (実測 T4 32.74 → 20.13%)。CW 中性子・ラボ X 線では

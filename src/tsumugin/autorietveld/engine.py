@@ -58,6 +58,12 @@ from .diagnostics import (
     read_variable_values,
     split_weak_variables,
 )
+from .microstructure import (
+    DEFAULT_MUSTRAIN,
+    DEFAULT_SIZE_UM,
+    WidthHistogram,
+    microstructure_warnings,
+)
 from .model import (
     AutoRietveldResult,
     CellEsd,
@@ -2408,6 +2414,41 @@ def _microstructure_maps(g2phases, g2hists):
     return size, strain, size_esd, strain_esd
 
 
+def _microstructure_warnings(gpx, g2phases, g2hists, histograms) -> tuple[str, ...]:
+    """サイズ/歪みを引用できない理由 (観測のみ — 失敗はフィットを落とさず警告に残す)。
+
+    最終段の共分散に無い変数でも、値が GSAS の初期値から動いていれば「解いた」に数える
+    (研磨や自動凍結で最後に止めた変数)。
+    """
+    try:
+        values = dict(read_variable_values(gpx))
+        for ph in g2phases:
+            for hist in g2hists:
+                hap = ph.data["Histograms"].get(hist.name) or {}
+                for item, default in (
+                    ("Size", DEFAULT_SIZE_UM), ("Mustrain", DEFAULT_MUSTRAIN)
+                ):
+                    if item in hap and float(hap[item][1][0]) != default:
+                        values.setdefault(f"{ph.id}:{hist.id}:{item};i", float(hap[item][1][0]))
+        return microstructure_warnings(
+            values,
+            [(int(ph.id), ph.name) for ph in g2phases],
+            [
+                WidthHistogram(
+                    index=i, hid=int(h.id), is_tof=spec.radiation.is_tof, fixed_profile=fixed
+                )
+                for i, (h, spec, fixed) in enumerate(
+                    zip(g2hists, histograms, _fixed_profile_flags(histograms), strict=True)
+                )
+            ],
+        )
+    except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない
+        return (
+            f"サイズ/歪みが引用できるかを判定できませんでした ({type(exc).__name__}: {exc})。"
+            "引用しないでください",
+        )
+
+
 def _extract_phase_fractions(g2phases, g2hists) -> list[float]:
     """先頭ヒストグラムにおける各相の相分率 (HAP Scale) を返す (多相の和=1 検査用, M6)。
 
@@ -3592,7 +3633,12 @@ def run_auto_rietveld(
         validity = ValidityReport(
             passed=validity.passed and prof_report.passed,
             checks=validity.checks + prof_report.checks,
-            warnings=validity.warnings + prof_report.warnings + pre_warnings,
+            warnings=(
+                validity.warnings
+                + prof_report.warnings
+                + _microstructure_warnings(gpx, g2phases, g2hists, histograms)
+                + pre_warnings
+            ),
         )
         hist_profile = tuple({k: v for k, (v, _) in d.items()} for d in prof_full)
         # 解放フラグは捨てない (esd の有無とは別の問いに答える — model.py の宣言を参照)。

@@ -182,6 +182,11 @@ result = run_auto_rietveld([hx, ht1, ht2], phases)
     等で 20+ 項にする (CaTeO3 で 6→24 が Rwp を大きく下げた)。**Kα2 除去済データ (HighScore 等) は Kα1
     単色 instprm** を使う (Kα2 satellite の phantom が最大の系統残差)。
 
+**GSAS の結晶子サイズ・微小歪みも `instrument_profile` を与えたヒストグラムだけ引用する (2026-12-23)**:
+装置の X と Size、Y と Mustrain は同じ角度依存で、同時に解くと和しか決まらない (実測の相関 1.0000・esd は
+小さいまま)。`validity.warnings` に理由が出る。`hap_size` の 0.001 µm は丸めた値で「1 nm の結晶子」では
+ない。実測は `docs/benchmark/gsas-width-degeneracy/README.md`。
+
 **TOPAS の既定の段列と最終検査 (2026-12-22)**: 低角 (d ≥ 1.34 Å) だけで合わせてから全域へ広げる
 (`full_range` 段で Rwp が上がるのは正常)。結晶子サイズ・微小歪みは `instrument_profile` を与えたとき
 だけ段が出る — 無い解析の値は引用しない。`final_checks.pawley.gap` が小さいのに Rwp が高ければ構造でなく

@@ -1519,6 +1519,9 @@ class AutoRietveldResult:
     #   **収束の判定対象は「構造 + 歪」**であり、Caglioti U/V/W のような装置側の nuisance とは
     #   区別する必要がある (プロファイルは最良フィットを選べば足りるが、歪は物理量)。
     #   異方 (uniaxial/generalized) の場合は代表成分 (等方相当) のみを載せる。
+    #   ⚠ **引用できるのは `HistogramSpec.instrument_profile` を与えたヒストグラムだけ**。それ以外は
+    #   幅を合わせる道具で、理由は `validity.warnings` に出る (`microstructure.py`)。解いていなければ
+    #   GSAS の初期値 (1.0 µm / 1000) がそのまま載る — esd の None がその印。
     hap_size: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     hap_mustrain: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     # 同型の 2 状態 esd (``>0.0`` / ``None``)。
