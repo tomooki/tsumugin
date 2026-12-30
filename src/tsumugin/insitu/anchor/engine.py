@@ -34,11 +34,15 @@ from .select import assemble_path, select_crossover
 __all__ = ["run_anchored_sequential"]
 
 
-def _anchor_frame_result(anchor: Anchor) -> FrameRietveldResult:
-    """確定アンカーの段階 B 結果を FrameRietveldResult に写す。"""
+def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResult:
+    """確定アンカーの段階 B 結果を FrameRietveldResult に写す。
+
+    ``frame`` はアンカーの入力フレーム。`Anchor` はデータのパスを持たないので、区間内のフレームと
+    同じく入力から写す (#264: 空にするとパスで引く処理がアンカーだけを黙って取りこぼす)。
+    """
     return FrameRietveldResult(
         frame_index=anchor.frame_index, axis_value=anchor.axis_value,
-        data_path="", rwp=anchor.rwp, gof=anchor.gof,
+        data_path=frame.data_path, rwp=anchor.rwp, gof=anchor.gof,
         refined_cells=dict(anchor.refined_cells),
         phase_fractions=dict(anchor.phase_fractions), phase_names=anchor.phase_names,
         validity_passed=anchor.validity_passed,
@@ -210,7 +214,9 @@ def _run_anchored_sequential(
     segments = build_segments(anchors, n)
 
     # frame_index → FrameRietveldResult (アンカー + 採用内側フレーム)
-    assembled: dict[int, FrameRietveldResult] = {a.frame_index: _anchor_frame_result(a) for a in anchors}
+    assembled: dict[int, FrameRietveldResult] = {
+        a.frame_index: _anchor_frame_result(a, frames[a.frame_index]) for a in anchors
+    }
     # #290 (admissibility ON): アンカーフレーム自身もサイズ (と opt-in の validity) を検める —
     #   ゴーストがアンカーの相集合に入ると区間側の検査では見えない
     if cfg.admissibility:

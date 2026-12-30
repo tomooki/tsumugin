@@ -248,3 +248,27 @@ def test_anchored_frames_carry_the_refined_cifs_and_fit_patterns():
     assert [f.fit_pattern_paths for f in res.frames] == [
         (f"runs/f{i}.xye/fit_h0.txt",) for i in range(3)
     ]
+
+
+def test_every_frame_carries_its_own_data_path():
+    """#264: アンカーも区間内 (精密化の失敗を含む) も、入力 `FrameSpec.data_path` をそのまま運ぶ。
+
+    アンカーだけ "" だと、パスをキーに結果を引く処理がアンカーだけを黙って取りこぼす。
+    アンカーを途中 (1, 3) に置き、アンカーの並び順とフレーム番号の取り違えも検出する。
+    """
+    anchors = {1, 3}
+
+    def identifier(frame):
+        return (0.9 if _idx(frame) in anchors else 0.1, (ALPHA,))
+
+    def runner(frame, phases, cells):
+        rwp = float("inf") if _idx(frame) == 4 else 9.0
+        return _res(rwp, {"alpha": (5.0, 5.0, 5.0, 90, 90, 90)}, {"alpha": 1.0})
+
+    frames = _frames(5)
+    res = run_anchored_sequential(frames, [ALPHA], runner=runner, identifier=identifier)
+
+    # 前提: 1 と 3 だけがアンカーで、4 は区間内で精密化に失敗したフレーム
+    assert {e.payload["frame"] for e in res.ledger.entries if e.kind == "m10_anchor"} == anchors
+    assert res.frames[4].refine_failed
+    assert [f.data_path for f in res.frames] == [f.data_path for f in frames]
