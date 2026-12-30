@@ -19,6 +19,7 @@ from tsumugin.mcp.__main__ import build_session
 from tsumugin.mcp._session_spec import (
     candidate_sets_from_spec,
     engine_notes,
+    uneven_step_note,
 )
 from tsumugin.mcp.tools import (
     SESSION_TRANSITIONS,
@@ -318,6 +319,9 @@ def test_a_candidate_that_failed_to_refine_is_named():
     )
     assert any("hyp-0001" in w and "失敗" in w for w in out["warnings"])
     assert any("hyp-0001" in w for w in list_hypotheses(after)["warnings"])
+    compared = compare_hypotheses(after, ["hyp-0000", "hyp-0001"])
+    assert compared["failed_ids"] == ["hyp-0001"]
+    assert {c["id"]: c["probability"] for c in compared["compared"]}["hyp-0001"] is None
     # 精密化していない仮説は採択できない
     refused = accept_hypothesis(after, "hyp-0001", by="human")
     assert refused["error"] == "not_refined" and not after.selection.accepted
@@ -357,6 +361,12 @@ def test_background_noise_is_not_an_unknown_phase():
     assert any("背景" in w for w in out["warnings"])
     clean_out = submit_analysis(build_session("simulated"), GRID, clean, [[_p(4.0, "A")]])
     assert clean_out["warnings"] == []
+
+
+def test_uneven_two_theta_step_is_reported_for_gsas():
+    uneven = np.concatenate([np.arange(8, 10, 0.5), np.arange(10, 20, 0.02)])
+    assert "間隔" in uneven_step_note("gsasii", uneven)
+    assert uneven_step_note("gsasii", GRID) is None and uneven_step_note("simulated", uneven) is None
 
 
 def test_comparison_names_ids_it_could_not_compare():
@@ -425,7 +435,7 @@ def test_settings_the_engine_ignores_are_reported(tmp_path):
         [[_p("x", "A")]],
         [[_p(4.0, None)]],
         [[_p(4.0, "A", scale=float("nan"))]],
-        [[_p(4.0, "A", wt_frac=-0.1)]],
+        [[_p(4.0, "A", wt_frac=0.0)]],
         [[_p(4.0, "A", occupancies={"Ni": float("inf")})]],
     ],
 )

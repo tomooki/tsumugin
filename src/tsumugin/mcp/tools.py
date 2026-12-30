@@ -46,6 +46,7 @@ from ._session_spec import (
     checked_histograms,
     engine_notes,
     pattern_from_spec,
+    uneven_step_note,
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
 from ..selection.engine import FinalSelectionEngine, detect_escalations
@@ -134,7 +135,7 @@ def submit_analysis(
     【記録】: ``ledger.append("mcp_submit", {..., "reason": reason})`` (REQ-025)。応答は素の型 dict。
 
     :param candidate_phase_sets: ``[[相, ...], ...]``。相は ``{"phase_ref": str, "lattice": {"a","b","c",
-      "alpha","beta","gamma"}, "structure_ref": CIF パス, "scale", "wt_frac", "occupancies"}``
+      "alpha","beta","gamma"}, "structure_ref": CIF パス, "scale", "occupancies"}``
       (phase_ref / lattice の a,b,c が必須、角度は既定 90)。**実データでは structure_ref を必ず付ける** —
       無いとエンジンは仮の構造で計算する (``warnings`` に載る)
     :param histograms: joint 検証用の ``JointHistogram`` (① を直接使うとき専用)。JSON では渡せない —
@@ -311,9 +312,12 @@ def _submit(
 
     engine = getattr(session.backend, "name", "")
     notes = list(engine_notes(engine, candidate_phase_sets))
-    background = background_note(engine, two_theta, intensity)
-    if background is not None:
-        notes.append(background)
+    for note in (
+        background_note(engine, two_theta, intensity),
+        uneven_step_note(engine, two_theta),
+    ):
+        if note is not None:
+            notes.append(note)
     failed = [hid for hid in search_result.hypotheses if _failed(hid, search_result, verification)]
     if failed:
         # 失敗は chi2=inf・確率 0 で返るので、黙っていると「比べて負けた」と読めてしまう
@@ -476,17 +480,24 @@ def compare_hypotheses(
         )
     else:
         ranked = rank(hypotheses, backend)
+    failed = {
+        h.id for h in hypotheses if _failed(h.id, session.search_result, session.verification)
+    }
     return {
         # ChemPlausibility を配線したかを ③ に明示 (降格の有無で数字の解釈が変わる)
         "chem_demotion_applied": chem_context is not None,
         # 今回の投入に無く、比べなかった id (前の投入の id など)。確率は残りの仮説だけのもの
         "unknown_ids": unknown_ids,
+        # 精密化に失敗し、比べられていない id (確率は付けない)
+        "failed_ids": sorted(failed),
         "compared": [
             {
                 "id": rk.hypothesis.id,
                 # 【有限化 (F1)】: 失敗仮説では probability/evidence.value が非有限になりうる。
                 #   json.dumps(allow_nan=False) クラッシュを防ぐため finite_or_none で None 化 🔵
-                "probability": finite_or_none(rk.probability),
+                "probability": (
+                    None if rk.hypothesis.id in failed else finite_or_none(rk.probability)
+                ),
                 "evidence": {
                     "backend": str(rk.evidence.backend),
                     "value": finite_or_none(rk.evidence.value),

@@ -24,12 +24,12 @@ __all__ = [
     "checked_histograms",
     "engine_notes",
     "pattern_from_spec",
+    "uneven_step_note",
 ]
 
 _LATTICE_KEYS = frozenset({"a", "b", "c", "alpha", "beta", "gamma"})
-_PHASE_KEYS = frozenset(
-    {"phase_ref", "lattice", "scale", "wt_frac", "occupancies", "structure_ref"}
-)
+# wt_frac は受けない: どのエンジンも精密化せず、小さい値はガードが全ての段を取り消す原因になる
+_PHASE_KEYS = frozenset({"phase_ref", "lattice", "scale", "occupancies", "structure_ref"})
 
 
 def _refuse_unknown(label: str, spec: Mapping[str, object], allowed: frozenset[str]) -> None:
@@ -68,9 +68,8 @@ def _phase(spec: object, label: str) -> PhaseInstance:
         raise ValueError(f"{label}.lattice は正の有限値で指定してください: {values}")
     if not (math.isfinite(phase.scale) and phase.scale > 0):
         raise ValueError(f"{label}.scale は正の有限値で指定してください: {phase.scale!r}")
-    amounts = [*phase.occupancies.values(), *([] if phase.wt_frac is None else [phase.wt_frac])]
-    if not all(math.isfinite(v) and v >= 0 for v in amounts):
-        raise ValueError(f"{label} の occupancies / wt_frac は 0 以上の有限値で指定してください")
+    if not all(math.isfinite(v) and v >= 0 for v in phase.occupancies.values()):
+        raise ValueError(f"{label} の occupancies は 0 以上の有限値で指定してください")
     return phase
 
 
@@ -146,6 +145,17 @@ def background_note(
         f"強度の約 {share:.0%} が背景です。仮説の順位付けは背景を合わせないため、正しい相でも Rwp が"
         "大きくなり all_high_r が出ます。背景を引いても測定の重みは戻らないので、Rwp の絶対値で相を"
         "棄却せず、当てはまりは生データを使う auto_rietveld で確かめてください。"
+    )
+
+
+def uneven_step_note(engine: str, two_theta: np.ndarray) -> str | None:
+    """GSAS-II の計算パターンは最初の 2 点の間隔を全域に使うので、不等間隔では未知相の判定が狂う。"""
+    step = np.diff(two_theta)
+    if engine != "gsasii" or float(step.max()) <= 1.5 * float(step.min()):
+        return None
+    return (
+        "2θ の間隔が一定でないため、説明できないピーク (unknown_phase) の判定は当てになりません。"
+        "等間隔に直して投入し直してください。"
     )
 
 
