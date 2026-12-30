@@ -152,7 +152,7 @@ TOPAS 経路は装置ファイルの `Polariz.` を読まず、実験室 X 線�
 丸めが原因の偽物だった。
 
 **対応 (engine)**: 段ごとに丸める前の値を見て、丸められる Size があれば **1/Size を `[1/10, 1/0.001]` に
-射影した値**に置き直して凍結し、同じ段を回し直す (最大 3 回まで。それでも残る場合は `gate:size_clamp` で revert)。
+射影した値**に置き直して凍結し、同じ段を回し直す (丸めが無くなるまで。置き直せない場合は `gate:size_clamp` で revert)。
 ledger には `m7_stage_size_clamp`、段の note には `size_pinned=N` が残る。負の等方 Mustrain は GSAS が丸めない
 (記録 Rwp と保存状態が一致する) ので revert はせず、validity の警告にとどめる。試料 Lorentzian 幅が負というのは、
 装置プロファイルが実際より広いか、Size と縮退していることを意味する。

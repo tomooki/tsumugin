@@ -18,7 +18,7 @@ import math
 import shutil
 import tempfile
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from dataclasses import replace as _dc_replace
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
@@ -104,6 +104,7 @@ from .stagepolicy import (
     check_freeze_threshold,
     decide_stage,
     revert_reason,
+    reverted_after_clamp,
     should_refine_cell,
 )
 from .validity import (
@@ -288,10 +289,73 @@ def _nobs(gpx) -> int:
         return 0
 
 
-def _refine_once(gpx, dlg: object | None = None) -> None:
+@dataclass
+class _ClampLog:
+    """`_refine_once` が 1 段の中で溜める「GSAS が Rvals の後で丸めた変数」の記録 (可変・段ローカル)。
+
+    :param bound_raw: 箱 (``parmMin``/``parmMax``) の外へ出て凍結された変数 → **丸める前**の値
+        (値が読めなければ NaN)。回し直すと varyList から消えるので、ここにしか残らない
+    :param bound_rwps: 箱の丸めが起きた精密化の (生の) Rwp。gpx に存在しない状態の値
+    :param size_rounds: 書き戻しの丸め (`detect_size_writeback_clamps`) の回ごとの検出
+    :param size_pinned: engine が置き直して凍結した Size
+    :param unresolved: 置き直せずに残った丸め (空でなければ記録 Rwp の状態を保存できていない)
+    """
+
+    bound_raw: dict[str, float] = field(default_factory=dict)
+    bound_rwps: list[float] = field(default_factory=list)
+    size_rounds: list[tuple[SizeWritebackClamp, ...]] = field(default_factory=list)
+    size_pinned: list[str] = field(default_factory=list)
+    unresolved: tuple[SizeWritebackClamp, ...] = ()
+
+
+def _refine_once(gpx, dlg: object | None = None, clamps: "_ClampLog | None" = None) -> None:
+    """精密化し、**記録される Rwp が保存状態の Rwp になる**まで回し直す (#263 / #265 / #214)。
+
+    GSAS は精密化の結果を 2 か所で、**Rvals を計算した後に**黙って書き換える:
+
+    - `GSASIIstrMain.dropOOBvars`: 箱 (格子・変位・サイズ・占有率・``profile_bounds``) の外へ出た
+      変数を境界値へ丸めて凍結する
+    - `GSASIIstrIO.SetHistogramPhaseData`: Size を ``[0.001, 10]`` µm へ丸める
+
+    どちらも再評価しないので、そのままだと Rwp・Ycalc・共分散は丸める前、格子などの保存値は丸めた後を
+    指す。段の判定が実際より良い Rwp で行われ、次の段は悪い開始点から始まって revert され続ける。
+    丸めが起きたら、その変数を丸めた値で凍結したまま (= varyList から外れる) 残りの変数を精密化し直す。
+    回し直しで別の変数が外へ出れば繰り返す。1 回ごとに変数が 1 つ以上減るので必ず止まる。
+    **丸めが起きなければ 1 回で返り、何も変えない。**
+
+    :param clamps: 丸めの記録先。渡さない呼び手 (最終研磨・事後検査・プローブ) では、置き直せない丸めが
+        残ったら `RefinementFailedError` を送出する (状態と食い違う Rwp を返さない)。渡した呼び手は
+        ``unresolved`` を見て自分で扱う
+    """
+    log = clamps if clamps is not None else _ClampLog()
+    while True:
+        frozen_before = _frozen_variables(gpx)
+        _refine_with_retry(gpx, dlg)
+        dropped = sorted(_frozen_variables(gpx) - frozen_before)
+        values = read_variable_values(gpx)
+        log.unresolved = detect_size_writeback_clamps(values)
+        if not dropped and not log.unresolved:
+            return
+        if dropped:
+            log.bound_raw.update({n: values.get(n, float("nan")) for n in dropped})
+            log.bound_rwps.append(_rvals(gpx)[0])
+        pinned: list[str] = []
+        if log.unresolved:
+            found = tuple(_clip_pin_to_box(gpx, c) for c in log.unresolved)
+            pinned = _pin_clamped_sizes(gpx, found)
+            log.size_rounds.append(found)
+            log.size_pinned.extend(pinned)
+        if not dropped and not pinned:
+            break  # 1 つも凍結できない → 回しても同じ結果になる
+    if clamps is None:
+        names = ", ".join(c.variable for c in log.unresolved)
+        raise RefinementFailedError(f"GSAS が丸めた Size を置き直せない: {names}")
+
+
+def _refine_with_retry(gpx, dlg: object | None) -> None:
     """1 回精密化し、GSAS が**戻り値で返す**失敗を例外へ変換する。
 
-    `_capture_refine_status` の唯一の呼び出し口。段の初回精密化と、未収束時の追加サイクル
+    `_capture_refine_status` を通す唯一の経路 (`_refine_once` の 1 回分)。段の初回精密化と、未収束時の追加サイクル
     (REQ-SAR-101) の**両方**がここを通ることで、「追加サイクルだけ無言失敗を見逃す」穴を
     作らない (無言失敗は rwp にも reverted にも現れないため、経路ごとに塞ぐしかない)。
 
@@ -331,7 +395,7 @@ _RETRY_MARQUARDT = 0.0
 
 
 def _refine_attempt(gpx, dlg: object | None) -> None:
-    """GSAS の GPX 索引を捨ててから 1 回精密化する (`_refine_once` の本体)。
+    """GSAS の GPX 索引を捨ててから 1 回精密化する (`_refine_with_retry` の本体)。
 
     `GSASIIstrIO.IndexGPX` は各節のファイル内オフセットを**プロセス大域**に覚え、
     「ファイルのバイト数が前回と同じ」なら索引を作り直さない。revert でスナップショットを
@@ -1449,8 +1513,21 @@ def _iso_hap_values(gpx) -> dict[str, float]:
     return out
 
 
-#: Size の置き直し → 回し直しの上限回数 (回し直しで別の Size が丸められ得るため複数回)。
-_SIZE_PIN_MAX_ROUNDS = 3
+def _clip_pin_to_box(gpx, clamp: SizeWritebackClamp) -> SizeWritebackClamp:
+    """置き直す値を、その変数に張られた箱 (``parmMin``/``parmMax``) の中へ収める。
+
+    箱が GSAS の書き戻し範囲より狭いとき、`SizeWritebackClamp.pinned` をそのまま置くと
+    利用者が指定した箱の外の値で固定してしまう。
+    """
+    try:
+        controls = gpx.data["Controls"]["data"]
+        lows = {str(k): float(v) for k, v in controls.get("parmMinDict", {}).items()}
+        highs = {str(k): float(v) for k, v in controls.get("parmMaxDict", {}).items()}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return clamp  # 箱が読めない = 箱なしとして扱う
+    pinned = max(clamp.pinned, lows.get(clamp.variable, clamp.pinned))
+    pinned = min(pinned, highs.get(clamp.variable, pinned))
+    return clamp if pinned == clamp.pinned else _dc_replace(clamp, pinned=pinned)
 
 
 def _pin_clamped_sizes(gpx, clamps: "Sequence[SizeWritebackClamp]") -> list[str]:
@@ -3188,6 +3265,8 @@ def run_auto_rietveld(
         #   凍結もスナップショットごと巻き戻るので、この集合からも外す (追跡だけ残ると
         #   「凍結したつもりの変数」が以降の候補から永久に消える)。
         frozen_vars: set[str] = set()
+        # 箱の境界で変数が凍結されたまま受理された段の番号 (`reverted_after_clamp`)。
+        clamped_stages: list[int] = []
 
         for stage in stages:
             snap = tmp_path / "snap.gpx"
@@ -3203,10 +3282,8 @@ def run_auto_rietveld(
             rescue_frozen: tuple[str, ...] = ()
             convergence_ok: bool | None = None
             bound_hits: tuple[BoundHit, ...] = ()
-            # Size の書き戻し丸め (`_pin_clamped_sizes`): 回ごとの検出と、置き直して凍結した変数。
-            size_pin_rounds: list[tuple[SizeWritebackClamp, ...]] = []
-            size_pinned: list[str] = []
-            size_clamps: tuple[SizeWritebackClamp, ...] = ()
+            # GSAS が Rvals の後で丸めた変数 (`_refine_once` が段の全精密化ぶんを溜める)。
+            clamps = _ClampLog()
             # penalty 込みの生 Rwp (拘束を χ² に入れたときだけ非 None)。
             rwp_penalized: float | None = None
             # 箱の境界到達 (REQ-SAR-202) の差分基準。dropOOBvars はこの段の**すべての**精密化
@@ -3230,7 +3307,7 @@ def run_auto_rietveld(
                 #   「悪化していない」と判断され revert されず、立てたフラグが残って
                 #   **以降の全段が失敗し続ける** (実測 CaTeO3 frame180 二相: S2 以降 7 段 no-op)。
                 #   戻り値を捕まえて例外化し、既存の inf→revert→ledger 経路に載せる。
-                _refine_once(gpx, refine_dlg)
+                _refine_once(gpx, refine_dlg, clamps)
                 rwp, gof, nvar = _rvals(gpx)
                 rwp, rwp_penalized, last_penalty = _data_rwp(gpx, rwp, split=split_penalty)
                 converged = _converged(gpx)
@@ -3239,7 +3316,7 @@ def run_auto_rietveld(
 
                 def _cycle():
                     """同じ段のまま 1 サイクル回し直す (収束サイクルと救済で共有)。"""
-                    _refine_once(gpx, refine_dlg)
+                    _refine_once(gpx, refine_dlg, clamps)
                     return (
                         read_diagnostics(gpx, corr_threshold=stab.corr_threshold),
                         (_rvals(gpx), _converged(gpx)),
@@ -3295,27 +3372,6 @@ def run_auto_rietveld(
                             convergence_ok = diagnostics.is_converged(
                                 max_shift_esd=stab.max_shift_esd
                             )
-                # 【Size の書き戻し丸め】: GSAS は Size を [0.001, 10] µm へ**黙って**丸めて書き
-                #   戻す (Rvals は丸める前の値で算出済み = 記録 Rwp の状態が gpx に無い)。
-                #   丸められた Size を 1/Size の連続性で決めた値に置いて凍結し、同じ段を回し直して
-                #   **記録 Rwp を保存状態の Rwp にする**。回し直しで新たな丸めが出たら繰り返し、
-                #   それでも残れば段ごと revert (`gate:size_clamp`)。
-                size_clamps = detect_size_writeback_clamps(read_variable_values(gpx))
-                while size_clamps and len(size_pin_rounds) < _SIZE_PIN_MAX_ROUNDS:
-                    pinned = _pin_clamped_sizes(gpx, size_clamps)
-                    size_pin_rounds.append(size_clamps)
-                    if not pinned:
-                        break
-                    # frozen_vars (→ frozen_parameters) には入れない: claims はそれを「esd 剪定」と読む。
-                    #   置き直した Size は GSAS 上凍結済みなので救済の候補にもならない。
-                    size_pinned.extend(pinned)
-                    diagnostics, payload = _cycle()
-                    _absorb(payload)
-                    if stab.require_convergence:
-                        convergence_ok = diagnostics.is_converged(
-                            max_shift_esd=stab.max_shift_esd
-                        )
-                    size_clamps = detect_size_writeback_clamps(read_variable_values(gpx))
                 if box_bounds:
                     # 【境界到達の検出 (REQ-SAR-202)】: 箱の外へ出た変数は GSAS が境界値へ
                     #   丸めて凍結する = 結果にも Rwp にも現れない。**握り潰さず所見にする**
@@ -3326,9 +3382,14 @@ def run_auto_rietveld(
                     #   「自分で凍らせた箱付き変数」を境界到達と誤報する。
                     bound_hits = detect_bound_hits(
                         box_bounds,
-                        _bound_hit_baseline(frozen_before, (*rescue_frozen, *size_pinned)),
+                        # 箱の外へも出た Size は境界到達でもあるので、置き直した分から除く。
+                        _bound_hit_baseline(
+                            frozen_before,
+                            (*rescue_frozen, *(set(clamps.size_pinned) - set(clamps.bound_raw))),
+                        ),
                         _frozen_variables(gpx),
-                        read_variable_values(gpx),
+                        # 回し直した後の共分散に境界の変数は無い → 控えた丸める前の値で補う。
+                        {**read_variable_values(gpx), **clamps.bound_raw},
                     )
                 # 格子崩壊 (0 近傍/非有限) またはプロファイル非物理化 (幅関数がレンジ内で負・散乱/立上り
                 # 係数が非物理) は発散とみなし inf 化 → 既存 revert 経路 (物理妥当性ガード)。
@@ -3338,7 +3399,7 @@ def run_auto_rietveld(
                     inf_cause = "gate:cell"
                 elif not _profiles_physical(g2hists, radiations, histograms).passed:
                     inf_cause = "gate:profile"
-                elif size_clamps:
+                elif clamps.unresolved:
                     inf_cause = "gate:size_clamp"
                 if inf_cause is not None:
                     rwp, gof, converged, rwp_penalized = (
@@ -3551,16 +3612,33 @@ def run_auto_rietveld(
                 )
 
             # 【Size の書き戻し丸め】: revert された段でも記録する (境界到達と同じ規律)。
-            if size_pin_rounds:
+            if clamps.bound_raw:
+                # 箱の丸めで回し直した事実。`m7_stage_bound_hit` は `StabilityOptions` の箱しか見ない
+                #   ので、占有率・`profile_bounds` の凍結はここにだけ現れる。
+                ledger.append(
+                    "m7_stage_bound_refit",
+                    {
+                        "stage": stage.label,
+                        "reverted": reverted,
+                        "variables": [
+                            {"variable": n, "raw": finite_or_none(v)}
+                            for n, v in sorted(clamps.bound_raw.items())
+                        ],
+                        # 丸める前の状態の Rwp (penalty 込みの生値)。保存 gpx には無い状態の値。
+                        "rwp_before_clamp": [finite_or_none(v) for v in clamps.bound_rwps],
+                        "note": "境界値で凍結して残りを精密化し直した。段の Rwp は丸めた後の状態の値",
+                    },
+                )
+            if clamps.size_rounds:
                 ledger.append(
                     "m7_stage_size_clamp",
                     {
                         "stage": stage.label,
                         "reverted": reverted,
                         "window_um": list(GSAS_SIZE_WRITEBACK_RANGE),
-                        "rounds": [[c.to_dict() for c in r] for r in size_pin_rounds],
-                        "pinned": list(size_pinned),
-                        "unresolved": [c.to_dict() for c in size_clamps],
+                        "rounds": [[c.to_dict() for c in r] for r in clamps.size_rounds],
+                        "pinned": list(clamps.size_pinned),
+                        "unresolved": [c.to_dict() for c in clamps.unresolved],
                     },
                 )
 
@@ -3588,8 +3666,12 @@ def run_auto_rietveld(
                 note_extras.append(f"pruned={len(newly_frozen)}")
             if bound_hits:
                 note_extras.append(f"bound_hits={len(bound_hits)}")
-            if size_pinned:
-                note_extras.append(f"size_pinned={len(size_pinned)}")
+            if clamps.bound_raw:
+                note_extras.append(f"bound_refit={len(clamps.bound_raw)}")
+            if clamps.size_pinned:
+                note_extras.append(f"size_pinned={len(clamps.size_pinned)}")
+            if (clamps.bound_raw or clamps.size_pinned) and not reverted:
+                clamped_stages.append(len(stage_results))
             for extra in note_extras:
                 note = f"{note}; {extra}" if note else extra
 
@@ -3661,6 +3743,21 @@ def run_auto_rietveld(
                 stage_entry["converged_flag"] = diagnostics.converged
                 stage_entry["n_weak"] = len(diagnostics.weak_vars)
             ledger.append("m7_stage", stage_entry)
+
+        # --- 境界で凍結した段の後が全滅していないか (#265) ---
+        clamp_warnings: tuple[str, ...] = ()
+        lost = reverted_after_clamp([r.reverted for r in stage_results], clamped_stages)
+        if lost is not None:
+            at, tail = lost
+            labels = [r.label for r in stage_results[at + 1:]]
+            clamp_warnings = (
+                f"段 {stage_results[at].label!r} で変数が上下限に達して凍結された後、残りの {tail} 段が"
+                f"すべて revert された: {', '.join(labels)} — これらの段のパラメータは出発値のまま [参考]",
+            )
+            ledger.append(
+                "m7_reverted_after_clamp",
+                {"stage": stage_results[at].label, "reverted_stages": labels},
+            )
 
         # --- 決まらなかったパラメータの報告 (+ opt-in の最終研磨) ---
         # 【なぜ最終なのか】: ここで残っている ``esd >= |値|`` は「まだ決まっていない」ではなく
@@ -3748,7 +3845,8 @@ def run_auto_rietveld(
         validity = ValidityReport(
             passed=validity.passed and prof_report.passed,
             checks=validity.checks + prof_report.checks,
-            warnings=validity.warnings + prof_report.warnings + mustrain_warnings + pre_warnings,
+            warnings=validity.warnings + prof_report.warnings + mustrain_warnings
+            + clamp_warnings + pre_warnings,
         )
         hist_profile = tuple({k: v for k, (v, _) in d.items()} for d in prof_full)
         # 解放フラグは捨てない (esd の有無とは別の問いに答える — model.py の宣言を参照)。

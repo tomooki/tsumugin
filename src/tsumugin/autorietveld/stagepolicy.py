@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import numbers
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "StageMetrics",
     "check_freeze_threshold",
     "decide_stage",
+    "reverted_after_clamp",
     "revert_reason",
     "should_refine_cell",
 ]
@@ -144,6 +146,26 @@ def revert_reason(decision: StageDecision, *, cause: "str | None") -> "str | Non
     if cause is not None:
         return cause
     return decision.reason
+
+
+def reverted_after_clamp(
+    reverted: "Sequence[bool]", clamped: "Sequence[int]"
+) -> "tuple[int, int] | None":
+    """境界で変数が凍結された段の**直後からの全段**が revert されたか (#265)。
+
+    1 段だけの revert は「その段が効かなかった」で普通に起きるので、2 段以上続いて段列の終わりまで
+    達したときだけ報告する。Rwp には現れない (最後の受理段の値のまま) ので、これが無いと後の段の
+    パラメータが出発値のまま残ったことに気付けない。
+
+    :param reverted: 段ごとの revert の有無
+    :param clamped: 境界の凍結を含んだまま受理された段の番号
+    :returns: ``(最後に受理された段の番号, 続いた revert の数)``。該当しなければ ``None``
+    """
+    last = max((i for i, r in enumerate(reverted) if not r), default=None)
+    if last is None or last not in clamped:
+        return None
+    tail = len(reverted) - 1 - last
+    return (last, tail) if tail >= 2 else None
 
 
 def should_refine_cell(

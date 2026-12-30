@@ -31,7 +31,6 @@ def _data_present() -> bool:
     return (_DATA / "11BM_NAC.fxye").exists() and (_DATA / "NAC.cif").exists()
 
 
-@pytest.mark.skipif(not _data_present(), reason="M7 T4 データ未取得")
 def _reevaluated_chisq(gpx_path: Path, work: Path) -> tuple[float, float]:
     """保存 gpx を**新しい** G2Project で読み、(記録 χ², 保存状態の χ²) を返す。
 
@@ -52,6 +51,7 @@ def _reevaluated_chisq(gpx_path: Path, work: Path) -> tuple[float, float]:
     return recorded, saved
 
 
+@pytest.mark.skipif(not _data_present(), reason="M7 T4 データ未取得")
 def test_t4_multiphase_tof_converges(tmp_path):
     hx = HistogramSpec(
         data_path=str(_DATA / "11BM_NAC.fxye"),
