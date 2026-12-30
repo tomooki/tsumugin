@@ -2291,7 +2291,43 @@ def _phase_n_params_map(gpx, g2phases) -> dict[str, int]:
         parts = v.split(":")
         if parts[0] in ids and parts[-1] != "Scale":
             out[ids[parts[0]]] += 1
+    for pid, n in _constrained_free_counts(gpx, vary).items():
+        if pid in ids:
+            out[ids[pid]] += n
     return out
+
+
+def _constrained_free_counts(gpx, vary: "Sequence[str]") -> dict[str, int]:
+    """相 id → 線形拘束 (占有率の和など) の中に残っている自由な変数の数。
+
+    GSAS は線形拘束 (``add_EqnConstr``) に入った変数を varyList から消し、相 id の無い
+    ``::constrN`` に置き換える (実測: Ca/Sr の混合占有で ``0::Afrac:0/1`` → ``::constr0``)。
+    1 つの相に閉じた拘束について「実際に解放された変数 − 拘束の本数」をその相に戻す。相を跨ぐ
+    拘束 (相分率の和=1) はどの相にも数えない。等値の拘束は先頭の変数が残るので対象外。
+    """
+    try:
+        start = {str(v) for v in gpx.data["Covariance"]["data"]["varyListStart"]} - set(vary)
+        constraints = [
+            [str(term[1].varname()) for term in entry[:-3]]
+            for entries in gpx.data["Constraints"]["data"].values() if isinstance(entries, list)
+            for entry in entries if entry[-1] == "c"
+        ]
+    except Exception:  # noqa: BLE001 — 拘束なし/構造差は「戻す変数なし」
+        return {}
+    members: dict[str, set[str]] = {}
+    n_equations: dict[str, int] = {}
+    for names in constraints:
+        owners = {name.split(":")[0] for name in names}
+        released = start.intersection(names)
+        if len(owners) != 1 or not released:
+            continue
+        (pid,) = owners
+        members.setdefault(pid, set()).update(released)
+        n_equations[pid] = n_equations.get(pid, 0) + 1
+    total = sum(v.startswith("::constr") for v in vary)
+    return {
+        pid: min(max(len(names) - n_equations[pid], 0), total) for pid, names in members.items()
+    }
 
 
 def _cell_esd_map(g2phases) -> dict[str, CellEsd]:
