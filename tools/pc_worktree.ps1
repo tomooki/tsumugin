@@ -37,6 +37,15 @@ if ($Remove) {
             throw "refinement outputs remain, move them out first: $($out.FullName -join '; ')"
         }
     }
+    # Windows refuses to rename a folder while any process has it, or a subfolder, as its
+    # current directory. Check that BEFORE git deletes anything: a half-done removal
+    # unregisters the worktree but leaves files that -Remove cannot clean up.
+    if (Test-Path $wt) {
+        $probe = "$wt.in-use-check"
+        try { [IO.Directory]::Move($wt, $probe) }
+        catch { throw "in use by another process, nothing was removed: $wt" }
+        [IO.Directory]::Move($probe, $wt)
+    }
     # No --force: git refuses when tracked files are modified or untracked files remain.
     $entry = "worktree $($wt -replace '\\', '/')"
     if ((Invoke-Git -C $main worktree list --porcelain) -contains $entry) {
