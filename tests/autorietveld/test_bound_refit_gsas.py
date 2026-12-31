@@ -316,5 +316,7 @@ def test_a_failed_cell_restart_does_not_lose_the_rest_of_the_stage(tmp_path, mon
     assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
     assert {"0::A0", "0::A1"} <= set(result.clamped_parameters)
     restarts = [e.payload for e in ledger.entries if e.kind == "m7_stage_cell_restart"]
-    assert [p["reverted"] for p in restarts] == [True]
+    assert [(p["reverted"], p["revert_reason"], p["trial_rwp"]) for p in restarts] == [
+        (True, "error", None)
+    ]
     assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)

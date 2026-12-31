@@ -663,7 +663,8 @@ _CELL_TERM = re.compile(r"^(\d+)::A[0-5]$")
 
 
 def _restart_stopped_cells(
-    gpx, g2phases, stage, clamped: "set[str]", cells_before: "Mapping[int, Sequence[float]]"
+    gpx, g2phases, stage, clamped: "set[str]", cells_before: "Mapping[int, Sequence[float]]",
+    auto_frozen: "Sequence[str]" = (),
 ) -> "tuple[set[str], list[str]]":
     """箱の端で止まった格子を、この段が格子を解放する相に限って解き、止まる前の値からやり直す (#321)。
 
@@ -675,6 +676,7 @@ def _restart_stopped_cells(
 
     :param clamped: 受理された段で止まった変数 (剪定・救済で凍結したものは含まない)
     :param cells_before: 相 id → その格子が止まった段の直前の格子 (``General.Cell[1:8]``)
+    :param auto_frozen: この段が分率不足で格子を固定した相。フラグは前の段から立ったままのことがある
     :returns: (解いた変数, やり直した相の名前)
     """
     released: set[str] = set()
@@ -687,7 +689,10 @@ def _restart_stopped_cells(
     for ph in g2phases:
         mine = {v for v in stopped if (m := _CELL_TERM.match(v)) and int(m[1]) == ph.id}
         cell = ph.data["General"]["Cell"]
-        if not mine or not cell[0] or (scope is not None and ph.name not in scope):
+        if (
+            not mine or not cell[0] or ph.name in auto_frozen
+            or (scope is not None and ph.name not in scope)
+        ):
             continue  # この段で動かない相を戻すと、直されない値だけが残る
         # 剪定・救済で凍結した軸があれば、値は戻さず凍結だけを解く (戻すと、動かせない軸が黙って古い
         #   値になる)。無ければ格子を丸ごと戻す: 端で止まった間に動いた他の軸と角度は、その端に
@@ -703,9 +708,14 @@ def _restart_stopped_cells(
 
 
 def _record_cell_restart(
-    ledger: Ledger, stage: str, reverted: bool, phases: "Sequence[str]", variables: "set[str]"
+    ledger: Ledger, stage: str, reverted: bool, phases: "Sequence[str]", variables: "set[str]",
+    trial: "Mapping[str, object] | None" = None,
 ) -> None:
-    """箱の端で止まった格子のやり直しを台帳へ残す (捨てた試行も)。"""
+    """箱の端で止まった格子のやり直しを台帳へ残す。
+
+    :param trial: 捨てた試行の観測 (Rwp・理由・当たった端など)。その段の他の記録は、残した 2 回目の
+        ものだけになる
+    """
     ledger.append(
         "m7_stage_cell_restart",
         {
@@ -713,6 +723,7 @@ def _record_cell_restart(
             "reverted": reverted,
             "phases": list(phases),
             "variables": sorted(variables),
+            **(trial or {}),
             "note": "箱の端で止まっていた格子を解いてやり直した"
             + (" → 段が revert されたので、端で止めたまま同じ段を回し直す" if reverted else ""),
         },
@@ -3682,7 +3693,7 @@ def run_auto_rietveld(
                 )
                 if may_restart:
                     freed_cells, cells_restarted = _restart_stopped_cells(
-                        gpx, g2phases, stage, clamped_vars, cells_before_stop
+                        gpx, g2phases, stage, clamped_vars, cells_before_stop, auto_frozen
                     )
                 released |= freed_cells
                 frozen_before -= freed_cells  # もう一度端に当たったら境界到達として数え直す
@@ -3867,7 +3878,16 @@ def run_auto_rietveld(
                 # 報告が 2 つの状態を混ぜる)。試行の値は trial_* に控えてある。
                 rwp_penalized, last_penalty = prev_penalized, prev_penalty
                 if cells_restarted:
-                    _record_cell_restart(ledger, stage.label, True, cells_restarted, freed_cells)
+                    _record_cell_restart(
+                        ledger, stage.label, True, cells_restarted, freed_cells,
+                        {
+                            "trial_rwp": finite_or_none(trial_rwp),
+                            "previous_rwp": finite_or_none(prev_rwp),
+                            "revert_reason": inf_cause or decision.reason,
+                            "bound_hits": [h.to_dict() for h in bound_hits],
+                            "rescue_frozen": list(rescue_frozen),
+                        },
+                    )
                     _record_clamps(ledger, stage.label, True, clamps)
                     pending.insert(0, stage)
                     restart_cells = False
