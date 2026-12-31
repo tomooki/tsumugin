@@ -96,7 +96,7 @@ LAYER1_FEATURES: dict[str, tuple[str, str]] = {
         "Rwp 差 0.361 なのに格子が 0.161% 違う。② へは `auto_rietveld(search=...)` の返り値 "
         "`search.agreement` (is_corroborated / corroboration_reason / basins[].is_clique / "
         "pairs[].classes[].worst) として届く。**単独ツールは作らない** — 比較には座標/esd/"
-        "解放フラグ/段軌跡が要るが `_result_from_dict` は 6 フィールドしか復元しないので、"
+        "解放フラグ/段軌跡が要るが `_result_from_dict` は一部のフィールド (座標・解放フラグ・段軌跡を含まない) しか復元しないので、"
         "`compare_convergence(a, b)` 型のツールは引数を他ツールの出力から作れず DOA になる "
         "(§4.5 到達可能性)。傍証は結果を生んだ run の内側で計算するのが唯一の到達可能な形",
     ),
@@ -621,15 +621,16 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "— ε が ±0.002% なのか ±0.4% (未決定) なのかで意味が反転する",
     ),
     "atom_uiso": (
-        UNEXPOSED,
-        "Issue #97: ① `refine_loop.diagnostics`/`diagnose_residual` が消費する内省フィールド。"
-        "ただし ② `propose_next_actions` は `_result_from_dict` で復元するため**この値は届かず**、"
-        "Uiso 発散の診断が MCP 経路では発火しない (既知の穴; 単体で ③ に出す価値は薄いので "
-        "propose_next_actions 側で畳むのが筋)。閉じるときは相の指定 (`phases=`) も渡すこと — "
-        "RestrictUiso は相の指定なしでは提案しない (凍結相を解除しないため) — と、"
-        "`action_to_dict` に RestrictUiso の分岐を足すこと (無いと proposal_to_dict が送出する)",
+        "atom_uiso",
+        "**露出** (Issue #200): 占有率と相関するので対で要る。異方性の原子はキーが無い。"
+        "② `propose_next_actions` は値を復元するが相の指定 (`phases=`) を受け取らないので、"
+        "RestrictUiso (Uiso 発散時の解放の限定) はまだ提案されない。閉じるときは `action_to_dict` に "
+        "RestrictUiso の分岐を足すこと (無いと proposal_to_dict が送出する; Issue #217)",
     ),
-    "atom_occupancy": (UNEXPOSED, "Issue #97: 同上 (① 内省フィールド。占有率 [0,1] 逸脱の検出源)"),
+    "atom_occupancy": (
+        "atom_occupancy",
+        "**露出** (Issue #200): 占有率を解放した解析の主目的の値。鍵は原子ラベル",
+    ),
     "atom_multiplicity": (
         UNEXPOSED,
         "意図的 (FR-318): サイト多重度は `insitu.charge` が x = Σ occ·mult/Z の算出と "
@@ -637,10 +638,9 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "(seq_result_to_dict 経由) であって生の多重度ではない",
     ),
     "atom_occupancy_esd": (
-        UNEXPOSED,
-        "意図的 (FR-318): 占有率 esd は `insitu.charge.frame_alkali_report` が x_XRD の esd 伝播に"
-        "消費する ① 内省フィールド。③ へは alkali_x_xrd_esd として畳んで届く (生の per-atom esd を"
-        "単体で出す価値は薄い)。None=未精密化 / >0=共分散由来 の 2 状態 (0.0 捏造なし)",
+        "atom_occupancy_esd",
+        "**露出** (Issue #200): 上と対。2 状態 (>0.0=精密化した su / null=この精密化では決まって"
+        "いない)。0.0 を捏造しない",
     ),
     "hist_absorption": (UNEXPOSED, "Issue #97: 同上 (① 内省フィールド。負吸収の検出源)"),
     "hist_profile": (
@@ -699,10 +699,8 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "届く。生の整数を ③ が読む用途が無い",
     ),
     "atom_uiso_esd": (
-        UNEXPOSED,
-        "Issue #97: 対応する `atom_uiso` が未露出なので esd 単体を出すと「値のない不確かさ」に "
-        "なる。露出は #97 の一括解決で `atom_uiso` と同時に行う。一致判定には uiso クラスとして "
-        "寄与する (2 状態: >0.0 / None)",
+        "atom_uiso_esd",
+        "**露出** (Issue #200): `atom_uiso` と対。2 状態 (>0.0 / null)",
     ),
     "hist_profile_refined": (
         UNEXPOSED,

@@ -113,6 +113,31 @@ def _residual_report_dict(result: AutoRietveldResult) -> dict[str, object] | Non
     return residual_report_to_dict(rep)
 
 
+def _atom_scalars(
+    values: Mapping[str, Mapping[str, "float | None"]],
+) -> dict[str, dict[str, "float | None"]]:
+    """相名 → 原子ラベル → 値 を JSON 安全にする (非有限値は None)。"""
+    return {
+        phase: {label: finite_or_none(v) for label, v in atoms.items()}
+        for phase, atoms in values.items()
+    }
+
+
+def _atom_scalars_from_dict(
+    raw: object, *, missing: "float | None"
+) -> dict[str, dict[str, "float | None"]]:
+    """`_atom_scalars` の逆写像。``null`` は ``missing`` にして、原子のキーは落とさない。
+
+    値の null は発散した印なので NaN へ戻す (消すと下流には問題の無い相に見える)。esd は None のまま。
+    """
+    return {
+        str(phase): {
+            str(label): missing if v is None else float(v) for label, v in atoms.items()
+        }
+        for phase, atoms in (raw or {}).items()  # type: ignore[attr-defined]
+    }
+
+
 def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str, object]:
     """AutoRietveldResult + spec を素の型 dict へ (③ の判断入力)。"""
     return {
@@ -291,6 +316,13 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             phase: {label: [finite_or_none(x) for x in esd] for label, esd in atoms.items()}
             for phase, atoms in result.atom_coord_esd.items()
         },
+        # 【占有率・Uiso + esd (Issue #200)】: 鍵は原子ラベル (CIF の並び順に依存しない)。esd の
+        #   ``null`` は「この精密化では決まっていない」(解放していない・段が取り消された)。0.0 にしない。
+        #   異方性の原子は Uiso を持たないので `atom_uiso` にキーが無い。両者は相関するので対で出す。
+        "atom_occupancy": _atom_scalars(result.atom_occupancy),
+        "atom_occupancy_esd": _atom_scalars(result.atom_occupancy_esd),
+        "atom_uiso": _atom_scalars(result.atom_uiso),
+        "atom_uiso_esd": _atom_scalars(result.atom_uiso_esd),
         # 【決まらなかったパラメータ (REQ-SAR-103)】: 最終収束後に残った ``esd >= |値|``。
         #   **これは失敗ではなく所見** — 「このデータではこのパラメータは決まらない」という
         #   情報であり、③ がモデルを疑う材料になる (NaCuHCF の占有率発散が Ow 必要性の決め手に
@@ -469,6 +501,12 @@ def _result_from_dict(result: Mapping[str, object]) -> AutoRietveldResult:
         refined_cells=cells,
         validity=validity,
         n_obs=int(result.get("n_obs") or 0),
+        atom_occupancy=_atom_scalars_from_dict(  # type: ignore[arg-type]
+            result.get("atom_occupancy"), missing=float("nan")),
+        atom_occupancy_esd=_atom_scalars_from_dict(result.get("atom_occupancy_esd"), missing=None),
+        atom_uiso=_atom_scalars_from_dict(  # type: ignore[arg-type]
+            result.get("atom_uiso"), missing=float("nan")),
+        atom_uiso_esd=_atom_scalars_from_dict(result.get("atom_uiso_esd"), missing=None),
     )
 
 
