@@ -133,7 +133,20 @@ def find_significant_peaks(
         for peak, ratio in _bumps_at_scale(x, raw, scale, window, floor):
             if ratio <= _SIGNIFICANCE:
                 continue
-            if any(abs(peak.position - p.position) <= apart for p in significant):
+            near = [
+                abs(peak.position - p.position)
+                for p in significant
+                if abs(peak.position - p.position) <= apart
+            ]
+            if near:
+                # 太い線の脇に立つ鋭い線。同じ線の頂点の揺れでなければ、消さずに残す
+                if (
+                    scale < width
+                    and min(near) > _VALLEY_FWHM * scale * step
+                    and ratio > _SIGNIFICANCE_OTHER_WIDTH
+                    and all(abs(peak.position - p.position) > scale * step for p in indistinct)
+                ):
+                    indistinct.append(peak)
                 continue
             indistinct = [p for p in indistinct if abs(peak.position - p.position) > apart]
             (significant if ratio > _SIGNIFICANCE_OTHER_WIDTH else indistinct).append(peak)
@@ -171,6 +184,11 @@ def _bumps_at_scale(
         _noise_variance(raw, min(max(6, width), 200)),
         _noise_variance(raw, min(max(20, 5 * width), 200)),
     )
+    # ほとんどの点が 0 か 1 カウントだと、差分の中央値は 0 になる。強度が計数 (の定数倍) なら
+    # 分散は 計数の単位 × 強度 なので、それを下回らせない
+    unit = _count_unit(raw)
+    sparse = variance < gain * unit**2
+    variance = np.where(sparse, np.maximum(variance, gain * unit * np.maximum(smooth, unit)), variance)
     reach = max(2, round(_VALLEY_FWHM * width))
     bumps = []
     for peak in find_peaks(x, net, min_height_frac=0.0):
@@ -205,6 +223,36 @@ def _noise_variance(y: np.ndarray, half: int) -> np.ndarray:
     padded = np.pad(diff, half, mode="reflect")
     windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * half + 1)
     return np.median(windows, axis=1) / 0.455  # 自由度 1 の χ² の中央値
+
+
+def _count_unit(y: np.ndarray) -> float:
+    """強度の刻み (計数なら 1、定数倍した計数ならその倍率)。連続な値なら 0 に近い。"""
+    gaps = np.diff(np.unique(y))
+    gaps = gaps[gaps > 1e-9 * max(1e-300, float(np.abs(y).max()))]  # 丸め誤差で割れた同じ値を除く
+    return float(gaps.min()) if gaps.size else 0.0
+
+
+def looks_smoothed(intensity: np.ndarray) -> bool:
+    """隣り合う点の雑音に相関があるか (測定後に平滑化されたか)。
+
+    ``find_significant_peaks`` は点ごとに独立な雑音を前提にするので、平滑化済みだと雑音を小さく見積もる。
+    独立な雑音なら、差分をとる点の間隔を広げても差の大きさは変わらない (3-9 点の移動平均や 5 点の
+    Savitzky-Golay では 3-5 倍になる)。線が密で計数の多いデータや雑音の無い計算パターンでは線形の曲がりが
+    間隔の 4 乗で効き、数十倍になるので区別できる。
+    """
+    y = np.asarray(intensity, dtype=float)
+    lag = 3
+    if y.size < 200:
+        return False
+    level = _smooth(y, 2.0)[0][lag:-lag]
+    valley = level <= np.quantile(level, 0.25)
+
+    def spread(k: int) -> float:
+        left, right = y[lag - k : y.size - lag - k], y[lag + k : y.size - lag + k]
+        return float(np.median(((left - 2 * y[lag:-lag] + right) ** 2)[valley]))
+
+    near, far = spread(1), spread(lag)
+    return 2.5 * near < far < 20.0 * near
 
 
 def _median_width(x: np.ndarray, net: np.ndarray) -> int:

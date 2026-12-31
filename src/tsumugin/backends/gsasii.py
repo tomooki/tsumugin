@@ -37,7 +37,7 @@ from ..model import strip_lattice_sigma as _strip_sigma
 from .base import RefinementModel, RefinementResult, parse_param
 
 _DEFAULT_WAVELENGTH = 1.5406  # Cu Kα1 (Å)
-_MAX_SIMULATED_POINTS = 50_000  # 不等間隔の観測に合わせて計算の刻みを細かくするときの上限
+_MAX_SIMULATED_POINTS = 24_000  # GSAS-II は 25000 点を超える計算パターンを断る
 
 # 【セル辞書キー】: get_cell()/get_cell_and_esd() が返す格子 6 成分のキー (読み戻し検証用) 🔵
 _CELL_KEYS = (

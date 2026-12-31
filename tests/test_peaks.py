@@ -402,3 +402,40 @@ def test_lines_much_sharper_or_broader_than_the_main_phase_are_found(main, other
     y = 60 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
     found, _ = find_significant_peaks(x, np.random.default_rng(seed).poisson(y))
     assert [round(p.position) for p in found] == [25, 37, 48, 60, 70]
+
+
+def _four_lines(x: np.ndarray, fwhm: float) -> np.ndarray:
+    return sum(np.exp(-4 * np.log(2) * ((x - c) / fwhm) ** 2) for c in (25.0, 37.0, 52.0, 68.0))
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.37])  # 計数そのものと、定数倍した計数
+def test_stray_counts_on_an_empty_background_are_not_lines(scale):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.02)
+    counts = np.random.default_rng(0).poisson(15 * _four_lines(x, 0.2) + 0.05) * scale
+    found, _ = find_significant_peaks(x, counts)
+    assert [round(p.position) for p in found] == [25, 37, 52, 68]
+
+
+@pytest.mark.parametrize("position", [70.1, 70.2])
+def test_a_sharp_line_beside_a_broad_one_is_not_dropped(position):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.01)
+    lines = [(30.0, 0.5, 10000), (50.0, 0.5, 9000), (70.0, 0.5, 10000), (position, 0.05, 5000)]
+    y = 20 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
+    found, indistinct = find_significant_peaks(x, np.random.default_rng(0).poisson(y))
+    assert any(abs(p.position - position) < 0.03 for p in (*found, *indistinct))
+    assert len(found) + len(indistinct) <= 4  # 太い線の頂点の揺れは挙げない
+
+
+def test_smoothed_data_is_recognised():
+    from tsumugin.search.peaks import looks_smoothed
+
+    x = np.arange(20.0, 80.0, 0.02)
+    for seed in range(5):
+        raw = np.random.default_rng(seed).poisson(300 * _four_lines(x, 0.2) + 60).astype(float)
+        assert not looks_smoothed(raw)
+        assert looks_smoothed(np.convolve(raw, np.full(5, 0.2), "same"))
+    assert not looks_smoothed(_four_lines(x, 0.2))

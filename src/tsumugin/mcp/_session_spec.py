@@ -18,6 +18,7 @@ from ..joint.model import JointHistogram
 from ..model import PhaseInstance
 from ..reference.kalpha import KAlpha2
 from ..search.matcher import UnmatchedPeakReport, explained_by_kalpha2
+from ..search.peaks import looks_smoothed
 from ._discriminate_spec import phase_instance_from_dict
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "is_cu_kalpha1",
     "kalpha2_note",
     "pattern_from_spec",
+    "smoothed_note",
     "uncounted_note",
     "uneven_step_note",
 ]
@@ -166,6 +168,15 @@ def uneven_step_note(two_theta: np.ndarray) -> str | None:
     return (
         "2θ の間隔が一定でないため、間隔の粗い区間の説明できないピーク (unknown_phase) を見落とすことが"
         "あります。未知相が疑わしいときは、間隔の同じ区間ごとに投入し直してください。"
+    )
+
+
+def smoothed_note(intensity: np.ndarray) -> str | None:
+    if not looks_smoothed(intensity):
+        return None
+    return (
+        "強度が測定後に平滑化されているようです。雑音を小さく見積もるため、雑音の山が説明できないピーク"
+        " (unknown_phase) に数えられます。平滑化前のデータを投入してください。"
     )
 
 

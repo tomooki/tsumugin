@@ -415,12 +415,33 @@ def test_peaks_dropped_as_indistinct_are_listed():
         build_session("simulated"), grid, counts, [[_p(4.0, "A")]]
     )
     listed = list_hypotheses(after)
-    # はっきりしない山がある位置の計算線を「観測に無い」と言わない
-    for extra in listed["extra_calculated"]:
-        assert all(abs(extra - p["position"]) > 0.15 for p in listed["indistinct_observed"])
     assert listed["indistinct_observed"] and set(listed["indistinct_observed"][0]) == {
         "position", "height"
     }
+
+
+def test_smoothed_input_is_reported():
+    raw = np.random.default_rng(0).poisson(np.asarray(_pattern(4.0)) * 300 + 60).astype(float)
+    args = (build_session("simulated"), GRID)
+    smooth = np.convolve(raw, np.full(5, 0.2), "same")
+    assert any("平滑化" in w for w in submit_analysis(*args, smooth, [[_p(4.0, "A")]])["warnings"])
+    assert not any("平滑化" in w for w in submit_analysis(*args, raw, [[_p(4.0, "A")]])["warnings"])
+
+
+def test_missing_lines_are_hidden_only_by_bumps_of_their_height():
+    from tsumugin.search import HypothesisTreeSearch, Peak
+    from tsumugin.search.matcher import UnmatchedPeakReport
+
+    line = PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))
+    pattern = SimulatedBackend().simulate([line], GRID)
+    where = float(GRID[int(pattern.argmax())])
+    report = UnmatchedPeakReport((), (where,), False, explained_observed=(Peak(50.0, 100.0),))
+    search = HypothesisTreeSearch(SimulatedBackend())
+
+    def seen(height: float) -> bool:
+        return search._maybe_seen(where, GRID, [pattern], report, (Peak(where + 0.05, height),))
+
+    assert seen(50.0) and not seen(8.0)
 
 
 def _with_kalpha2(*cells: float) -> np.ndarray:
@@ -644,3 +665,7 @@ def test_real_engine_judges_unevenly_spaced_patterns(tmp_path, coarse):
     counts = np.random.default_rng(0).poisson(np.interp(tt, fine, clean / clean.max()) * 3000 + 60)
     _, after = SESSION_TRANSITIONS["submit_analysis"](session, tt, counts, [[nacl]])
     assert list_hypotheses(after)["unmatched_observed"] == []
+    # GSAS-II が断る点数になる間隔が混じっても計算できる
+    close = np.sort(np.append(tt, tt[500] + 3e-4))
+    phases = candidate_sets_from_spec([[nacl]])[0]
+    assert session.backend.simulate(phases, close).max() > 0

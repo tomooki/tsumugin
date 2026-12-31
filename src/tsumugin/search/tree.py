@@ -960,6 +960,23 @@ class HypothesisTreeSearch:
         ranked = self._rank(hypotheses, ledger)
         return final_reports, ranked
 
+    def _maybe_seen(
+        self,
+        position: float,
+        two_theta: np.ndarray,
+        patterns: Sequence[np.ndarray],
+        report: UnmatchedPeakReport,
+        indistinct: tuple[Peak, ...],
+    ) -> bool:
+        """計算線の位置に、見込みの高さに見合うはっきりしない山があるか (「観測に無い」と言い切れない)。"""
+        near = [p.height for p in indistinct if abs(p.position - position) <= self._config.match_tol_deg]
+        top = max((float(p.max()) for p in patterns if p.size), default=0.0)
+        if not near or not top > 0.0:
+            return False
+        reference = max((p.height for p in report.explained_observed), default=max(near))
+        expected = max(float(np.interp(position, two_theta, p)) for p in patterns) / top * reference
+        return max(near) >= expected / 3.0
+
     def _weak_lines(self, two_theta: np.ndarray, patterns: Sequence[np.ndarray]) -> list[Peak]:
         """各相の計算パターンのうち、検出の下限に届かない線。高さは全相の最大値で割った値。"""
         frac = self._config.min_peak_height_frac
@@ -1053,11 +1070,8 @@ class HypothesisTreeSearch:
             report,
             loosely_explained=loose,
             indistinct=indistinct,
-            # はっきりしない山がある位置の計算線を「観測に無い」と言わない
             extra_calculated=tuple(
-                x
-                for x in report.extra_calculated
-                if all(abs(x - peak.position) > config.match_tol_deg for peak in indistinct)
+                x for x in report.extra_calculated if not self._maybe_seen(x, two_theta, patterns, report, indistinct)
             ),
         )
         # 【監査記録】: 未マッチ集約結果を kind="unmatched" で追跡可能にする 🔵
