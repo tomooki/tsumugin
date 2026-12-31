@@ -376,3 +376,15 @@ def test_significant_peaks_keep_every_line_of_a_noise_free_pattern():
     assert [round(p.position, 2) for p in found] == pytest.approx([30.0, 30.25, 60.0], abs=0.021)
     assert find_significant_peaks(x, np.zeros_like(x)) == ((), ())
     assert find_significant_peaks(x[:5], clean[:5]) == ((), ())
+
+
+@pytest.mark.parametrize("noisy", [False, True])
+def test_strong_lines_on_a_sloping_background_are_significant(noisy):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(10.0, 40.0, 0.01)
+    y = 20000 * np.exp(-(x - 10) / 5) + 500
+    for c, h in ((15.0, 3000), (18.0, 3000), (30.0, 20000)):
+        y = y + h * np.exp(-4 * np.log(2) * ((x - c) / 0.3) ** 2)
+    found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y) if noisy else y)
+    assert {15, 18, 30} <= {round(p.position) for p in found}

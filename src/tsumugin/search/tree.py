@@ -86,6 +86,9 @@ _EMPTY_UNMATCHED = UnmatchedPeakReport(
 
 # 【縮退警告 (EDGE-003)】: フラットパターン (観測ピーク 0) で後処理を安全側へ倒した理由文字列。
 #   説明対象が無いため未知相フラグは立てず、良好解抽出・フル精密化はスキップする 🟡 EDGE-003
+_INDISTINCT_WARNING = (
+    "雑音や隣の線の肩と区別できるピークがありません。説明できないピーク (未知相) の有無は判定できません。"
+)
 _FLAT_PATTERN_WARNING = (
     "観測ピークが検出されませんでした (フラットパターン)。"
     "良好解抽出・最終フル精密化・未マッチ集約をスキップしました。"
@@ -195,6 +198,11 @@ class SearchResult:
             "indistinct_observed": [
                 {"position": float(pk.position), "height": float(pk.height)}
                 for pk in self.unmatched.indistinct
+            ],
+            # 弱い計算線か Kα2 の山とみなして、未知相の判定に数えなかったピーク
+            "loosely_explained_observed": [
+                {"position": float(pk.position), "height": float(pk.height)}
+                for pk in self.unmatched.loosely_explained
             ],
             "warnings": list(self.warnings) + list(self.backend_warnings),
             "n_hypotheses": len(self.hypotheses),
@@ -410,14 +418,22 @@ class HypothesisTreeSearch:
         warnings: tuple[str, ...] = ()
         if not observed:
             # 空の測定は仮説なしでも残差 0 で合ってしまう。調べられなかったのと同じ扱いにする
-            ledger.append("warning", {"reason": "flat_pattern_no_observed_peaks"})
+            lost = "no_significant_peaks" if indistinct else "flat_pattern_no_observed_peaks"
+            ledger.append("warning", {"reason": lost})
             unmatched = replace(_EMPTY_UNMATCHED, unknown_phase_flag=True)
-            warnings = (_FLAT_PATTERN_WARNING,)
+            warnings = (_INDISTINCT_WARNING if indistinct else _FLAT_PATTERN_WARNING,)
         else:
             good_cluster_ids = self._extract_good_cluster(ranked, ledger)
             try:
                 unmatched = self._compute_unmatched(
-                    ranked, hypotheses, two_theta, observed, ledger, measured=True, kalpha2=kalpha2
+                    ranked,
+                    hypotheses,
+                    two_theta,
+                    observed,
+                    ledger,
+                    measured=True,
+                    indistinct=indistinct,
+                    kalpha2=kalpha2,
                 )
             except Exception as exc:  # エンジンごとに例外の型が違う。精密化の結果は捨てない
                 reason = f"{type(exc).__name__}: {exc}"
@@ -966,6 +982,7 @@ class HypothesisTreeSearch:
         ledger: Ledger,
         *,
         measured: bool = False,
+        indistinct: tuple[Peak, ...] = (),
         kalpha2: KAlpha2 | None = None,
     ) -> UnmatchedPeakReport:
         """最良仮説を基準に未マッチ観測ピークを集約し未知相フラグを判定する (REQ-005/106)。🔵
@@ -997,6 +1014,7 @@ class HypothesisTreeSearch:
         best = ranked[0].hypothesis
         match_results: list[MatchResult] = []
         patterns: list[np.ndarray] = []
+        loose: tuple[Peak, ...] = ()
         for i, phase in enumerate(best.phases):
             calc = self._backend.simulate([phase], two_theta)
             patterns.append(calc)
@@ -1012,6 +1030,7 @@ class HypothesisTreeSearch:
         if measured:
             # 実測では、検出の下限に近い線と Kα2 の山が「説明できないピーク」に数えられる (Issue #125)
             explained = {j for r in match_results for j in r.matched_observed}
+            strict = frozenset(explained)
             explained |= explained_by_weak_lines(
                 self._weak_lines(two_theta, patterns), observed, explained,
                 tol_deg=config.match_tol_deg,
@@ -1026,9 +1045,21 @@ class HypothesisTreeSearch:
                     unmatched_candidate=(),
                 )
             )
+            loose = tuple(observed[j] for j in sorted(explained - strict))
 
         # 【未マッチ集約】: 説明済み観測の補集合を Peak 実体で復元し未知相フラグを立てる 🔵 FR-117
         report = unmatched_peaks(match_results, observed, high_r_flag=high_r_flag)
+        report = replace(
+            report,
+            loosely_explained=loose,
+            indistinct=indistinct,
+            # はっきりしない山がある位置の計算線を「観測に無い」と言わない
+            extra_calculated=tuple(
+                x
+                for x in report.extra_calculated
+                if all(abs(x - peak.position) > config.match_tol_deg for peak in indistinct)
+            ),
+        )
         # 【監査記録】: 未マッチ集約結果を kind="unmatched" で追跡可能にする 🔵
         ledger.append(
             "unmatched",
@@ -1036,6 +1067,8 @@ class HypothesisTreeSearch:
                 "kalpha2": kalpha2 is not None,
                 "n_unmatched_observed": len(report.unmatched_observed),
                 "n_extra_calculated": len(report.extra_calculated),
+                "n_loosely_explained": len(report.loosely_explained),
+                "n_indistinct": len(report.indistinct),
                 "unknown_phase_flag": bool(report.unknown_phase_flag),
                 "high_r_flag": bool(high_r_flag),
             },

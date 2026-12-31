@@ -93,7 +93,8 @@ def find_significant_peaks(
     高さが雑音の 5σ を超えるものだけをピークとする。残り (雑音の揺れや、隣の線の肩) は捨てずに 2 つ目の組で返す。
 
     雑音の大きさは隣り合う点の差から測る (強度が計数そのものでなく、規格化や背景除去の後でもよい)。
-    入力は **背景を含む生の強度**。負の値も受ける。
+    入力は **背景を含む生の強度**。負の値も受ける。幅は全域で共通の点数で扱うので、2θ の間隔が場所で
+    大きく変わるデータでは、粗い区間のピークを取りこぼす。
 
     Args:
         two_theta: 2θ 軸 (度)。昇順。
@@ -126,7 +127,8 @@ def find_significant_peaks(
     indistinct: list[Peak] = []
     for peak in find_peaks(x, net, min_height_frac=min_height_frac):
         i = int(np.searchsorted(x, peak.position))
-        clear = _rise_above_valleys(smooth, i, reach) > _SIGNIFICANCE * float(np.sqrt(variance[i]))
+        # 背景を引いた側で測る (傾いた背景の上では、生の側の山の頂点が隣の点へずれる)
+        clear = _rise_above_valleys(net, i, reach) > _SIGNIFICANCE * float(np.sqrt(variance[i]))
         (significant if clear else indistinct).append(peak)
     return tuple(significant), tuple(indistinct)
 

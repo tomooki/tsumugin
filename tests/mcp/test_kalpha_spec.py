@@ -84,6 +84,7 @@ def test_allowed_keys_cover_kalpha2_dataclass_fields():
     [
         {"wavelength_ratio": 1.0},
         {"wavelength_ratio": 0.9975},  # 比の上下を取り違えた
+        {"wavelength_ratio": 1.544398},  # 比でなく波長そのもの
         {"wavelength_ratio": float("nan")},
         {"intensity_ratio": 0.0},
         {"intensity_ratio": float("inf")},

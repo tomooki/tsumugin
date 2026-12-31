@@ -25,8 +25,10 @@ __all__ = [
     "candidate_sets_from_spec",
     "checked_histograms",
     "engine_notes",
+    "is_cu_kalpha1",
     "kalpha2_note",
     "pattern_from_spec",
+    "uneven_step_note",
 ]
 
 _LATTICE_KEYS = frozenset({"a", "b", "c", "alpha", "beta", "gamma"})
@@ -150,13 +152,28 @@ def background_note(
     )
 
 
+def is_cu_kalpha1(backend: object) -> bool:
+    wavelength = getattr(backend, "wavelength", None)
+    return wavelength is not None and abs(float(wavelength) - 1.5406) <= 5e-4
+
+
+def uneven_step_note(two_theta: np.ndarray) -> str | None:
+    """ピーク検出は線幅を点数で扱うので、間隔が場所で大きく変わると粗い区間のピークを取りこぼす。"""
+    step = np.diff(two_theta)
+    if float(step.max()) <= 1.5 * float(step.min()):
+        return None
+    return (
+        "2θ の間隔が一定でないため、間隔の粗い区間の説明できないピーク (unknown_phase) を見落とすことが"
+        "あります。未知相が疑わしいときは、間隔の同じ区間ごとに投入し直してください。"
+    )
+
+
 def kalpha2_note(backend: object, report: UnmatchedPeakReport, *, given: bool) -> str | None:
     """Cu Kα1 の計算で残ったピークが Kα2 の位置にそろうとき、``kalpha2`` の指定を促す文。
 
     自動では差し引かない — Kα2 除去済みのデータなら、同じ位置の山は本物の未知相でありうる。
     """
-    wavelength = getattr(backend, "wavelength", None)
-    if given or wavelength is None or abs(float(wavelength) - 1.5406) > 5e-4:
+    if given or not is_cu_kalpha1(backend):
         return None
     left = report.unmatched_observed
     hits = explained_by_kalpha2((*report.explained_observed, *left), range(len(report.explained_observed)), KAlpha2())

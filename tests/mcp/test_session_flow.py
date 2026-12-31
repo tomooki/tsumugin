@@ -402,7 +402,9 @@ def test_a_line_near_the_detection_limit_is_not_an_unknown_phase():
     session = dataclasses.replace(build_session("simulated"), backend=_Falling())
     observed = np.asarray(_pattern(4.0)) * fall(0.08)
     _, after = SESSION_TRANSITIONS["submit_analysis"](session, GRID, observed, [[_p(4.0, "A")]])
-    assert list_hypotheses(after)["unmatched_observed"] == []
+    listed = list_hypotheses(after)
+    assert listed["unmatched_observed"] == []
+    assert len(listed["loosely_explained_observed"]) == 1  # 数えなかったことは残す
 
 
 def test_peaks_dropped_as_indistinct_are_listed():
@@ -413,6 +415,9 @@ def test_peaks_dropped_as_indistinct_are_listed():
         build_session("simulated"), grid, counts, [[_p(4.0, "A")]]
     )
     listed = list_hypotheses(after)
+    # はっきりしない山がある位置の計算線を「観測に無い」と言わない
+    for extra in listed["extra_calculated"]:
+        assert all(abs(extra - p["position"]) > 0.15 for p in listed["indistinct_observed"])
     assert listed["indistinct_observed"] and set(listed["indistinct_observed"][0]) == {
         "position", "height"
     }
@@ -451,6 +456,29 @@ def test_kalpha2_lines_are_not_an_unknown_phase_when_declared():
     _, left = submit(_with_kalpha2(4.0, 5.3), kalpha2={})
     assert left
     assert submit(_with_kalpha2(4.0), kalpha2={"ratio": 0.5})[0]["error_type"] == "ValueError"
+
+
+def test_kalpha2_needs_its_ratio_when_the_wavelength_is_not_copper():
+    session = build_session("simulated")
+    session.backend.wavelength = 0.7093
+    y = session.backend.simulate([PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))], GRID)
+    args = (session, GRID, y, [[_p(4.0, "A")]])
+    assert "wavelength_ratio" in submit_analysis(*args, kalpha2={})["error"]
+    assert "error" not in submit_analysis(*args, kalpha2={"wavelength_ratio": 1.00604})
+
+
+def test_uneven_two_theta_step_is_reported():
+    uneven = np.concatenate([np.arange(20, 60, 0.01), np.arange(60, 100, 0.05)])
+    y = SimulatedBackend().simulate([PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))], uneven)
+    out = submit_analysis(build_session("simulated"), uneven, y, [[_p(4.0, "A")]])
+    assert any("間隔" in w for w in out["warnings"])
+
+
+def test_a_pattern_lost_in_noise_is_not_called_empty():
+    noise = np.random.default_rng(1).poisson(np.full_like(GRID, 50.0)).astype(float)
+    out = submit_analysis(build_session("simulated"), GRID, noise, [[_p(4.0, "A")]])
+    assert "unknown_phase" in out["escalations"]
+    assert any("区別できる" in w for w in out["warnings"])
 
 
 def test_kalpha2_is_refused_where_it_would_be_ignored():

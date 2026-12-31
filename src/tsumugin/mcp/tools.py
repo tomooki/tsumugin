@@ -46,7 +46,9 @@ from ._session_spec import (
     checked_histograms,
     engine_notes,
     pattern_from_spec,
+    is_cu_kalpha1,
     kalpha2_note,
+    uneven_step_note,
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
 from ..selection.engine import FinalSelectionEngine, detect_escalations
@@ -142,7 +144,7 @@ def submit_analysis(
     :param histograms: joint 検証用の ``JointHistogram`` (① を直接使うとき専用)。JSON では渡せない —
       複数ヒストグラムの同時精密化は ``auto_rietveld(histograms=[...])``
     :param kalpha2: Kα2 を**含む**実験室 X 線データのとき ``{"intensity_ratio": 0.5, "wavelength_ratio":
-      λ2/λ1}`` (``{}`` なら Cu Kα の既定)。Kα2 の山を「説明できないピーク」に数えなくなる。使うのは
+      λ2/λ1}`` (``{}`` は Cu Kα の既定。他の線源では wavelength_ratio が必須)。Kα2 の山を「説明できないピーク」に数えなくなる。使うのは
       未知相の判定だけで、精密化は単一波長のまま。Kα2 除去済み・放射光・中性子のデータには渡さない
     :returns: ``mode`` / ``warnings`` / ``escalations`` / ``submission`` (session 内の投入番号) と、
       single は ``ranked[]``、joint は ``n_survivors`` / ``verified_ids``。2 回目以降の投入の仮説 id は
@@ -225,6 +227,11 @@ def _submit(
         kalpha2_config = kalpha2_from_spec(kalpha2)
         if kalpha2_config is not None and histograms:
             raise ValueError("kalpha2 は単一パターンの投入だけで使えます (histograms と併用できません)")
+        if kalpha2_config is not None and "wavelength_ratio" not in (kalpha2 or {}):
+            if not is_cu_kalpha1(session.backend):
+                raise ValueError(
+                    "波長が Cu Kα1 でないので、kalpha2 に wavelength_ratio (λ2/λ1) を指定してください"
+                )
         empty = [i for i, phases in enumerate(candidate_phase_sets) if not phases]
         if empty and not histograms:
             # 相の無い仮説は母数が少ないぶん BIC で正解に勝ちうる
@@ -323,6 +330,7 @@ def _submit(
     notes = list(engine_notes(engine, candidate_phase_sets))
     for note in (
         background_note(engine, two_theta, intensity),
+        uneven_step_note(two_theta),
         kalpha2_note(session.backend, search_result.unmatched, given=kalpha2_config is not None),
     ):
         if note is not None:
