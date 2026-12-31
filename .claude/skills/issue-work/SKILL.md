@@ -270,8 +270,10 @@ GitHub の保護ルールに止められたら回避しない。
 
 ## 8.8 PC で回すとき (実 GSAS-II / TOPAS)
 
-PC (Windows) には GSAS-II、TOPAS (`tc.exe`)、実データがある。定期タスクのスレッドから Remote Control で
-つなぎ、`gate:gsas` と `gate:bench` を進める。つながらないときは何もせず終わる (クラウドで代用しない)。
+PC (Windows) には GSAS-II、TOPAS (`tc.exe`)、実データがある。デスクトップアプリの
+定期タスク `tsumugin-pc-loop` が PC の上で直接 `gate:gsas` と `gate:bench` を進める (クラウドの定期タスクから
+Remote Control でつなぐと、毎回人の許可が要るため)。クラウドのスレッドが PC を使うときも同じ規則に従い、
+つながらなければ何もせず終わる (クラウドで代用しない)。
 
 1. **メインの作業ツリーを触らない**。checkout / stash / clean / `uv sync` をしない。周回ごとに worktree を作る:
    ```powershell
