@@ -420,6 +420,21 @@ def test_peaks_dropped_as_indistinct_are_listed():
     }
 
 
+def test_large_uncounted_peaks_are_reported():
+    y = _with_kalpha2(4.0)
+    out = submit_analysis(build_session("simulated"), FINE, y, [[_p(4.0, "A")]], kalpha2={})
+    assert any("loosely_explained_observed" in w for w in out["warnings"])
+
+
+def test_joint_submission_is_not_told_to_use_kalpha2():
+    y = _with_kalpha2(4.0)
+    joint = (JointHistogram(two_theta=FINE, intensity=y),)
+    out = submit_analysis(
+        build_session("simulated"), FINE, y, [[_p(4.0, "A")]], histograms=joint
+    )
+    assert not any("kalpha2" in w for w in out["warnings"])
+
+
 def test_smoothed_input_is_reported():
     raw = np.random.default_rng(0).poisson(np.asarray(_pattern(4.0)) * 300 + 60).astype(float)
     args = (build_session("simulated"), GRID)

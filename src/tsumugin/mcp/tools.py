@@ -330,13 +330,16 @@ def _submit(
 
     engine = getattr(session.backend, "name", "")
     notes = list(engine_notes(engine, candidate_phase_sets))
-    for note in (
-        background_note(engine, two_theta, intensity),
-        uneven_step_note(two_theta),
-        smoothed_note(intensity),
-        uncounted_note(search_result.unmatched),
-        kalpha2_note(session.backend, search_result.unmatched, given=kalpha2_config is not None),
-    ):
+    checks = [background_note(engine, two_theta, intensity)]
+    if not histograms:  # 以下は単一パターンのピーク検出についての注意
+        unmatched = search_result.unmatched
+        checks += [
+            uneven_step_note(two_theta),
+            smoothed_note(intensity),
+            uncounted_note(unmatched),
+            kalpha2_note(session.backend, unmatched, given=kalpha2_config is not None),
+        ]
+    for note in checks:
         if note is not None:
             notes.append(note)
     failed = [hid for hid in search_result.hypotheses if _failed(hid, search_result, verification)]

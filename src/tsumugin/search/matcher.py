@@ -175,14 +175,28 @@ def explained_by_weak_lines(
 def explained_by_kalpha2(
     observed: Sequence[Peak], explained: Collection[int], config: KAlpha2
 ) -> frozenset[int]:
-    """説明済みのピークの Kα2 として説明できる観測ピークの index (Issue #125)。
+    """説明済みのピークの Kα2 (またはその Kα1) として説明できる観測ピークの index (Issue #125)。
 
     位置と高さは、計算ではなく観測の Kα1 から見積もる。1 本の Kα1 が説明するのは 1 本まで。
     """
     from ..reference.kalpha import add_kalpha2_satellites
 
+    # 計算の線が Kα1 より Kα2 の山に近いと (ゼロ点のずれなど)、Kα2 が先に説明済みになり Kα1 が残る
     found: set[int] = set()
-    for j in sorted(explained):
+    for k, peak in enumerate(observed):
+        for satellite in add_kalpha2_satellites((peak,), config):
+            if k in explained or satellite.position == peak.position:
+                continue
+            if any(
+                abs(observed[j].position - satellite.position) <= _KALPHA2_TOL_DEG
+                and satellite.height / _KALPHA2_HEIGHT_FACTOR
+                <= observed[j].height
+                <= satellite.height * _KALPHA2_HEIGHT_FACTOR
+                for j in explained
+            ):
+                found.add(k)
+
+    for j in sorted({*explained, *found}):
         for satellite in add_kalpha2_satellites((observed[j],), config):
             if satellite.position == observed[j].position:
                 continue  # Kα1 自身

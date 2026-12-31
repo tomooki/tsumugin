@@ -96,7 +96,8 @@ def find_significant_peaks(
     背景の揺れまで拾う (Issue #125)。ここでは線幅に合わせて平滑化し、背景を引いてから探し、両側の谷からの
     高さが雑音の 5σ を超えるものだけをピークとする。残り (雑音の揺れや、隣の線の肩) は捨てずに 2 つ目の組で返す。
 
-    雑音の大きさは隣り合う点の差から測る (強度が計数そのものでなく、規格化や背景除去の後でもよい)。
+    雑音の大きさは隣り合う点の差から測る (強度が計数そのものでなく、規格化や背景除去の後でもよい)。ただし
+    ほとんどの点が 0 カウントのデータから背景を引くと測れず、1 カウントの点もピークに数える。
     入力は **背景を含む生の強度**。負の値も受ける。幅は全域で共通の点数で扱うので、2θ の間隔が場所で
     大きく変わるデータでは、粗い区間のピークを取りこぼす。
 
@@ -106,7 +107,7 @@ def find_significant_peaks(
         min_height_frac: 背景を引いた最大強度に対する高さの下限。
 
     Returns:
-        どちらも ``position`` 昇順。高さは平滑化・背景除去後の値。
+        どちらも ``position`` 昇順。高さは軽い平滑化と背景除去の後の値。
     """
     # reference パッケージが search を import するので、関数内で読む
     from ..reference.background import subtract_background
@@ -128,31 +129,26 @@ def find_significant_peaks(
 
     # 線幅の大きく違う相は、強い線の幅だけで探すと平滑化で潰れるか (鋭い線)、谷に届かない (幅広い線)
     for scale in _other_widths(width, step):
-        # 自分より狭い・広い線の 1 本を、既にあるピークの一部として数え直さない
-        apart = max(0.5 * width, _VALLEY_FWHM * scale if scale > width else 0.0) * step
+        # 同じ線を数え直さない範囲。広い幅では隣り合う線が 1 つに見えるので、その中の線も含む
+        apart = _VALLEY_FWHM * scale * step
         for peak, ratio in _bumps_at_scale(x, raw, scale, window, floor):
-            if ratio <= _SIGNIFICANCE:
-                continue
-            near = [
-                abs(peak.position - p.position)
-                for p in significant
-                if abs(peak.position - p.position) <= apart
-            ]
-            if near:
-                # 太い線の脇に立つ鋭い線。同じ線の頂点の揺れでなければ、消さずに残す
-                if (
-                    scale < width
-                    and min(near) > _VALLEY_FWHM * scale * step
-                    and ratio > _SIGNIFICANCE_OTHER_WIDTH
-                    and all(abs(peak.position - p.position) > scale * step for p in indistinct)
-                ):
-                    indistinct.append(peak)
+            if ratio <= _SIGNIFICANCE or any(
+                abs(peak.position - p.position) <= apart for p in significant
+            ):
                 continue
             indistinct = [p for p in indistinct if abs(peak.position - p.position) > apart]
             (significant if ratio > _SIGNIFICANCE_OTHER_WIDTH else indistinct).append(peak)
 
+    # 高さは見つけた幅の平滑化で縮むので、照合で比べられるよう共通の軽い平滑化で測り直す
+    light = subtract_background(_smooth(raw, 1.0)[0], max_window=window)
+    around = max(1, width // 4)
+
+    def measured(peak: Peak) -> Peak:
+        i = int(np.searchsorted(x, peak.position))
+        return Peak(peak.position, float(light[max(0, i - around) : i + around + 1].max()))
+
     def ordered(peaks: list[Peak]) -> tuple[Peak, ...]:
-        return tuple(sorted(peaks, key=lambda p: p.position))
+        return tuple(measured(p) for p in sorted(peaks, key=lambda p: p.position))
 
     return ordered(significant), ordered(indistinct)
 
@@ -252,6 +248,8 @@ def looks_smoothed(intensity: np.ndarray) -> bool:
         return float(np.median(((left - 2 * y[lag:-lag] + right) ** 2)[valley]))
 
     near, far = spread(1), spread(lag)
+    if near < 12.0 * _count_unit(y) ** 2:  # 雑音が数カウント以下だと、差の中央値が飛び飛びになる
+        return False
     return 2.5 * near < far < 20.0 * near
 
 

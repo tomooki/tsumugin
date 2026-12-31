@@ -483,3 +483,6 @@ def test_kalpha2_explains_only_peaks_of_its_position_and_height():
     assert explained_by_kalpha2((parent, Peak(where, 55.0)), {0}, KAlpha2()) == {1}
     assert explained_by_kalpha2((parent, Peak(where, 110.0)), {0}, KAlpha2()) == frozenset()
     assert explained_by_kalpha2((parent, Peak(where + 0.2, 55.0)), {0}, KAlpha2()) == frozenset()
+    # ゼロ点がずれて計算の線が Kα2 の側に付いたときは、残った Kα1 を説明済みにする
+    assert explained_by_kalpha2((parent, Peak(where, 50.0)), {1}, KAlpha2()) == {0}
+    assert explained_by_kalpha2((Peak(80.0, 500.0), Peak(where, 50.0)), {1}, KAlpha2()) == frozenset()

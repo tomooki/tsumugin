@@ -425,9 +425,9 @@ def test_a_sharp_line_beside_a_broad_one_is_not_dropped(position):
     x = np.arange(20.0, 80.0, 0.01)
     lines = [(30.0, 0.5, 10000), (50.0, 0.5, 9000), (70.0, 0.5, 10000), (position, 0.05, 5000)]
     y = 20 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
-    found, indistinct = find_significant_peaks(x, np.random.default_rng(0).poisson(y))
-    assert any(abs(p.position - position) < 0.03 for p in (*found, *indistinct))
-    assert len(found) + len(indistinct) <= 4  # 太い線の頂点の揺れは挙げない
+    found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y))
+    assert any(abs(p.position - position) < 0.03 for p in found)
+    assert len(found) <= 4  # 太い線の頂点の揺れは数えない
 
 
 def test_smoothed_data_is_recognised():
@@ -439,3 +439,22 @@ def test_smoothed_data_is_recognised():
         assert not looks_smoothed(raw)
         assert looks_smoothed(np.convolve(raw, np.full(5, 0.2), "same"))
     assert not looks_smoothed(_four_lines(x, 0.2))
+
+
+def test_low_counts_are_not_mistaken_for_smoothed_data():
+    from tsumugin.search.peaks import looks_smoothed
+
+    for seed in range(50):
+        assert not looks_smoothed(np.random.default_rng(seed).poisson(1.5, 4000).astype(float))
+
+
+def test_heights_are_comparable_across_line_widths():
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 120.0, 0.02)
+    lines = [(30.0, 0.1, 10000), (45.0, 0.1, 6000), (60.0, 2.0, 3000)]
+    y = 20 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
+    found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y))
+    height = {round(p.position): p.height for p in found}
+    assert height[45] / height[30] == pytest.approx(0.6, abs=0.1)
+    assert height[30] > 2 * height[60]
