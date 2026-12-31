@@ -11,10 +11,14 @@ FR-117 / REQ-005)。numpy にも依存しないプレーンな純関数 (scipy�
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from .peaks import Peak
+
+if TYPE_CHECKING:
+    from ..reference.kalpha import KAlpha2
 
 
 @dataclass(frozen=True)
@@ -119,6 +123,93 @@ class UnmatchedPeakReport:
     unmatched_observed: tuple[Peak, ...]  # どの仮説相でも説明できない観測ピーク (位置昇順) 🔵
     extra_calculated: tuple[float, ...]  # 観測に現れない計算ピーク位置 (昇順・重複排除) 🔵
     unknown_phase_flag: bool  # 未マッチ非空 or 全仮説高 R で True 🔵 FR-117/REQ-106
+    # 雑音や隣の線の肩と区別できず、未知相の判定に数えなかった山 (位置昇順)。雑音を考慮して検出した経路だけが埋める
+    indistinct: tuple[Peak, ...] = ()
+    # 弱い計算線か Kα2 の山とみなし、説明済みに数えた観測ピーク (位置昇順)。不純物が重なっていても
+    # 区別できないので、数えなかったことが分かるように残す
+    loosely_explained: tuple[Peak, ...] = ()
+    explained_observed: tuple[Peak, ...] = ()  # いずれかの仮説相で説明できた観測ピーク (位置昇順)
+
+
+# 計算の弱い線が観測ピークを説明できるとみなす強度比の上限。配向や近似の構造で相対強度は 2 倍ほどずれ、
+# 弱い線では雑音も乗る。広げるほど弱い線の近くの不純物を隠すので、該当した山は loosely_explained に残す
+_WEAK_LINE_FACTOR = 3.0
+# Kα2 の山とみなす高さの上限 (強度比 × Kα1 の高さに対する倍率)。分離が浅いと Kα1 の裾が、
+# 弱い線では雑音も上に乗る。強度比 0.5 なら「Kα1 より高くはない」に当たる
+_KALPHA2_HEIGHT_FACTOR = 2.0
+# Kα2 の山の位置の許容差 (度)。同じ観測の Kα1 から測るので、格子のずれは入らない
+_KALPHA2_TOL_DEG = 0.06
+
+
+def explained_by_weak_lines(
+    calculated: Sequence[Peak],
+    observed: Sequence[Peak],
+    explained: Collection[int],
+    *,
+    tol_deg: float = 0.15,
+) -> frozenset[int]:
+    """検出の下限より弱い計算線で説明できる観測ピークの index (Issue #125)。
+
+    観測と計算に同じ高さの下限を当てると、下限の近くの線は観測だけが下限を超えて「説明できない」と
+    数えられる。相対強度が ``_WEAK_LINE_FACTOR`` 倍以内なら同じ線とみなす。
+
+    :param calculated: ``match_score`` に渡さなかった弱い計算線。高さは計算パターンの最大値で割った値
+    :param explained: 既に説明済みの観測 index。強度の基準にも使う
+    """
+    if not explained:
+        return frozenset()
+    reference = max(observed[j].height for j in explained)
+    found: set[int] = set()
+    for line in sorted(calculated, key=lambda p: (-p.height, p.position)):
+        limit = _WEAK_LINE_FACTOR * line.height * reference
+        near = [
+            (abs(peak.position - line.position), j)
+            for j, peak in enumerate(observed)
+            if j not in explained and j not in found and peak.height <= limit
+        ]
+        if near and min(near)[0] <= tol_deg:
+            found.add(min(near)[1])
+    return frozenset(found)
+
+
+def explained_by_kalpha2(
+    observed: Sequence[Peak], explained: Collection[int], config: KAlpha2
+) -> frozenset[int]:
+    """説明済みのピークの Kα2 (またはその Kα1) として説明できる観測ピークの index (Issue #125)。
+
+    位置と高さは、計算ではなく観測の Kα1 から見積もる。1 本の Kα1 が説明するのは 1 本まで。
+    """
+    from ..reference.kalpha import add_kalpha2_satellites
+
+    # 計算の線が Kα1 より Kα2 の山に近いと (ゼロ点のずれなど)、Kα2 が先に説明済みになり Kα1 が残る
+    found: set[int] = set()
+    for k, peak in enumerate(observed):
+        for satellite in add_kalpha2_satellites((peak,), config):
+            if k in explained or satellite.position == peak.position:
+                continue
+            if any(
+                abs(observed[j].position - satellite.position) <= _KALPHA2_TOL_DEG
+                and satellite.height / _KALPHA2_HEIGHT_FACTOR
+                <= observed[j].height
+                <= satellite.height * _KALPHA2_HEIGHT_FACTOR
+                for j in explained
+            ):
+                found.add(k)
+
+    for j in sorted({*explained, *found}):
+        for satellite in add_kalpha2_satellites((observed[j],), config):
+            if satellite.position == observed[j].position:
+                continue  # Kα1 自身
+            near = [
+                (abs(peak.position - satellite.position), k)
+                for k, peak in enumerate(observed)
+                if k not in explained
+                and k not in found
+                and peak.height <= _KALPHA2_HEIGHT_FACTOR * satellite.height
+            ]
+            if near and min(near)[0] <= _KALPHA2_TOL_DEG:
+                found.add(min(near)[1])
+    return frozenset(found)
 
 
 def unmatched_peaks(
@@ -175,4 +266,9 @@ def unmatched_peaks(
         unmatched_observed=unmatched_observed,
         extra_calculated=extra_calculated,
         unknown_phase_flag=unknown_phase_flag,
+        explained_observed=tuple(
+            sorted(
+                (peak for index, peak in enumerate(observed_peaks) if index in explained),
+                key=lambda peak: peak.position)
+        ),
     )

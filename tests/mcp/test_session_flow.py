@@ -9,6 +9,7 @@ session 系ツールは全て緑のまま実運用では到達不能だった。
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,7 +20,6 @@ from tsumugin.mcp.__main__ import build_session
 from tsumugin.mcp._session_spec import (
     candidate_sets_from_spec,
     engine_notes,
-    uneven_step_note,
 )
 from tsumugin.mcp.tools import (
     SESSION_TRANSITIONS,
@@ -363,10 +363,167 @@ def test_background_noise_is_not_an_unknown_phase():
     assert clean_out["warnings"] == []
 
 
-def test_uneven_two_theta_step_is_reported_for_gsas():
-    uneven = np.concatenate([np.arange(8, 10, 0.5), np.arange(10, 20, 0.02)])
-    assert "間隔" in uneven_step_note("gsasii", uneven)
-    assert uneven_step_note("gsasii", GRID) is None and uneven_step_note("simulated", uneven) is None
+# 強度が計数でも、規格化した値でも、背景を引いた値でも同じに答える
+@pytest.mark.parametrize("prepare", [lambda y: y, lambda y: y / y.max() * 100, lambda y: y - 60])
+@pytest.mark.parametrize("step", [0.01, 0.05])
+def test_counting_noise_on_peak_flanks_is_not_an_unknown_phase(step, prepare):
+    grid = np.arange(20.0, 80.0, step)
+    phases = [PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))]
+    minor = [PhaseInstance("B", LatticeParams(5.3, 5.3, 5.3), scale=0.15)]
+    engine = SimulatedBackend()
+    rng = np.random.default_rng(0)
+
+    def listed(model: list[PhaseInstance]) -> dict:
+        clean = engine.simulate(model, grid)
+        counts = prepare(rng.poisson(clean * 2000 + 60).astype(float))
+        _, after = SESSION_TRANSITIONS["submit_analysis"](
+            build_session("simulated"), grid, counts, [[_p(4.0, "A")]]
+        )
+        return list_hypotheses(after)
+
+    assert listed(phases)["unmatched_observed"] == []
+    # 雑音に寛容にしたことで、本物の弱い相を消していない
+    found = [p["position"] for p in listed(phases + minor)["unmatched_observed"]]
+    first = engine.simulate(minor, grid)
+    assert any(abs(pos - grid[int(first.argmax())]) < 0.1 for pos in found)
+
+
+def test_a_line_near_the_detection_limit_is_not_an_unknown_phase():
+    import dataclasses
+
+    def fall(rate: float) -> np.ndarray:
+        return np.exp(-rate * (GRID - GRID[0]))
+
+    class _Falling(SimulatedBackend):
+        def simulate(self, phases, two_theta):
+            return super().simulate(phases, two_theta) * fall(0.09)
+
+    # 観測だけが下限 (最強線の 5 %) を少し超える線がある
+    session = dataclasses.replace(build_session("simulated"), backend=_Falling())
+    observed = np.asarray(_pattern(4.0)) * fall(0.08)
+    _, after = SESSION_TRANSITIONS["submit_analysis"](session, GRID, observed, [[_p(4.0, "A")]])
+    listed = list_hypotheses(after)
+    assert listed["unmatched_observed"] == []
+    assert len(listed["loosely_explained_observed"]) == 1  # 数えなかったことは残す
+
+
+def test_peaks_dropped_as_indistinct_are_listed():
+    grid = np.arange(20.0, 80.0, 0.05)
+    clean = SimulatedBackend().simulate([PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))], grid)
+    counts = np.random.default_rng(1).poisson(clean * 60 + 40).astype(float)
+    _, after = SESSION_TRANSITIONS["submit_analysis"](
+        build_session("simulated"), grid, counts, [[_p(4.0, "A")]]
+    )
+    listed = list_hypotheses(after)
+    assert listed["indistinct_observed"] and set(listed["indistinct_observed"][0]) == {
+        "position", "height"
+    }
+
+
+def test_large_uncounted_peaks_are_reported():
+    y = _with_kalpha2(4.0)
+    out = submit_analysis(build_session("simulated"), FINE, y, [[_p(4.0, "A")]], kalpha2={})
+    assert any("loosely_explained_observed" in w for w in out["warnings"])
+
+
+def test_joint_submission_is_not_told_to_use_kalpha2():
+    y = _with_kalpha2(4.0)
+    joint = (JointHistogram(two_theta=FINE, intensity=y),)
+    out = submit_analysis(
+        build_session("simulated"), FINE, y, [[_p(4.0, "A")]], histograms=joint
+    )
+    assert not any("kalpha2" in w for w in out["warnings"])
+
+
+def test_smoothed_input_is_reported():
+    raw = np.random.default_rng(0).poisson(np.asarray(_pattern(4.0)) * 300 + 60).astype(float)
+    args = (build_session("simulated"), GRID)
+    smooth = np.convolve(raw, np.full(5, 0.2), "same")
+    assert any("平滑化" in w for w in submit_analysis(*args, smooth, [[_p(4.0, "A")]])["warnings"])
+    assert not any("平滑化" in w for w in submit_analysis(*args, raw, [[_p(4.0, "A")]])["warnings"])
+
+
+def test_missing_lines_are_hidden_only_by_bumps_of_their_height():
+    from tsumugin.search import HypothesisTreeSearch, Peak
+    from tsumugin.search.matcher import UnmatchedPeakReport
+
+    line = PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))
+    pattern = SimulatedBackend().simulate([line], GRID)
+    where = float(GRID[int(pattern.argmax())])
+    report = UnmatchedPeakReport((), (where,), False, explained_observed=(Peak(50.0, 100.0),))
+    search = HypothesisTreeSearch(SimulatedBackend())
+
+    def seen(height: float) -> bool:
+        return search._maybe_seen(where, GRID, [pattern], report, (Peak(where + 0.05, height),))
+
+    assert seen(50.0) and not seen(8.0)
+
+
+def _with_kalpha2(*cells: float) -> np.ndarray:
+    phases = [PhaseInstance(f"T{i}", LatticeParams(a, a, a)) for i, a in enumerate(cells)]
+    primary = SimulatedBackend(peak_fwhm=0.08).simulate(phases, FINE)
+    second = SimulatedBackend(peak_fwhm=0.08, wavelength=1.544398).simulate(phases, FINE)
+    return primary + 0.5 * second
+
+
+FINE = np.arange(20.0, 100.0, 0.01)
+
+
+@pytest.mark.mcp
+def test_kalpha2_lines_are_not_an_unknown_phase_when_declared():
+    call = _Client()
+
+    def submit(y: np.ndarray, **extra: object) -> tuple[dict, list[dict]]:
+        out = call(
+            "submit_analysis",
+            two_theta=FINE.tolist(),
+            intensity=y.tolist(),
+            candidate_phase_sets=[[_p(4.0, "A")]],
+            **extra,
+        )
+        return out, call("list_hypotheses")["unmatched_observed"]
+
+    # 指定が無ければ未知相の疑いを残し、何を指定すればよいかを言う
+    out, left = submit(_with_kalpha2(4.0))
+    assert left and any("kalpha2" in w for w in out["warnings"])
+    out, left = submit(_with_kalpha2(4.0), kalpha2={})
+    assert left == [] and not any("kalpha2" in w for w in out["warnings"])
+    # 本物の未知相は Kα2 を指定しても残る
+    _, left = submit(_with_kalpha2(4.0, 5.3), kalpha2={})
+    assert left
+    assert submit(_with_kalpha2(4.0), kalpha2={"ratio": 0.5})[0]["error_type"] == "ValueError"
+
+
+def test_kalpha2_needs_its_ratio_when_the_wavelength_is_not_copper():
+    session = build_session("simulated")
+    session.backend.wavelength = 0.7093
+    y = session.backend.simulate([PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))], GRID)
+    args = (session, GRID, y, [[_p(4.0, "A")]])
+    assert "wavelength_ratio" in submit_analysis(*args, kalpha2={})["error"]
+    assert "error" not in submit_analysis(*args, kalpha2={"wavelength_ratio": 1.00604})
+
+
+def test_uneven_two_theta_step_is_reported():
+    uneven = np.concatenate([np.arange(20, 60, 0.01), np.arange(60, 100, 0.05)])
+    y = SimulatedBackend().simulate([PhaseInstance("A", LatticeParams(4.0, 4.0, 4.0))], uneven)
+    out = submit_analysis(build_session("simulated"), uneven, y, [[_p(4.0, "A")]])
+    assert any("間隔" in w for w in out["warnings"])
+
+
+def test_a_pattern_lost_in_noise_is_not_called_empty():
+    noise = np.random.default_rng(1).poisson(np.full_like(GRID, 50.0)).astype(float)
+    out = submit_analysis(build_session("simulated"), GRID, noise, [[_p(4.0, "A")]])
+    assert "unknown_phase" in out["escalations"]
+    assert any("区別できる" in w for w in out["warnings"])
+
+
+def test_kalpha2_is_refused_where_it_would_be_ignored():
+    y = np.asarray(_pattern(4.0))
+    out = submit_analysis(
+        build_session("simulated"), GRID, y, [[_p(4.0, "A")]],
+        histograms=(JointHistogram(two_theta=GRID, intensity=y),), kalpha2={},
+    )
+    assert out["error_type"] == "ValueError" and "kalpha2" in out["error"]
 
 
 def test_comparison_names_ids_it_could_not_compare():
@@ -469,20 +626,24 @@ def test_bad_pattern_is_refused_instead_of_ranked(tt, y):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.gsas
-def test_real_engine_flow_from_cif_to_gpx(tmp_path):
-    pytest.importorskip("GSASII")
+def _rock_salt_cif(path: Path, cation: str, a: float) -> None:
     structure = pytest.importorskip("pymatgen.core")
     from pymatgen.io.cif import CifWriter
 
+    crystal = structure.Structure.from_spacegroup(
+        "Fm-3m", structure.Lattice.cubic(a), [cation, "Cl"], [[0, 0, 0], [0.5, 0.5, 0.5]]
+    )
+    CifWriter(crystal, symprec=1e-3).write_file(path)
+
+
+@pytest.mark.gsas
+def test_real_engine_flow_from_cif_to_gpx(tmp_path):
+    pytest.importorskip("GSASII")
     from tsumugin.mcp.tools import export_gpx
 
     def phase(ref: str, cation: str, a: float) -> dict:
         path = tmp_path / f"{ref}.cif"
-        crystal = structure.Structure.from_spacegroup(
-            "Fm-3m", structure.Lattice.cubic(a), [cation, "Cl"], [[0, 0, 0], [0.5, 0.5, 0.5]]
-        )
-        CifWriter(crystal, symprec=1e-3).write_file(path)
+        _rock_salt_cif(path, cation, a)
         return _p(a, ref, structure_ref=str(path))
 
     nacl, kcl = phase("NaCl", "Na", 5.64), phase("KCl", "K", 6.29)
@@ -502,3 +663,24 @@ def test_real_engine_flow_from_cif_to_gpx(tmp_path):
     # KCl を候補に入れ忘れた 2 相の観測は、説明できないピークとして上がる
     mixed, _ = SESSION_TRANSITIONS["submit_analysis"](after, tt, observed(nacl, kcl), [[nacl]])
     assert "unknown_phase" in mixed["escalations"]
+
+
+@pytest.mark.gsas
+@pytest.mark.parametrize("coarse", [0.04, 0.5])
+def test_real_engine_judges_unevenly_spaced_patterns(tmp_path, coarse):
+    pytest.importorskip("GSASII")
+    path = tmp_path / "NaCl.cif"
+    _rock_salt_cif(path, "Na", 5.64)
+    nacl = _p(5.64, "NaCl", structure_ref=str(path))
+    session = build_session("gsasii")
+    fine = np.arange(20.0, 100.0, 0.01)
+    clean = session.backend.simulate(candidate_sets_from_spec([[nacl]])[0], fine)
+    # 先頭だけ粗い。以前は粗い間隔で全域を計算し、細かい区間の線が計算から消えていた
+    tt = np.concatenate([np.arange(20.0, 26.0, coarse), np.arange(26.0, 100.0, 0.02)])
+    counts = np.random.default_rng(0).poisson(np.interp(tt, fine, clean / clean.max()) * 3000 + 60)
+    _, after = SESSION_TRANSITIONS["submit_analysis"](session, tt, counts, [[nacl]])
+    assert list_hypotheses(after)["unmatched_observed"] == []
+    # GSAS-II が断る点数になる間隔が混じっても計算できる
+    close = np.sort(np.append(tt, tt[500] + 3e-4))
+    phases = candidate_sets_from_spec([[nacl]])[0]
+    assert session.backend.simulate(phases, close).max() > 0

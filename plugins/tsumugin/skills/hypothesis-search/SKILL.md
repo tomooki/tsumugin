@@ -17,7 +17,7 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 | ツール | 役割 | 入出力 |
 |---|---|---|
 | `submit_analysis` | 探索+裁定 | 観測 (2θ/intensity) + 候補相集合 → 精密化 → evidence ランキング + `escalations` (以降のツールが使う結果を確立) |
-| `list_hypotheses` | 一覧 | session の探索結果 → ranked/unknown_phase_flag/未マッチ |
+| `list_hypotheses` | 一覧 | session の探索結果 → ranked/unknown_phase_flag/未マッチ/はっきりしない山 |
 | `compare_hypotheses` | 裁定 (+化学降格) | hypothesis_ids (+ `chem_context`) → evidence/確率/close_competitor。`chem_context` で非物理相を**降格** |
 | `propose_discriminating_measurements` | 測定計画 (OED) | (session) → 僅差競合を判別する測定を**情報利得順**に提案 (非破壊・提案のみ) |
 | `accept_hypothesis` | 最終選択 | hypothesis_id + by (agent/human) → 採択。応答の `escalations` も見る (Issue #125) |
@@ -48,10 +48,18 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 - **この経路の Rwp は順位付け用で、絶対値で相を棄却しない**。背景を合わせない (TOPAS は定数だけ) ので、
   背景のあるデータでは正しい相でも大きくなる (背景が強度の 3 割を超えると `warnings` に出る。それ以下でも起きる)。背景を引いても下がるだけで、
   計数の重みが失われるため元には戻らない。当てはまりは生データで `auto_rietveld` を回して確かめる。
-- `unknown_phase` は空振りがある。カウントの少ない、または刻みの細かいデータでは、ピークの裾のノイズも
-  `unmatched_observed` に入る。既知のピークのすぐ脇だけなら不純物とは限らない。
-- 計算は単一波長。Kα2 を含む実験室データでは Kα2 の山が説明できないピークに数えられ、`unknown_phase` が
-  出る。`unmatched_observed` が既知のピークの高角側にそろうなら、不純物を疑う前に Kα2 を疑う。
+- **Kα2 を含む実験室 X 線データでは `kalpha2` を付ける** (Cu なら `{}`、他の管球は
+  `{"wavelength_ratio": λ2/λ1}` が必須。Mo なら約 1.00604)。付けないと Kα2 の山が「説明できないピーク」に数えられる。
+  Kα2 除去済み・放射光・中性子のデータには付けない (同じ位置の本物の未知相を見落とす)。使うのは未知相の判定だけで、
+  精密化は単一波長のまま。Cu の波長で付け忘れが疑われるときは `warnings` に出る。
+- 雑音の揺れや隣の線の肩と区別できない山は未知相の判定に数えず、`list_hypotheses` の
+  `indistinct_observed` に載る。ピーク強度が数百カウント以下で背景も高いデータでは、なお雑音が
+  `unmatched_observed` に入ることも、弱い不純物が `indistinct_observed` に落ちることもある。
+  弱い計算線や Kα2 とみなして数えなかったピークは `loosely_explained_observed` に載る。そこに不純物が重なって
+  いても区別できない。不純物が疑わしいときは 3 つとも見る。
+- 2θ の間隔が途中で変わるデータでは、粗い区間の不純物を見落とすことがある (`warnings` に出る)。
+- `unknown_phase` は、全仮説の Rwp が 30 % を超えたときにも立つ。`unmatched_observed` が空なら、説明できない
+  ピークがあるのではなく Rwp が高いだけ (`all_high_r` と同じ理由) なので、上の背景の項目を確かめる。
 - 2θ は昇順で渡す。空の相集合・知らないキーは `error` になる。
 - 1 回に 1 パターン。複数ヒストグラム (X 線 + 中性子など) の同時精密化は `joint` skill を使う
   (`histograms` を渡すと `error` になる)。

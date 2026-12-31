@@ -351,3 +351,110 @@ def test_plateau_peak_not_detected():
 
     # 【結果検証】: プラトーは極大とみなさず空タプル
     assert peaks == ()  # 【確認内容】: プラトー頂点は不検出（保守的挙動）🟡
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_significant_peaks_separate_lines_from_counting_noise(seed):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.05)
+    lines = (25.0, 37.0, 52.0, 68.0)
+    clean = sum(np.exp(-4 * np.log(2) * ((x - c) / 0.2) ** 2) for c in lines)
+    counts = np.random.default_rng(seed).poisson(300 * clean + 60)
+    found, indistinct = find_significant_peaks(x, counts)
+    assert [round(p.position) for p in found] == [round(c) for c in lines]
+    assert indistinct  # 数えなかった山を捨てずに返す
+    assert len(find_peaks(x, counts)) > 10 * len(lines)  # 隣の点だけを見る検出では埋もれる
+
+
+def test_significant_peaks_keep_every_line_of_a_noise_free_pattern():
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.02)
+    clean = sum(h * np.exp(-4 * np.log(2) * ((x - c) / 0.1) ** 2) for c, h in ((30, 1), (30.25, 0.3), (60, 0.1)))
+    found, _ = find_significant_peaks(x, clean)
+    assert [round(p.position, 2) for p in found] == pytest.approx([30.0, 30.25, 60.0], abs=0.021)
+    assert find_significant_peaks(x, np.zeros_like(x)) == ((), ())
+    assert find_significant_peaks(x[:5], clean[:5]) == ((), ())
+
+
+@pytest.mark.parametrize("noisy", [False, True])
+def test_strong_lines_on_a_sloping_background_are_significant(noisy):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(10.0, 40.0, 0.01)
+    y = 20000 * np.exp(-(x - 10) / 5) + 500
+    for c, h in ((15.0, 3000), (18.0, 3000), (30.0, 20000)):
+        y = y + h * np.exp(-4 * np.log(2) * ((x - c) / 0.3) ** 2)
+    found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y) if noisy else y)
+    assert {15, 18, 30} <= {round(p.position) for p in found}
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize(
+    ("main", "other", "height"), [(0.5, 0.05, 2000), (0.1, 1.0, 1000)], ids=["sharp", "broad"]
+)
+def test_lines_much_sharper_or_broader_than_the_main_phase_are_found(main, other, height, seed):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.01)
+    lines = [(c, main, 10000) for c in (25.0, 37.0, 48.0, 70.0)] + [(60.0, other, height)]
+    y = 60 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
+    found, _ = find_significant_peaks(x, np.random.default_rng(seed).poisson(y))
+    assert [round(p.position) for p in found] == [25, 37, 48, 60, 70]
+
+
+def _four_lines(x: np.ndarray, fwhm: float) -> np.ndarray:
+    return sum(np.exp(-4 * np.log(2) * ((x - c) / fwhm) ** 2) for c in (25.0, 37.0, 52.0, 68.0))
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.37])  # 計数そのものと、定数倍した計数
+def test_stray_counts_on_an_empty_background_are_not_lines(scale):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.02)
+    counts = np.random.default_rng(0).poisson(15 * _four_lines(x, 0.2) + 0.05) * scale
+    found, _ = find_significant_peaks(x, counts)
+    assert [round(p.position) for p in found] == [25, 37, 52, 68]
+
+
+@pytest.mark.parametrize("position", [70.1, 70.2])
+def test_a_sharp_line_beside_a_broad_one_is_not_dropped(position):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.01)
+    lines = [(30.0, 0.5, 10000), (50.0, 0.5, 9000), (70.0, 0.5, 10000), (position, 0.05, 5000)]
+    y = 20 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
+    found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y))
+    assert any(abs(p.position - position) < 0.03 for p in found)
+    assert len(found) <= 4  # 太い線の頂点の揺れは数えない
+
+
+def test_smoothed_data_is_recognised():
+    from tsumugin.search.peaks import looks_smoothed
+
+    x = np.arange(20.0, 80.0, 0.02)
+    for seed in range(5):
+        raw = np.random.default_rng(seed).poisson(300 * _four_lines(x, 0.2) + 60).astype(float)
+        assert not looks_smoothed(raw)
+        assert looks_smoothed(np.convolve(raw, np.full(5, 0.2), "same"))
+    assert not looks_smoothed(_four_lines(x, 0.2))
+
+
+def test_low_counts_are_not_mistaken_for_smoothed_data():
+    from tsumugin.search.peaks import looks_smoothed
+
+    for seed in range(50):
+        assert not looks_smoothed(np.random.default_rng(seed).poisson(1.5, 4000).astype(float))
+
+
+def test_heights_are_comparable_across_line_widths():
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 120.0, 0.02)
+    lines = [(30.0, 0.1, 10000), (45.0, 0.1, 6000), (60.0, 2.0, 3000)]
+    y = 20 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
+    found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y))
+    height = {round(p.position): p.height for p in found}
+    assert height[45] / height[30] == pytest.approx(0.6, abs=0.1)
+    assert height[30] > 2 * height[60]
