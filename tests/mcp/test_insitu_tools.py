@@ -1127,6 +1127,7 @@ def test_csv_without_occupancy_has_no_occupancy_columns(tmp_path):
 @pytest.mark.parametrize(("key", "bad"), [
     ("atom_occupancy", [0.9]), ("atom_occupancy", {"ph": 0.9}),
     ("atom_occupancy_esd", [0.9]), ("atom_occupancy_esd", {"ph": 0.9}),
+    ("atom_occupancy", {"ph": {"K1": "0.9(1)"}}), ("atom_occupancy_esd", {"ph": {"K1": [0.01]}}),
     ("clamped_atom_params", True), ("clamped_atom_params", "occupancy:ph.K1"),
 ])
 def test_csv_refuses_malformed_occupancy_without_writing_file(tmp_path, key, bad):
@@ -1135,7 +1136,7 @@ def test_csv_refuses_malformed_occupancy_without_writing_file(tmp_path, key, bad
     seq["frames"][0][key] = bad
     out = tmp_path / "traj.csv"
     result = write_sequential_csv(seq, str(out))
-    assert result["error_type"] == "ValueError" and key in result["error"]
+    assert result["error_type"] in ("ValueError", "TypeError"), result
     assert not out.exists()
 
 

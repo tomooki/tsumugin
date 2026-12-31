@@ -1336,6 +1336,8 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
         frames = result["frames"]
         phase_refs = _seq_csv_phase_refs(result)
         occ_atoms = _seq_csv_occupancy_atoms(frames, phase_refs)  # type: ignore[arg-type]
+        # 開く前に全行を組む (数値でない値で途中まで書いたファイルを残さない)
+        rows = [_seq_csv_row(fd, phase_refs, occ_atoms) for fd in frames]  # type: ignore[union-attr]
     except (ValueError, TypeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
 
@@ -1344,8 +1346,7 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(header)
-        for fd in frames:  # type: ignore[union-attr]
-            writer.writerow(_seq_csv_row(fd, phase_refs, occ_atoms))  # type: ignore[arg-type]
+        writer.writerows(rows)
 
     return {
         "path": str(path),
