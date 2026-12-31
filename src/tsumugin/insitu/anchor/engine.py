@@ -60,6 +60,9 @@ def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResul
         crystallite_size_nm=dict(anchor.crystallite_size_nm),
         n_params=anchor.n_params, phase_n_params=dict(anchor.phase_n_params),
         phase_n_clamped=dict(anchor.phase_n_clamped),
+        atom_occupancy=anchor.atom_occupancy, atom_occupancy_esd=anchor.atom_occupancy_esd,
+        atom_uiso=anchor.atom_uiso, atom_uiso_esd=anchor.atom_uiso_esd,
+        clamped_atom_params=anchor.clamped_atom_params,
     )
 
 

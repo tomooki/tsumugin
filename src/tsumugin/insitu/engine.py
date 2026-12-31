@@ -150,6 +150,37 @@ def _publication_of(result: AutoRietveldResult) -> dict[str, object]:
     }
 
 
+def _atom_params_of(result: object) -> dict[str, object]:
+    """精密化した占有率・Uiso と esd、上下限で止まったものの名前をフレーム構築 kwargs へ写す (#193)。
+
+    フレームを組む経路 (M9 逐次・再精密化・修復・M10 アンカー/区間) はすべてこれを使う。相名での
+    絞り込みも欠測の補完もしない。属性を持たない注入スタブは空。
+    """
+    fields: dict[str, object] = {
+        key: {phase: dict(atoms) for phase, atoms in (getattr(result, key, None) or {}).items()}
+        for key in ("atom_occupancy", "atom_occupancy_esd", "atom_uiso", "atom_uiso_esd")
+    }
+    recorded = getattr(result, "clamped_parameters", None) or ()
+    variables = getattr(result, "claim_variables", None)
+    if variables is None and not recorded:
+        # TOPAS は止まった変数を結果に載せない。空にすると「止まっていない」と読めるので None
+        fields["clamped_atom_params"] = None
+        return fields
+    clamped = {
+        name for name in recorded
+        if "::Afrac:" in name or "::AUiso:" in name
+    }
+    named = {
+        key: clamped.intersection(names)
+        for key, names in (variables or {}).items()
+        if key.startswith(("occupancy:", "uiso:")) and clamped.intersection(names)
+    }
+    # 原子ラベルへ直せない変数は、落とさず GSAS の変数名のまま載せる (止まった事実を隠さない)
+    unnamed = clamped.difference(*named.values())
+    fields["clamped_atom_params"] = tuple(sorted(named)) + tuple(sorted(unnamed))
+    return fields
+
+
 #: 相分率ウォームスタートの受け渡しは `_warmstart` に一元化する (Issue #96)。M9 逐次 (本モジュール) /
 #: M10 双方向区間 (`anchor.segment`) / 修復 (`repair`) の 3 経路が**同じ**機構を使う — Issue #82 が
 #: ここにしか配線されず他 2 経路が seed に張り付いた実害の再発防止 (経路ごとの実装は取り残される)。
@@ -473,6 +504,7 @@ def _run_sequential_rietveld(
                 # 【このフレームの成果物】: 保存は下流が済ませている (規定 2026-08-20)。
                 **_artifact_of(result),  # type: ignore[arg-type]
                 **_exports_of(result),  # type: ignore[arg-type]
+                **_atom_params_of(result),  # type: ignore[arg-type]
             )
         )
         ledger.append(
@@ -573,6 +605,7 @@ def _rebuild_frame(
         # 報告している数値と開ける gpx が食い違う)。
         **_artifact_of(res),  # type: ignore[arg-type]
         **_exports_of(res),  # type: ignore[arg-type]
+        **_atom_params_of(res),  # type: ignore[arg-type]
     )
 
 

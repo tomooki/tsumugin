@@ -36,6 +36,7 @@ from ..insitu.model import FrameSpec
 from ._degrade import degrade_domain_errors, degrade_oserror
 from ._gpx_spec import gpx_args
 from .insitu_tools import (
+    _atom_params_to_dict,
     _parse_two_theta_limits,
     _result_from_dict,
     _runner_from_instrument,
@@ -535,11 +536,13 @@ def repair_frames(
         ``needs_model_revision``/``systematic_hint``/``discontinuities``/
         ``ledger_entries``/``gpx_dir``。``repairs[]`` は ``{frame, rwp_before, rwp_after, source,
         phase_fractions, phase_weight_fractions, phase_weight_fraction_esd, cell_esd,
+        atom_occupancy, atom_occupancy_esd, atom_uiso, atom_uiso_esd, clamped_atom_params,
         gpx_path}`` (``gpx_path`` = 修復後の fit。``result["frames"][i]["gpx_path"]`` は修復前) —
         ⚠ ``phase_fractions`` は **Scale** であって wt% ではない。**修復後の出版値は
         ``phase_weight_fractions`` ± ``phase_weight_fraction_esd``**。
         (``fraction_basis`` は検出基準のラベルであって ``repairs[]`` の出版値に掛かるものではない:
         出版値は ``phase_weight_fractions`` という**キー名で**基準が判る。)
+        ``clamped_atom_params`` の null は「上下限で止まったか不明」(TOPAS は常に null)。
         出版値の 3 キーは常に存在し、値が得られなかった精密化では空 dict (esd=0 ではない)。
         **棄却された修復** (``needs_model_revision``) の fit は ``ledger_entries`` の
         ``insitu_repair_rejected`` 行の ``gpx_path`` (同じ行の ``rwp_after``/``source`` の fit)。
@@ -710,6 +713,8 @@ def repair_frames(
                 # 修復後の fit の構造と計算パターン (#294) — フレームの同名欄は修復前の fit
                 "exported_cifs": dict(r.exported_cifs),
                 "fit_pattern_paths": list(r.fit_pattern_paths),
+                # 修復後の fit の占有率・Uiso (#193) — フレームの同名欄は修復前の fit
+                **_atom_params_to_dict(r),
             }
             for r in report.repairs
         ],

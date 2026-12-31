@@ -182,6 +182,22 @@ def _frame_residual_report(f: "FrameRietveldResult") -> dict[str, object] | None
     return None if rep is None else residual_report_to_dict(rep)
 
 
+def _atom_params_to_dict(source: object) -> dict[str, object]:
+    """フレーム/修復の占有率・Uiso ± esd と、上下限で止まったものの名前を JSON 安全にする (#193)。
+
+    キーと null の意味は ``auto_rietveld`` の出力と同じ (esd の null = この精密化では決まっていない)。
+    """
+    from .rietveld_tools import _atom_scalars
+
+    out: dict[str, object] = {
+        key: _atom_scalars(getattr(source, key))
+        for key in ("atom_occupancy", "atom_occupancy_esd", "atom_uiso", "atom_uiso_esd")
+    }
+    clamped = source.clamped_atom_params  # type: ignore[attr-defined]
+    out["clamped_atom_params"] = None if clamped is None else list(clamped)
+    return out
+
+
 def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
     """SequentialRietveldResult を素の型 dict へ (③ の判断入力・parametric_fit 入力)。
 
@@ -269,6 +285,8 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 "n_params": int(f.n_params),
                 "phase_n_params": {k: int(v) for k, v in f.phase_n_params.items()},
                 "phase_n_clamped": {k: int(v) for k, v in f.phase_n_clamped.items()},
+                # 【#193】: atom_occupancy / atom_uiso ± esd と clamped_atom_params (キーは常に存在)
+                **_atom_params_to_dict(f),
             }
             for f in result.frames
         ],
@@ -312,6 +330,7 @@ def _result_from_dict(d: Mapping[str, object]) -> SequentialRietveldResult:
     **重量分率基準の転移は原理的に到達不能**になる (実際に落ちていた: `seq_result_to_dict` は
     出力していたが本関数が捨てていたため、② の配線は片道しか繋がっていなかった)。
     esd は復元しない (転移推定は値のみを使い、esd が要る ③ は元の dict を直接読む)。
+    占有率・Uiso (#193) も同じ理由で復元しない (往復先の消費者はどれも原子の値を見ない)。
     """
     frames = []
     for fd in d.get("frames", []):  # type: ignore[union-attr]
@@ -925,7 +944,11 @@ def sequential_rietveld(
         AutoRietveldResult)。JSON 境界越しには渡せない。明示指定時は ``instrument`` より優先する
         (後方互換)。None かつ ``instrument`` も None なら engine 既定 GSAS runner
     :param phase_finder: 新相探索器 (注入可能、既定 MP 駆動)
-    :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``
+    :returns: 系列構造化結果。instrument spec 不正は ``{"error", "error_type"}``。
+        ``frames[]`` は精密化した占有率・Uiso を ``atom_occupancy`` / ``atom_uiso`` (± ``_esd``;
+        ``{相: {原子ラベル: 値}}``) で持つ。esd の null = その精密化では決まっていない。
+        ``clamped_atom_params`` に載ったものは上下限の境界値で、esd があっても精密化結果ではない。
+        これが null なら止まったかどうか分からない (TOPAS は常に null) — 値が境界と一致しないかを見る
     """
     from ..insitu.engine import check_phase_id_with_cell_layers, run_sequential_rietveld
 
