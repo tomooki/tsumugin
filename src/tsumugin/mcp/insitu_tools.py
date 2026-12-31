@@ -90,6 +90,10 @@ _SEQ_CSV_PHASE_SUFFIXES = [
     "wt_frac_esd",
 ]
 _SEQ_CSV_REASONS_DELIMITER = "|"
+#: 上下限で止まった占有率の名前の列。止まった値には止まる前の正の esd が残るので、この列が無いと
+#: 境界値が精密化結果に見える。空欄 = 止まっていない / ``unknown`` = 記録が無い (TOPAS)。
+_SEQ_CSV_OCC_CLAMPED_COLUMN = "occ_clamped"
+_SEQ_CSV_CLAMPED_UNKNOWN = "unknown"
 
 #: Cu Kα1 (Å)。``identify_and_add_phase`` の ``wavelength`` 既定 = 「実験室 X 線を主張する」。
 #: ``None`` を渡すと「**不明**」の意味になり、波長依存の段 (既知相の残差減算・異方 re-score) が
@@ -118,15 +122,64 @@ def _seq_csv_phase_refs(result: Mapping[str, object]) -> list[str]:
     return sorted(refs)
 
 
-def _seq_csv_header(phase_refs: Sequence[str]) -> list[str]:
+def _seq_csv_occupancy_atoms(
+    frames: Sequence[Mapping[str, object]], phase_refs: Sequence[str]
+) -> list[tuple[str, str]]:
+    """占有率の列を作る (相, 原子ラベル)。相は ``phase_refs`` 順、原子は最初に現れた順 (CIF の順)。
+
+    :raises ValueError: 占有率の欄の形が違うとき (黙って列を落とさない・書き始める前に止める)
+    """
+    labels: dict[str, dict[str, None]] = {ref: {} for ref in phase_refs}
+    for i, fd in enumerate(frames):
+        for key in ("atom_occupancy", "atom_occupancy_esd"):
+            by_phase = fd.get(key) or {}
+            if not isinstance(by_phase, Mapping) or not all(
+                isinstance(atoms, Mapping) for atoms in by_phase.values()
+            ):
+                raise ValueError(
+                    f"result['frames'][{i}]['{key}'] は {{相: {{原子ラベル: 値}}}} である必要があります"
+                )
+        clamped = fd.get("clamped_atom_params")
+        if clamped is not None and not isinstance(clamped, (list, tuple)):
+            raise ValueError(
+                f"result['frames'][{i}]['clamped_atom_params'] は名前の列か null である必要があります"
+            )
+        for ref, atoms in (fd.get("atom_occupancy") or {}).items():  # type: ignore[attr-defined]
+            labels.setdefault(ref, {}).update(dict.fromkeys(atoms))
+    return [(ref, label) for ref, atoms in labels.items() for label in atoms]
+
+
+def _seq_csv_occ_clamped_cell(fd: Mapping[str, object]) -> str:
+    """上下限で止まった占有率の名前。名前へ直せなかった GSAS の変数名 (``Afrac``) も落とさない。"""
+    clamped = fd.get("clamped_atom_params")
+    if clamped is None:
+        return _SEQ_CSV_CLAMPED_UNKNOWN
+    return _SEQ_CSV_REASONS_DELIMITER.join(
+        name for name in map(str, clamped)  # type: ignore[call-overload]
+        if name.startswith("occupancy:") or ":Afrac:" in name
+    )
+
+
+def _seq_csv_header(
+    phase_refs: Sequence[str], occ_atoms: Sequence[tuple[str, str]] = ()
+) -> list[str]:
     columns = list(_SEQ_CSV_COMMON_COLUMNS)
     for ref in phase_refs:
         columns.extend(f"{ref}.{suffix}" for suffix in _SEQ_CSV_PHASE_SUFFIXES)
     columns.extend(_SEQ_CSV_TRAILING_COLUMNS)
+    # 占有率は原子の数だけ列が増えるので最後尾に置く (既存の列の位置をずらさない)
+    for ref, label in occ_atoms:
+        columns.extend([f"{ref}.{label}.occ", f"{ref}.{label}.occ_esd"])
+    if occ_atoms:
+        columns.append(_SEQ_CSV_OCC_CLAMPED_COLUMN)
     return columns
 
 
-def _seq_csv_row(fd: Mapping[str, object], phase_refs: Sequence[str]) -> list[str]:
+def _seq_csv_row(
+    fd: Mapping[str, object],
+    phase_refs: Sequence[str],
+    occ_atoms: Sequence[tuple[str, str]] = (),
+) -> list[str]:
     row = [
         _seq_csv_num_cell(fd.get("frame_index")),
         str(fd.get("data_path", "")),
@@ -160,6 +213,13 @@ def _seq_csv_row(fd: Mapping[str, object], phase_refs: Sequence[str]) -> list[st
             ]
         )
     row.extend(str(fd.get(key, "") or "") for key in _SEQ_CSV_TRAILING_COLUMNS)
+    occupancy = fd.get("atom_occupancy") or {}
+    occupancy_esd = fd.get("atom_occupancy_esd") or {}
+    for ref, label in occ_atoms:
+        for source in (occupancy, occupancy_esd):
+            row.append(_seq_csv_num_cell(source.get(ref, {}).get(label)))  # type: ignore[attr-defined]
+    if occ_atoms:
+        row.append(_seq_csv_occ_clamped_cell(fd))
     return row
 
 
@@ -1257,7 +1317,10 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     列は M9 ``SequentialRietveldResult`` が実際に持つ値のみで構成する: フレーム共通列
     (frame_index/data_path/axis_value/rwp/gof/changepoint/changepoint_reasons/refine_failed/
     **gpx_path** = そのフレームの精密化成果物, 2026-08-20 規定) +
-    相ごと 9 列 (a/b/c/a_esd/b_esd/c_esd/scale/wt_frac/wt_frac_esd)。M2 Trajectory の
+    相ごと 9 列 (a/b/c/a_esd/b_esd/c_esd/scale/wt_frac/wt_frac_esd) + project_path/backend +
+    占有率 (原子ごとの ``<相>.<原子>.occ`` / ``.occ_esd`` と、上下限で止まったものの名前
+    ``occ_clamped``。系列に占有率が無ければ列ごと出さない)。``occ_esd`` の空欄は「このフレームでは
+    決まっていない」、``occ_clamped`` の ``unknown`` は「止まったか分からない」。M2 Trajectory の
     ``sigma_source``/lifecycle 3 列 (birth_frame/death_frame/confidence) は**含めない** — M9 の
     フレーム行にはこれらに対応する列が無い (birth は ``appearances`` に別スキーマで出るが
     death/confidence は持たず、フレーム単位の行に相ライフサイクルは自然にマップしない)。無い値を
@@ -1270,18 +1333,20 @@ def write_sequential_csv(result: Mapping[str, object], path: str, *, reason: str
     """
     try:
         _validate_seq_result(result)
+        frames = result["frames"]
+        phase_refs = _seq_csv_phase_refs(result)
+        occ_atoms = _seq_csv_occupancy_atoms(frames, phase_refs)  # type: ignore[arg-type]
+        # 開く前に全行を組む (数値でない値で途中まで書いたファイルを残さない)
+        rows = [_seq_csv_row(fd, phase_refs, occ_atoms) for fd in frames]  # type: ignore[union-attr]
     except (ValueError, TypeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
 
-    phase_refs = _seq_csv_phase_refs(result)
-    header = _seq_csv_header(phase_refs)
-    frames = result["frames"]
+    header = _seq_csv_header(phase_refs, occ_atoms)
 
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(header)
-        for fd in frames:  # type: ignore[union-attr]
-            writer.writerow(_seq_csv_row(fd, phase_refs))  # type: ignore[arg-type]
+        writer.writerows(rows)
 
     return {
         "path": str(path),

@@ -1057,6 +1057,89 @@ def test_write_sequential_csv_registered_in_mcp_tools():
     assert MCP_TOOLS["write_sequential_csv"] is write_sequential_csv
 
 
+# --- write_sequential_csv: 占有率の列 (PR #334 の続き) ---------------------------------------------
+
+
+def _occ_frame(i, occ, esd, clamped=(), phases=("ph",)):
+    return FrameRietveldResult(
+        frame_index=i, axis_value=float(i), data_path=f"f{i}.xye", rwp=7.0, gof=1.1,
+        refined_cells={p: (10.0, 10.0, 10.0, 90.0, 90.0, 90.0) for p in phases},
+        phase_fractions={p: 1.0 / len(phases) for p in phases}, phase_names=phases,
+        atom_occupancy=occ, atom_occupancy_esd=esd, clamped_atom_params=clamped,
+        backend="gsas2",
+    )
+
+
+def _write_csv_columns(tmp_path, frames):
+    """JSON を往復させた結果 dict を書き、(header, [{列: セル}]) を返す。"""
+    seq = seq_result_to_dict(SequentialRietveldResult(frames=tuple(frames), phase_names=("ph",)))
+    out = tmp_path / "traj.csv"
+    result = write_sequential_csv(json.loads(json.dumps(seq, allow_nan=False)), str(out))
+    assert "error" not in result, result
+    header, *rows = _read_rows(out)
+    assert all(len(r) == len(header) for r in rows)
+    assert len(set(header)) == len(header)
+    return header, [dict(zip(header, r)) for r in rows]
+
+
+def test_csv_occupancy_columns_carry_each_frames_values(tmp_path):
+    """値と esd がそのフレームの行に出る。解放していない原子の esd と、無い原子は空欄。"""
+    header, rows = _write_csv_columns(tmp_path, [
+        _occ_frame(0, {"ph": {"K1": 0.9, "Fe1": 1.0}}, {"ph": {"K1": 0.012, "Fe1": None}}),
+        _occ_frame(
+            1, {"ph": {"K1": 0.8, "Fe1": 1.0}, "new": {"K1": 0.25}},
+            {"ph": {"K1": 0.013, "Fe1": None}, "new": {"K1": 0.04}}, phases=("ph", "new"),
+        ),
+    ])
+    assert [(r["ph.K1.occ"], r["ph.K1.occ_esd"]) for r in rows] == [("0.9", "0.012"), ("0.8", "0.013")]
+    assert [(r["ph.Fe1.occ"], r["ph.Fe1.occ_esd"]) for r in rows] == [("1.0", ""), ("1.0", "")]
+    assert [(r["new.K1.occ"], r["new.K1.occ_esd"]) for r in rows] == [("", ""), ("0.25", "0.04")]
+    # 既存の列の位置をずらさない (位置で読む下流のため) — 占有率は `backend` より後ろ
+    assert header[header.index("backend") + 1:] == [
+        "new.K1.occ", "new.K1.occ_esd", "ph.K1.occ", "ph.K1.occ_esd",
+        "ph.Fe1.occ", "ph.Fe1.occ_esd", "occ_clamped",
+    ]
+
+
+def test_csv_marks_occupancies_stopped_at_a_bound(tmp_path):
+    """境界で止まった値には止まる前の正の esd が残る。列が無いと精密化結果に見える。"""
+    occ, esd = {"ph": {"K1": 1.0}}, {"ph": {"K1": 0.012}}
+    _, rows = _write_csv_columns(tmp_path, [
+        _occ_frame(0, occ, esd, ("occupancy:ph.K1", "uiso:ph.K1", "0::Afrac:2", "0::AUiso:2")),
+        _occ_frame(1, occ, esd, ("uiso:ph.K1",)),
+        _occ_frame(2, occ, esd, None),  # TOPAS: 止まったか分からない
+    ])
+    assert [r["occ_clamped"] for r in rows] == ["occupancy:ph.K1|0::Afrac:2", "", "unknown"]
+
+
+def test_csv_non_finite_occupancy_becomes_blank(tmp_path):
+    _, (row,) = _write_csv_columns(tmp_path, [
+        _occ_frame(0, {"ph": {"K1": float("nan")}}, {"ph": {"K1": float("inf")}})])
+    assert (row["ph.K1.occ"], row["ph.K1.occ_esd"]) == ("", "")
+
+
+def test_csv_without_occupancy_has_no_occupancy_columns(tmp_path):
+    """値を持たない系列に空の列を作らない (持っているように見せない)。"""
+    header, _ = _write_csv_columns(tmp_path, [_occ_frame(0, {}, {})])
+    assert header[-1] == "backend"
+
+
+@pytest.mark.parametrize(("key", "bad"), [
+    ("atom_occupancy", [0.9]), ("atom_occupancy", {"ph": 0.9}),
+    ("atom_occupancy_esd", [0.9]), ("atom_occupancy_esd", {"ph": 0.9}),
+    ("atom_occupancy", {"ph": {"K1": "0.9(1)"}}), ("atom_occupancy_esd", {"ph": {"K1": [0.01]}}),
+    ("clamped_atom_params", True), ("clamped_atom_params", "occupancy:ph.K1"),
+])
+def test_csv_refuses_malformed_occupancy_without_writing_file(tmp_path, key, bad):
+    seq = seq_result_to_dict(SequentialRietveldResult(
+        frames=(_occ_frame(0, {"ph": {"K1": 0.9}}, {"ph": {"K1": 0.01}}),), phase_names=("ph",)))
+    seq["frames"][0][key] = bad
+    out = tmp_path / "traj.csv"
+    result = write_sequential_csv(seq, str(out))
+    assert result["error_type"] in ("ValueError", "TypeError"), result
+    assert not out.exists()
+
+
 # --- ② 到達可能性: min_identify_score (PR #148 セルフレビュー指摘) -------------------------
 
 
