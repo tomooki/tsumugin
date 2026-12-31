@@ -255,12 +255,14 @@ def test_a_minority_cell_stopped_in_an_early_stage_does_not_stay_at_the_edge(tmp
 
 
 def test_a_cell_that_stops_again_is_reported_again_and_not_left_unfrozen(tmp_path):
-    again = RefinementStage("cell again", {"cell": True}, "")
-    result, ledger = _run(tmp_path, 6.98, (_BG, _CELL, again), StabilityOptions(bound_cell=0.002))
+    # 母数を足して段の Rwp を確実に下げる。格子だけだと同じ解へ戻り、採否が丸めの揺れで決まる
+    again = RefinementStage("cell again", {"cell": True, "size_strain": True}, "")
+    result, _ = _run(tmp_path, 6.98, (_BG, _CELL, again), StabilityOptions(bound_cell=0.002))
     note = result.stage_results[-1].note
     assert "cell_restarted=1" in note and "bound_hits=1" in note
     assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
-    assert result.clamped_parameters == ("0::A0", "0::A1")
+    assert result.stage_results[-1].rwp < result.stage_results[-2].rwp - 0.1
+    assert {"0::A0", "0::A1"} <= set(result.clamped_parameters)
 
 
 def test_a_cell_that_left_the_edge_restarts_from_where_it_was_before_the_next_stop(tmp_path, monkeypatch):
