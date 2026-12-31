@@ -257,10 +257,9 @@ _BEFORE = {i: [10.0, 10.0, 10.0, 90.0, 90.0, 90.0, 1000.0] for i in (0, 1)}
 def test_a_stopped_cell_restarts_only_where_the_stage_refines_it(flags, refine_b, restarted):
     """#321: 箱の端で止まった格子は、後で格子を解放する段が止まる前の値からやり直す。"""
     gpx, phases = _Gpx(), [_StoppedPhase(0, "A"), _StoppedPhase(1, "B", refine_b)]
-    gpx.frozen = ["0::A0", "1::A2", "1::A1", _SIZE, "1::AUiso:0"]
+    gpx.frozen = ["0::A0", "1::A2", _SIZE, "1::AUiso:0"]
     gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": list(gpx.frozen)}
     stage = eng.RefinementStage("s", flags, "")
-    # 1::A1 は剪定で凍結したもの (clamped に無い) → 解かない
     clamped = {"0::A0", "1::A2", _SIZE, "1::AUiso:0"}
     released, names = eng._restart_stopped_cells(gpx, phases, stage, clamped, _BEFORE)
     assert names == restarted
@@ -269,3 +268,15 @@ def test_a_stopped_cell_restarts_only_where_the_stage_refines_it(flags, refine_b
         assert (ph.data["General"]["Cell"][1:] == _BEFORE[ph.id]) == (ph.name in restarted)
     left = gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"]
     assert left == [v for v in gpx.frozen if v not in released]
+
+
+def test_a_cell_with_an_axis_frozen_for_another_reason_is_released_in_place():
+    """剪定・救済で凍結した軸は動かせない。格子を戻すと、その軸だけ黙って古い値になる。"""
+    gpx, ph = _Gpx(), _StoppedPhase(1, "B")
+    gpx.frozen = ["1::A2", "1::A1"]
+    gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": list(gpx.frozen)}
+    stage = eng.RefinementStage("s", {"cell": True}, "")
+    released, names = eng._restart_stopped_cells(gpx, [ph], stage, {"1::A2"}, _BEFORE)
+    assert (released, names) == ({"1::A2"}, ["B"])
+    assert ph.data["General"]["Cell"][1:4] == [9.9, 9.9, 9.9]
+    assert gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"] == ["1::A1"]

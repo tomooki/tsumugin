@@ -670,7 +670,8 @@ def _restart_stopped_cells(
     ``parmFrozen`` に載った格子項は、後の段が ``cell`` を立てても動かない。他のパラメータが未熟な段で
     少数相の格子が主相の強いピークへ走ると、端に張り付いたまま最後まで残る。解くだけでは足りない:
     端は谷の外にあり、そこから始めると反対側の端へ走ることがある (合成データで実測)。
-    ``_apply_stage`` の後に呼ぶ。やり直しで悪化した段は通常の revert で端の状態へ戻る。
+    ``_apply_stage`` の後に呼ぶ。やり直しで段が revert されたら、呼び手はやり直さずに同じ段を回し直す
+    (格子が外れただけで、同じ段の他のパラメータの改善まで捨てない)。
 
     :param clamped: 受理された段で止まった変数 (剪定・救済で凍結したものは含まない)
     :param cells_before: 相 id → その格子が止まった段の直前の格子 (``General.Cell[1:8]``)
@@ -688,12 +689,34 @@ def _restart_stopped_cells(
         cell = ph.data["General"]["Cell"]
         if not mine or not cell[0] or (scope is not None and ph.name not in scope):
             continue  # この段で動かない相を戻すと、直されない値だけが残る
-        cell[1:8] = list(cells_before[ph.id])
+        # 剪定・救済で凍結した軸があれば、値は戻さず凍結だけを解く (戻すと、動かせない軸が黙って古い
+        #   値になる)。無ければ格子を丸ごと戻す: 端で止まった間に動いた他の軸と角度は、その端に
+        #   合わせてずれている。
+        held = _frozen_variables(gpx) - clamped
+        if not any((m := _CELL_TERM.match(v)) and int(m[1]) == ph.id for v in held):
+            cell[1:8] = list(cells_before[ph.id])
         released |= mine
         names.append(ph.name)
     if released:
         _release_frozen(gpx, released)
     return released, names
+
+
+def _record_cell_restart(
+    ledger: Ledger, stage: str, reverted: bool, phases: "Sequence[str]", variables: "set[str]"
+) -> None:
+    """箱の端で止まった格子のやり直しを台帳へ残す (捨てた試行も)。"""
+    ledger.append(
+        "m7_stage_cell_restart",
+        {
+            "stage": stage,
+            "reverted": reverted,
+            "phases": list(phases),
+            "variables": sorted(variables),
+            "note": "箱の端で止まっていた格子を解いてやり直した"
+            + (" → 段が revert されたので、端で止めたまま同じ段を回し直す" if reverted else ""),
+        },
+    )
 
 
 def _record_clamps(ledger: Ledger, stage: str, reverted: bool, clamps: _ClampLog) -> None:
@@ -3609,7 +3632,12 @@ def run_auto_rietveld(
         # 相 id → 格子が箱の端で止まった段の直前の格子 (`_restart_stopped_cells` の開始点)。
         cells_before_stop: dict[int, list[float]] = {}
 
-        for stage in stages:
+        pending = list(stages)
+        restart_cells = True
+        while pending:
+            stage = pending.pop(0)
+            # 格子のやり直しで revert された段の 2 回目だけ False (下で積み直す)。
+            may_restart, restart_cells = restart_cells, True
             snap = tmp_path / "snap.gpx"
             gpx.save()
             shutil.copyfile(gpx_path, snap)
@@ -3625,13 +3653,13 @@ def run_auto_rietveld(
             bound_hits: tuple[BoundHit, ...] = ()
             # GSAS が Rvals の後で丸めた変数 (`_refine_once` が段の全精密化ぶんを溜める)。
             clamps = _ClampLog()
-            # engine の置き直しで止まっている Size を解く (受理されたら下で集合から外すので、その後に
-            #   剪定・救済で凍結された Size は解かない)。
             stage_start_cells = {
                 ph.id: [float(x) for x in ph.data["General"]["Cell"][1:8]] for ph in g2phases
             }
             cells_restarted: list[str] = []
             freed_cells: set[str] = set()
+            # engine の置き直しで止まっている Size を解く (受理されたら下で集合から外すので、その後に
+            #   剪定・救済で凍結された Size は解かない)。
             released = set(pinned_sizes) if stage.flags.get("size_strain") else set()
             if released:
                 _release_frozen(gpx, released)
@@ -3652,9 +3680,10 @@ def run_auto_rietveld(
                     gpx, g2hists, g2phases, phase_infos, atom_flag_maps, radiations, stage,
                     fixed_profile, auto_freeze_minor_cells,
                 )
-                freed_cells, cells_restarted = _restart_stopped_cells(
-                    gpx, g2phases, stage, clamped_vars, cells_before_stop
-                )
+                if may_restart:
+                    freed_cells, cells_restarted = _restart_stopped_cells(
+                        gpx, g2phases, stage, clamped_vars, cells_before_stop
+                    )
                 released |= freed_cells
                 frozen_before -= freed_cells  # もう一度端に当たったら境界到達として数え直す
                 # 【無言失敗の検出】: `G2Project.refine` は `GSASIIstrMain.Refine` の
@@ -3837,6 +3866,12 @@ def run_auto_rietveld(
                 # penalty も rwp_penalized と**同じ状態**へ巻き戻す (片方だけ試行値を残すと
                 # 報告が 2 つの状態を混ぜる)。試行の値は trial_* に控えてある。
                 rwp_penalized, last_penalty = prev_penalized, prev_penalty
+                if cells_restarted:
+                    _record_cell_restart(ledger, stage.label, True, cells_restarted, freed_cells)
+                    _record_clamps(ledger, stage.label, True, clamps)
+                    pending.insert(0, stage)
+                    restart_cells = False
+                    continue
             else:
                 prev_rwp, prev_gof, prev_nvar = rwp, gof, nvar
                 prev_penalized, prev_penalty = rwp_penalized, last_penalty
@@ -3996,17 +4031,9 @@ def run_auto_rietveld(
             note_extras.extend(clamps.notes())
             if cells_restarted:
                 note_extras.append(f"cell_restarted={len(cells_restarted)}")
-                ledger.append(
-                    "m7_stage_cell_restart",
-                    {
-                        "stage": stage.label,
-                        "reverted": reverted,
-                        "phases": cells_restarted,
-                        "variables": sorted(freed_cells),
-                        "note": "箱の端で止まっていた格子を解き、止まる前の値からやり直した"
-                        + (" (段が revert されたので端の状態へ戻した)" if reverted else ""),
-                    },
-                )
+                _record_cell_restart(ledger, stage.label, False, cells_restarted, freed_cells)
+            if not may_restart:
+                note_extras.append("cell_restart_reverted")
             if not reverted:
                 # 解いた Size・格子は精密化された。もう一度止まったものは下で足し直す。
                 pinned_sizes -= released

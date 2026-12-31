@@ -284,3 +284,35 @@ def test_a_cell_that_left_the_edge_restarts_from_where_it_was_before_the_next_st
     assert starts[2] == pytest.approx(6.999, abs=1e-6)  # 1 回目に止まる前
     assert starts[4] == pytest.approx(starts[3], abs=1e-9)  # 2 回目に止まる前 (精密化済みの値)
     assert starts[3] == pytest.approx(7.0, abs=5e-4)
+
+
+def test_a_failed_cell_restart_does_not_lose_the_rest_of_the_stage(tmp_path, monkeypatch):
+    """やり直しで段が revert されたら、格子を端に置いたまま同じ段を回し直す。"""
+    from tsumugin.autorietveld import engine as eng
+
+    restart, refine, fail = eng._restart_stopped_cells, eng._refine_once, []
+
+    def restart_and_fail(*args):
+        out = restart(*args)
+        fail.extend(out[1])
+        return out
+
+    def refine_or_fail(gpx, dlg=None, clamps=None, **kw):
+        if fail:
+            fail.clear()
+            raise eng.RefinementFailedError("restart went wrong")
+        refine(gpx, dlg, clamps, **kw)
+
+    monkeypatch.setattr(eng, "_restart_stopped_cells", restart_and_fail)
+    monkeypatch.setattr(eng, "_refine_once", refine_or_fail)
+    both = RefinementStage("cell+size", {"cell": True, "size_strain": True}, "")
+    result, ledger = _run(tmp_path, 6.98, (_BG, _CELL, both), StabilityOptions(bound_cell=0.002))
+    assert [r.label for r in result.stage_results] == ["bg", "cell", "cell+size"]
+    before, last = result.stage_results[-2:]
+    assert not last.reverted and "cell_restart_reverted" in last.note
+    assert last.rwp < before.rwp - 0.1
+    assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
+    assert {"0::A0", "0::A1"} <= set(result.clamped_parameters)
+    restarts = [e.payload for e in ledger.entries if e.kind == "m7_stage_cell_restart"]
+    assert [p["reverted"] for p in restarts] == [True]
+    assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
