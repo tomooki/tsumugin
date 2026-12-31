@@ -1774,7 +1774,11 @@ def _starting_coords(doc: TopasDocument) -> "tuple[_AxisValues, _AxisEsds]":
 def _atom_scalar_maps(
     records: TopasRecords, kind: str
 ) -> "tuple[dict[str, dict[str, float]], dict[str, dict[str, float | None]]]":
-    """``occ`` / ``beq`` レコードを相→ラベル→値 と同型の esd へ畳む。"""
+    """``occ`` / ``beq`` レコードを相→ラベル→値 と同型の esd へ畳む。
+
+    esd は座標と同じ規則 (`coord_esd_state`) で、正の su 以外は None (0 を「厳密に決まった」と
+    名乗らせない)。GSAS 経路 (`esds_from_cov_data`) と同じ 2 状態。
+    """
     values: dict[str, dict[str, float]] = {}
     esds: dict[str, dict[str, "float | None"]] = {}
     for key, (value, esd) in records.keyed.get(kind, {}).items():
@@ -1782,7 +1786,7 @@ def _atom_scalar_maps(
         if not label:
             continue
         values.setdefault(phase, {})[label] = value
-        esds.setdefault(phase, {})[label] = esd
+        esds.setdefault(phase, {})[label] = coord_esd_state(esd, symmetry_fixed=False)
     return values, esds
 
 

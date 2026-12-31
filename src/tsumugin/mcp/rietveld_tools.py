@@ -318,6 +318,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         },
         # 【占有率・Uiso + esd (Issue #200)】: 鍵は原子ラベル (CIF の並び順に依存しない)。esd の
         #   ``null`` は「この精密化では決まっていない」(解放していない・段が取り消された)。0.0 にしない。
+        #   ⚠ 正の esd だけでは「決まった」と言えない — 上下限で止まった値も esd を持つ
+        #   (`clamped_parameters` / ``claims`` の provenance ``clamped`` を併せて見る)。
         #   異方性の原子は Uiso を持たないので `atom_uiso` にキーが無い。両者は相関するので対で出す。
         "atom_occupancy": _atom_scalars(result.atom_occupancy),
         "atom_occupancy_esd": _atom_scalars(result.atom_occupancy_esd),
@@ -1061,9 +1063,14 @@ def propose_next_actions(
 
     :param result: auto_rietveld / refine_with_revisions の出力
     :param features: ResidualFeatures 相当の dict 列 (③ or 別ツールが供給)
+
+    ``result`` / ``features`` の形が壊れていれば ``{"error", "error_type"}`` を返す。
     """
-    reconstructed = _result_from_dict(result)
-    feats = features_from_dicts(features)
+    try:
+        reconstructed = _result_from_dict(result)
+        feats = features_from_dicts(features)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        return {"error": str(exc), "error_type": type(exc).__name__}
     proposals = _propose(reconstructed, feats)
     return {"proposals": [proposal_to_dict(p) for p in proposals]}
 

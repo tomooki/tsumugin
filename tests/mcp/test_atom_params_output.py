@@ -13,7 +13,12 @@ from pathlib import Path
 import pytest
 
 from tsumugin.autorietveld.model import AutoRietveldResult, ValidityReport
-from tsumugin.mcp.rietveld_tools import _result_from_dict, auto_rietveld, refine_with_revisions
+from tsumugin.mcp.rietveld_tools import (
+    _result_from_dict,
+    auto_rietveld,
+    propose_next_actions,
+    refine_with_revisions,
+)
 
 _H = {
     "data_path": "d.xra", "instrument_path": "i.prm", "radiation": "xray_lab",
@@ -89,6 +94,17 @@ def test_a_null_value_is_restored_as_non_finite_not_dropped():
 def test_results_saved_before_these_keys_existed_still_load():
     back = _result_from_dict({"final_rwp": 9.5})
     assert back.atom_occupancy == {} and back.atom_uiso_esd == {}
+
+
+@pytest.mark.parametrize("broken", [
+    {"atom_uiso": {"ph": None}},
+    {"atom_occupancy": {"ph": [0.8, 1.0]}},
+    {"atom_occupancy_esd": {"ph": {"K1": "?"}}},
+    {"atom_uiso": [1]},
+])
+def test_malformed_atom_maps_are_reported_not_raised(broken):
+    out = propose_next_actions({"final_rwp": 9.5, **broken}, [])
+    assert set(out) == {"error", "error_type"} and out["error"]
 
 
 _CIF = """data_x
