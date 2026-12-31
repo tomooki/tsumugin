@@ -76,6 +76,10 @@ def find_peaks(
 _SIGNIFICANCE = 5.0
 # 平滑化の幅 (ガウスの σ / FWHM)。広げると FWHM の 2-3 倍離れた隣の線が 1 つに見え始める。
 _SMOOTH_SIGMA_FWHM = 0.25
+# 強い線と違う幅で探すときの下限。試す幅の数だけ偶然の山が増えるので厳しくする
+_SIGNIFICANCE_OTHER_WIDTH = 12.0
+# 探す線幅の上限 (度)。背景の窓 (2.5 度) に近い幅の山は背景として引かれる
+_WIDEST_LINE_DEG = 1.5
 # 谷を探す範囲 (FWHM の倍数)。広げると雑音の最小値を拾い、平らな背景の揺れが有意に見える。
 _VALLEY_FWHM = 1.5
 
@@ -116,21 +120,68 @@ def find_significant_peaks(
     window = min(max(50, round(2.5 / step)), 1000)
 
     width = _median_width(x, subtract_background(_smooth(raw, 1.0)[0], max_window=window))
+    smooth, _ = _smooth(raw, _SMOOTH_SIGMA_FWHM * width)
+    floor = min_height_frac * float(subtract_background(smooth, max_window=window).max())
+    first = _bumps_at_scale(x, raw, width, window, floor)
+    significant = [p for p, r in first if r > _SIGNIFICANCE]
+    indistinct = [p for p, r in first if r <= _SIGNIFICANCE]
+
+    # 線幅の大きく違う相は、強い線の幅だけで探すと平滑化で潰れるか (鋭い線)、谷に届かない (幅広い線)
+    for scale in _other_widths(width, step):
+        # 自分より狭い・広い線の 1 本を、既にあるピークの一部として数え直さない
+        apart = max(0.5 * width, _VALLEY_FWHM * scale if scale > width else 0.0) * step
+        for peak, ratio in _bumps_at_scale(x, raw, scale, window, floor):
+            if ratio <= _SIGNIFICANCE:
+                continue
+            if any(abs(peak.position - p.position) <= apart for p in significant):
+                continue
+            indistinct = [p for p in indistinct if abs(peak.position - p.position) > apart]
+            (significant if ratio > _SIGNIFICANCE_OTHER_WIDTH else indistinct).append(peak)
+
+    def ordered(peaks: list[Peak]) -> tuple[Peak, ...]:
+        return tuple(sorted(peaks, key=lambda p: p.position))
+
+    return ordered(significant), ordered(indistinct)
+
+
+def _other_widths(width: int, step: float) -> list[int]:
+    """``width`` から 2 倍ずつ離した幅 (点数)。近い方から並べる。"""
+    narrow, wide = [], []
+    w = width // 2
+    while w >= 1:
+        narrow.append(w)
+        w //= 2
+    w = 2 * width
+    while w * step <= _WIDEST_LINE_DEG:
+        wide.append(w)
+        w *= 2
+    return narrow + wide
+
+
+def _bumps_at_scale(
+    x: np.ndarray, raw: np.ndarray, width: int, window: int, floor: float
+) -> list[tuple[Peak, float]]:
+    """幅 ``width`` 点の線に合わせて平滑化したときの ``floor`` より高い山と、谷からの高さ / 雑音の標準偏差。"""
+    from ..reference.background import subtract_background
+
     smooth, gain = _smooth(raw, _SMOOTH_SIGMA_FWHM * width)
     net = subtract_background(smooth, max_window=window)
     # 狭い窓は強いピークの上の大きな雑音を、広い窓は狭い窓の推定がたまたま小さくなる所を受け持つ
     variance = gain * np.maximum(
-        _noise_variance(raw, min(max(6, width), 200)), _noise_variance(raw, min(max(20, 5 * width), 200))
+        _noise_variance(raw, min(max(6, width), 200)),
+        _noise_variance(raw, min(max(20, 5 * width), 200)),
     )
     reach = max(2, round(_VALLEY_FWHM * width))
-    significant: list[Peak] = []
-    indistinct: list[Peak] = []
-    for peak in find_peaks(x, net, min_height_frac=min_height_frac):
+    bumps = []
+    for peak in find_peaks(x, net, min_height_frac=0.0):
+        if peak.height <= floor:
+            continue
         i = int(np.searchsorted(x, peak.position))
         # 背景を引いた側で測る (傾いた背景の上では、生の側の山の頂点が隣の点へずれる)
-        clear = _rise_above_valleys(net, i, reach) > _SIGNIFICANCE * float(np.sqrt(variance[i]))
-        (significant if clear else indistinct).append(peak)
-    return tuple(significant), tuple(indistinct)
+        rise = _rise_above_valleys(net, i, reach)
+        noise = float(np.sqrt(variance[i]))
+        bumps.append((peak, rise / noise if noise > 0.0 else float("inf")))
+    return bumps
 
 
 def _smooth(y: np.ndarray, sigma: float) -> tuple[np.ndarray, float]:

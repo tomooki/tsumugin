@@ -28,6 +28,7 @@ __all__ = [
     "is_cu_kalpha1",
     "kalpha2_note",
     "pattern_from_spec",
+    "uncounted_note",
     "uneven_step_note",
 ]
 
@@ -165,6 +166,20 @@ def uneven_step_note(two_theta: np.ndarray) -> str | None:
     return (
         "2θ の間隔が一定でないため、間隔の粗い区間の説明できないピーク (unknown_phase) を見落とすことが"
         "あります。未知相が疑わしいときは、間隔の同じ区間ごとに投入し直してください。"
+    )
+
+
+def uncounted_note(report: UnmatchedPeakReport) -> str | None:
+    """未知相の判定に数えなかったピークのうち、最強線の 1 割を超えるものがあることを伝える。"""
+    uncounted = (*report.indistinct, *report.loosely_explained)
+    top = max((p.height for p in (*report.explained_observed, *report.unmatched_observed)), default=0.0)
+    large = sorted({round(p.position, 2) for p in uncounted if p.height > 0.1 * top})
+    if not large:
+        return None
+    return (
+        f"最強線の 1 割を超える山 {len(large)} 本 (2θ = {large[:10]}{' ほか' if len(large) > 10 else ''}) を、"
+        "雑音・隣の線の肩・弱い計算線・Kα2 のどれかと区別できないため、未知相の判定に数えていません。"
+        "list_hypotheses の indistinct_observed と loosely_explained_observed で確かめてください。"
     )
 
 

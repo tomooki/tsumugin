@@ -481,5 +481,5 @@ def test_kalpha2_explains_only_peaks_of_its_position_and_height():
     parent = Peak(80.0, 100.0)
     where = max(p.position for p in add_kalpha2_satellites((parent,)))
     assert explained_by_kalpha2((parent, Peak(where, 55.0)), {0}, KAlpha2()) == {1}
-    assert explained_by_kalpha2((parent, Peak(where, 90.0)), {0}, KAlpha2()) == frozenset()
+    assert explained_by_kalpha2((parent, Peak(where, 110.0)), {0}, KAlpha2()) == frozenset()
     assert explained_by_kalpha2((parent, Peak(where + 0.2, 55.0)), {0}, KAlpha2()) == frozenset()

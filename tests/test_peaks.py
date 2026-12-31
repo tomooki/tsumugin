@@ -388,3 +388,17 @@ def test_strong_lines_on_a_sloping_background_are_significant(noisy):
         y = y + h * np.exp(-4 * np.log(2) * ((x - c) / 0.3) ** 2)
     found, _ = find_significant_peaks(x, np.random.default_rng(0).poisson(y) if noisy else y)
     assert {15, 18, 30} <= {round(p.position) for p in found}
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize(
+    ("main", "other", "height"), [(0.5, 0.05, 2000), (0.1, 1.0, 1000)], ids=["sharp", "broad"]
+)
+def test_lines_much_sharper_or_broader_than_the_main_phase_are_found(main, other, height, seed):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.01)
+    lines = [(c, main, 10000) for c in (25.0, 37.0, 48.0, 70.0)] + [(60.0, other, height)]
+    y = 60 + sum(h * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2) for c, w, h in lines)
+    found, _ = find_significant_peaks(x, np.random.default_rng(seed).poisson(y))
+    assert [round(p.position) for p in found] == [25, 37, 48, 60, 70]

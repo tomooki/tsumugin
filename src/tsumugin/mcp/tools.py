@@ -48,6 +48,7 @@ from ._session_spec import (
     pattern_from_spec,
     is_cu_kalpha1,
     kalpha2_note,
+    uncounted_note,
     uneven_step_note,
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
@@ -331,6 +332,7 @@ def _submit(
     for note in (
         background_note(engine, two_theta, intensity),
         uneven_step_note(two_theta),
+        uncounted_note(search_result.unmatched),
         kalpha2_note(session.backend, search_result.unmatched, given=kalpha2_config is not None),
     ):
         if note is not None:
