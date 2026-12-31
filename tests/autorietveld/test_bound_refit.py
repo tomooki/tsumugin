@@ -270,15 +270,6 @@ def test_a_stopped_cell_restarts_only_where_the_stage_refines_it(flags, refine_b
     assert left == [v for v in gpx.frozen if v not in released]
 
 
-def test_a_phase_the_stage_froze_for_its_small_fraction_is_not_restarted():
-    gpx, ph = _Gpx(), _StoppedPhase(1, "B")  # 格子フラグは前の段から立ったまま
-    gpx.frozen = ["1::A2"]
-    stage = eng.RefinementStage("s", {"cell": True}, "")
-    out = eng._restart_stopped_cells(gpx, [ph], stage, {"1::A2"}, _BEFORE, ["B"])
-    assert out == (set(), [])
-    assert ph.data["General"]["Cell"][1] == 9.9
-
-
 def test_a_cell_with_an_axis_frozen_for_another_reason_is_released_in_place():
     """剪定・救済で凍結した軸は動かせない。格子を戻すと、その軸だけ黙って古い値になる。"""
     gpx, ph = _Gpx(), _StoppedPhase(1, "B")

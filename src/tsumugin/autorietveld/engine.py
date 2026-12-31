@@ -663,8 +663,7 @@ _CELL_TERM = re.compile(r"^(\d+)::A[0-5]$")
 
 
 def _restart_stopped_cells(
-    gpx, g2phases, stage, clamped: "set[str]", cells_before: "Mapping[int, Sequence[float]]",
-    auto_frozen: "Sequence[str]" = (),
+    gpx, g2phases, stage, clamped: "set[str]", cells_before: "Mapping[int, Sequence[float]]"
 ) -> "tuple[set[str], list[str]]":
     """箱の端で止まった格子を、この段が格子を解放する相に限って解き、止まる前の値からやり直す (#321)。
 
@@ -674,9 +673,12 @@ def _restart_stopped_cells(
     ``_apply_stage`` の後に呼ぶ。やり直しで段が revert されたら、呼び手はやり直さずに同じ段を回し直す
     (格子が外れただけで、同じ段の他のパラメータの改善まで捨てない)。
 
+    動くかどうかは格子のフラグ (``Cell[0]``) で決める。``auto_frozen_cells`` の名前では決めない: 自動の固定は
+    前の段で立ったフラグを下ろさないので、名前が出ても格子は動いている。止まった軸だけを凍結したまま残りが
+    動くと、角度が歪んだ解へ進む (実データで実測)。
+
     :param clamped: 受理された段で止まった変数 (剪定・救済で凍結したものは含まない)
     :param cells_before: 相 id → その格子が止まった段の直前の格子 (``General.Cell[1:8]``)
-    :param auto_frozen: この段が分率不足で格子を固定した相。フラグは前の段から立ったままのことがある
     :returns: (解いた変数, やり直した相の名前)
     """
     released: set[str] = set()
@@ -689,10 +691,7 @@ def _restart_stopped_cells(
     for ph in g2phases:
         mine = {v for v in stopped if (m := _CELL_TERM.match(v)) and int(m[1]) == ph.id}
         cell = ph.data["General"]["Cell"]
-        if (
-            not mine or not cell[0] or ph.name in auto_frozen
-            or (scope is not None and ph.name not in scope)
-        ):
+        if not mine or not cell[0] or (scope is not None and ph.name not in scope):
             continue  # この段で動かない相を戻すと、直されない値だけが残る
         # 剪定・救済で凍結した軸があれば、値は戻さず凍結だけを解く (戻すと、動かせない軸が黙って古い
         #   値になる)。無ければ格子を丸ごと戻す: 端で止まった間に動いた他の軸と角度は、その端に
@@ -3693,7 +3692,7 @@ def run_auto_rietveld(
                 )
                 if may_restart:
                     freed_cells, cells_restarted = _restart_stopped_cells(
-                        gpx, g2phases, stage, clamped_vars, cells_before_stop, auto_frozen
+                        gpx, g2phases, stage, clamped_vars, cells_before_stop
                     )
                 released |= freed_cells
                 frozen_before -= freed_cells  # もう一度端に当たったら境界到達として数え直す
