@@ -83,6 +83,15 @@ description: 粉末回折 (X線/中性子) の全自動 Rietveld 解析を閉ル
   素の数値として紛れ込まない。
 - ⛔ `refined_cells`・`atom_coords`・`cell_esd` などの**平文のフィールドは互換のために残っているだけ**で、
   そこから数値を拾って報告・出版してはならない (状態が落ちる)。
+- **占有率・Uiso を原子ごとに見る**とき (解放が効いたか・発散していないか・系列へ渡す値の確認) は
+  `atom_occupancy` / `atom_uiso` と `atom_occupancy_esd` / `atom_uiso_esd` (`{相: {原子ラベル: 値}}`) を読む。
+  `validity.checks` の文字列から逆算しない。**esd が `null` の値は精密化で決まっていない** (解放していない・
+  段が取り消された) — 出発値のことがあるので精密化値として扱わない。**esd が正でも、上下限で止まった値**
+  (占有率 0 / 1.0 など) は精密化結果ではない。GSAS は `claims` の `provenance` の `clamped`
+  (= `clamped_parameters`) で分かる。**TOPAS はどちらも埋まらない** — 値が境界と一致していないかを自分で見て、
+  段の `note` の `LIMIT_MIN_…` / `LIMIT_MAX_…` を確かめる。TOPAS で受理された段が 1 つも無いと 4 つとも空になる。
+  占有率と Uiso は相関するので必ず対で見る。
+  異方性の原子は `atom_uiso` にキーが無い。報告に載せる値は上のとおり `publishable_values` から取る。
 - `determined` は**収束確認 (`multistart`) を回したときだけ**付く (全開始点が kσ 以内で一致した値)。
   `locally_stable` は**初期値プローブ (`initial_value_probe`) を回したときだけ**付く (最終状態から ±δ の
   2 開始点で戻った値。「近くからは戻る」であって大域的に決まったとは言わない — `determined` より弱い)。
@@ -202,8 +211,9 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   `occupancy_sum_groups` (親 = Σ子。親を共有する複数の組も可 — 下記) / `position_equiv_groups`。
   凍結できたかの確かめ方:
   全相の Uiso を凍結した uiso 段は GSAS と同じく `note` に **`uiso_frozen_all`** が付く。一部の
-  相・原子だけなら、凍結した原子は結果の `atom_uiso` / `atom_coords` に**出ない** (TOPAS は
-  精密化した値だけを出版する)。格子を固定した相の `cell_esd` は **`null` × 6** になる
+  相・原子だけなら、凍結した原子は結果の `atom_uiso_esd` が **`null`** になる (`atom_uiso` には
+  固定した値がそのまま出る。GSAS も同じ)。⚠ 段が取り消されても全原子が `null` になるので、uiso 段が
+  受理され、**解放したつもりの原子には esd が付いている**ことも合わせて見る。格子を固定した相の `cell_esd` は **`null` × 6** になる
   (0 ではない — 「精密化して 0 に決まった」とは読まない)。
   ⚠ **2026-10-09 より前の TOPAS 経路はこれらを黙って無視していた** (`occupancy_sum_groups` は
   「親 = Σ子」でなく「和 = 1」で張っていた)。凍結・拘束を指定した**古い TOPAS 結果は回し直す**

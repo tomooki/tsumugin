@@ -2522,10 +2522,24 @@ def test_unrefined_uiso_is_reported_without_an_esd(topas_like_driver):
 
 def test_refined_uiso_wins_over_the_unrefined_record(topas_like_driver):
     """uiso 段を受理したら精密化値 (esd 付き) が載り、``beq_unrefined`` は出ない。"""
-    seen = topas_like_driver([(30.0, {}, ())])
+    refined = {f"PbSO4_{label}_beq": 0.8 for label in ("Pb", "S", "O1")}  # 偽 tc.exe は esd も書く
+    seen = topas_like_driver([(30.0, refined, ())])
     result = eng.run_topas_rietveld(
         [_histogram()], [_phase()],
         recipe=(RefinementStage(label="S0", flags={"uiso": True}),),
     )
     assert "beq_unrefined" not in seen[0]
-    assert all(v is not None for v in result.atom_uiso_esd["PbSO4"].values())
+    esds = result.atom_uiso_esd["PbSO4"]
+    assert set(esds) == {"Pb", "S", "O1"}
+    assert all(v is not None and v > 0.0 for v in esds.values())
+
+
+@pytest.mark.parametrize("esd", [0.0, -1.0, float("nan"), None])
+def test_a_scalar_esd_that_is_not_positive_is_undetermined(esd):
+    """占有率・beq の esd は「正の su / None」の 2 状態 (GSAS と同じ)。0 は「厳密に決まった」と読まれる。"""
+    from tsumugin.topas.parse import TopasRecords
+
+    records = TopasRecords(keyed={"occ": {"ph/K1": (0.8, esd), "ph/K2": (0.7, 0.01)}})
+    values, esds = eng._atom_scalar_maps(records, "occ")
+    assert values == {"ph": {"K1": 0.8, "K2": 0.7}}
+    assert esds == {"ph": {"K1": None, "K2": 0.01}}
