@@ -195,6 +195,8 @@ class Anchor:
     :param n_params: 段階 B で実際に精密化した変数の数 (#262; 0 = 不明)。
     :param phase_n_params: そのうち相ごとの数 (相分率を除く)。
     :param phase_n_clamped: 上下限で止まって変数から外れた、相ごとの数。
+    :param atom_occupancy: 段階 B の占有率 (#193)。以下 ``atom_*`` / ``clamped_atom_params`` は
+        `FrameRietveldResult` の同名フィールドへの貫通 (意味は同じ)。
     """
 
     frame_index: int
@@ -222,6 +224,11 @@ class Anchor:
     n_params: int = 0
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
     phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
+    atom_occupancy: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    atom_occupancy_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
+    atom_uiso: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    atom_uiso_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
+    clamped_atom_params: tuple[str, ...] | None = None
 
     @property
     def phase_names(self) -> tuple[str, ...]:

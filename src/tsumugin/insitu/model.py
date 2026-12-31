@@ -496,6 +496,17 @@ class FrameRietveldResult:
         ``"insignificant:<相>=…"`` / ``"validity_failed"``)。**非空 = 「収束せず」** — 相集合・
         相分率を結論に使わない (`cell_series` / `fraction_series` はこのフレームを落とす)。
         空 = 違反なし、または検査していない (既定 OFF・M9 逐次)。
+    :param atom_occupancy: 相名→原子ラベル→占有率 (`AutoRietveldResult.atom_occupancy`, #193)。
+        ``alkali_*`` と違い、電気化学制約を使わない系列でも埋まる。空 = 値を返さない runner/失敗。
+    :param atom_occupancy_esd: 同じ鍵の esd。要素 ``None`` = **この精密化では決まっていない**
+        (解放していない・段が取り消された)。0.0 は捏造しない。
+    :param atom_uiso: 相名→原子ラベル→Uiso [Å²]。異方性の原子はキーごと無い。占有率と相関するので
+        必ず対で見る。
+    :param atom_uiso_esd: 同じ鍵の esd (``None`` の意味は占有率と同じ)。
+    :param clamped_atom_params: 上下限で**止まった**占有率・Uiso (``"occupancy:<相>.<原子>"`` /
+        ``"uiso:<相>.<原子>"``; `claim_variables` の鍵)。値は境界値で、精密化結果ではない。止まる前の
+        esd が残るので **esd の有無では見分けられない**。鍵へ直せないときは GSAS の変数名のまま載る。
+        **None = 分からない** (TOPAS・スタブ・失敗は止まった変数を記録しない)、空 = 止まったものは無い。
     """
 
     frame_index: int
@@ -535,6 +546,11 @@ class FrameRietveldResult:
     n_params: int = 0
     phase_n_params: Mapping[str, int] = field(default_factory=dict)
     phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
+    atom_occupancy: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    atom_occupancy_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
+    atom_uiso: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    atom_uiso_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
+    clamped_atom_params: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ from ..autorietveld.model import AutoRietveldResult, CellEsd, PhaseSpec
 from ..store.ledger import Ledger
 from ._warmstart import call_runner, seed_fractions
 from ..gpxstore import GpxContext, gpx_context, group_context
-from .engine import Runner, _artifact_of, _exports_of, _publication_of
+from .engine import Runner, _artifact_of, _atom_params_of, _exports_of, _publication_of
 from .model import Cell, FrameRietveldResult, FrameSpec, SequentialRietveldResult
 
 
@@ -90,6 +90,8 @@ class FrameRepair:
     :param exported_cifs: 採用した修復 fit の精密化後の構造 (相名 → CIF パス, #294)。修復は元の
         系列結果を置き換えるので、修復後のフレームの構造はフレームの ``exported_cifs`` でなくこちら
     :param fit_pattern_paths: 同じく修復 fit の計算パターン (ヒストグラム順, #294)
+    :param atom_occupancy: 修復 fit の占有率 (#193)。以下 ``atom_*`` / ``clamped_atom_params`` の意味は
+        `FrameRietveldResult` の同名フィールドと同じ。フレーム側の値は修復前の fit のもの
     """
 
     frame_index: int
@@ -104,6 +106,11 @@ class FrameRepair:
     project_path: str = ""
     exported_cifs: Mapping[str, str] = field(default_factory=dict)
     fit_pattern_paths: tuple[str, ...] = ()
+    atom_occupancy: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    atom_occupancy_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
+    atom_uiso: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    atom_uiso_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
+    clamped_atom_params: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -511,6 +518,7 @@ def repair_isolated(
                     gpx_path=trial_gpx,
                     project_path=trial_project,
                     **_exports_of(trial),  # type: ignore[arg-type]
+                    **_atom_params_of(trial),  # type: ignore[arg-type]
                 )
             )
             if ledger is not None:

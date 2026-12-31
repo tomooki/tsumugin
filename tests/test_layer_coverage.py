@@ -918,6 +918,15 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "phase_n_params": ("phase_n_params", "そのうち相ごとの数 (#262; 相分率を除く)。足した相の罰の検算"),
     "phase_n_clamped": ("phase_n_clamped", "上下限で止まって変数から外れた相ごとの数。足した相の罰に入る"),
+    "atom_occupancy": ("atom_occupancy", "相名→原子ラベル→占有率 (#193)。可動イオン量の時間変化の元"),
+    "atom_occupancy_esd": ("atom_occupancy_esd", "占有率 esd (null = この精密化では決まっていない)"),
+    "atom_uiso": ("atom_uiso", "相名→原子ラベル→Uiso (#193)。占有率と相関するので対で見る"),
+    "atom_uiso_esd": ("atom_uiso_esd", "Uiso esd (null = この精密化では決まっていない)"),
+    "clamped_atom_params": (
+        "clamped_atom_params",
+        "上下限で止まった占有率・Uiso (#193)。esd は止まる前のものが残るので、これが無いと境界値を "
+        "精密化結果と取り違える",
+    ),
     # --- 未露出 (宣言することで「忘れた」ではなく「既知の穴」であることを示す) ---
     "n_obs": (
         UNEXPOSED,
