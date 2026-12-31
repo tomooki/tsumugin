@@ -16,6 +16,9 @@ import numpy as np
 
 from ..joint.model import JointHistogram
 from ..model import PhaseInstance
+from ..reference.kalpha import KAlpha2
+from ..search.matcher import UnmatchedPeakReport, explained_by_kalpha2
+from ..search.peaks import looks_smoothed
 from ._discriminate_spec import phase_instance_from_dict
 
 __all__ = [
@@ -23,7 +26,11 @@ __all__ = [
     "candidate_sets_from_spec",
     "checked_histograms",
     "engine_notes",
+    "is_cu_kalpha1",
+    "kalpha2_note",
     "pattern_from_spec",
+    "smoothed_note",
+    "uncounted_note",
     "uneven_step_note",
 ]
 
@@ -148,14 +155,59 @@ def background_note(
     )
 
 
-def uneven_step_note(engine: str, two_theta: np.ndarray) -> str | None:
-    """GSAS-II の計算パターンは最初の 2 点の間隔を全域に使うので、不等間隔では未知相の判定が狂う。"""
+def is_cu_kalpha1(backend: object) -> bool:
+    wavelength = getattr(backend, "wavelength", None)
+    return wavelength is not None and abs(float(wavelength) - 1.5406) <= 5e-4
+
+
+def uneven_step_note(two_theta: np.ndarray) -> str | None:
+    """ピーク検出は線幅を点数で扱うので、間隔が場所で大きく変わると粗い区間のピークを取りこぼす。"""
     step = np.diff(two_theta)
-    if engine != "gsasii" or float(step.max()) <= 1.5 * float(step.min()):
+    if float(step.max()) <= 1.5 * float(step.min()):
         return None
     return (
-        "2θ の間隔が一定でないため、説明できないピーク (unknown_phase) の判定は当てになりません。"
-        "等間隔に直して投入し直してください。"
+        "2θ の間隔が一定でないため、間隔の粗い区間の説明できないピーク (unknown_phase) を見落とすことが"
+        "あります。未知相が疑わしいときは、間隔の同じ区間ごとに投入し直してください。"
+    )
+
+
+def smoothed_note(intensity: np.ndarray) -> str | None:
+    if not looks_smoothed(intensity):
+        return None
+    return (
+        "強度が測定後に平滑化されているようです。雑音を小さく見積もるため、雑音の山が説明できないピーク"
+        " (unknown_phase) に数えられます。平滑化前のデータを投入してください。"
+    )
+
+
+def uncounted_note(report: UnmatchedPeakReport) -> str | None:
+    """未知相の判定に数えなかったピークのうち、最強線の 1 割を超えるものがあることを伝える。"""
+    uncounted = (*report.indistinct, *report.loosely_explained)
+    top = max((p.height for p in (*report.explained_observed, *report.unmatched_observed)), default=0.0)
+    large = sorted({round(p.position, 2) for p in uncounted if p.height > 0.1 * top})
+    if not large:
+        return None
+    return (
+        f"最強線の 1 割を超える山 {len(large)} 本 (2θ = {large[:10]}{' ほか' if len(large) > 10 else ''}) を、"
+        "雑音・隣の線の肩・弱い計算線・Kα2 のどれかと区別できないため、未知相の判定に数えていません。"
+        "list_hypotheses の indistinct_observed と loosely_explained_observed で確かめてください。"
+    )
+
+
+def kalpha2_note(backend: object, report: UnmatchedPeakReport, *, given: bool) -> str | None:
+    """Cu Kα1 の計算で残ったピークが Kα2 の位置にそろうとき、``kalpha2`` の指定を促す文。
+
+    自動では差し引かない — Kα2 除去済みのデータなら、同じ位置の山は本物の未知相でありうる。
+    """
+    if given or not is_cu_kalpha1(backend):
+        return None
+    left = report.unmatched_observed
+    hits = explained_by_kalpha2((*report.explained_observed, *left), range(len(report.explained_observed)), KAlpha2())
+    if not hits:
+        return None
+    return (
+        f"説明できないピーク {len(left)} 本のうち {len(hits)} 本は Cu Kα2 の位置にあります。Kα2 を含むデータ"
+        "なら kalpha2={} を付けて投入し直してください。Kα2 除去済みなら未知相の疑いが残ります。"
     )
 
 

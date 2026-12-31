@@ -55,12 +55,20 @@ from ..refinement.staged import RefinementReport, StagedRefinementEngine
 from ..store.ledger import Ledger
 from ..store.snapshot import SnapshotStore
 from .clustering import PhaseCandidate, jaccard_clusters, jenks_breaks
-from .matcher import MatchResult, UnmatchedPeakReport, match_score, unmatched_peaks
-from .peaks import Peak, find_peaks
+from .matcher import (
+    MatchResult,
+    UnmatchedPeakReport,
+    explained_by_kalpha2,
+    explained_by_weak_lines,
+    match_score,
+    unmatched_peaks,
+)
+from .peaks import Peak, find_peaks, find_significant_peaks
 from .pruning import dynamic_threshold
 
 if TYPE_CHECKING:
     from ..pipeline import AnalysisResult
+    from ..reference.kalpha import KAlpha2
 
 # 【定数定義】: 根 (空モデル) の基準 Rwp。SimulatedBackend の _rwp はゼロモデルで 100.0 を
 #   返すため、深さ 1 の改善判定 (parent_rwp - child_rwp >= r_improve_pct) の基準とする 🟡 note.md §6
@@ -78,6 +86,9 @@ _EMPTY_UNMATCHED = UnmatchedPeakReport(
 
 # 【縮退警告 (EDGE-003)】: フラットパターン (観測ピーク 0) で後処理を安全側へ倒した理由文字列。
 #   説明対象が無いため未知相フラグは立てず、良好解抽出・フル精密化はスキップする 🟡 EDGE-003
+_INDISTINCT_WARNING = (
+    "雑音や隣の線の肩と区別できるピークがありません。説明できないピーク (未知相) の有無は判定できません。"
+)
 _FLAT_PATTERN_WARNING = (
     "観測ピークが検出されませんでした (フラットパターン)。"
     "良好解抽出・最終フル精密化・未マッチ集約をスキップしました。"
@@ -183,6 +194,16 @@ class SearchResult:
                 for pk in self.unmatched.unmatched_observed
             ],
             "extra_calculated": [float(v) for v in self.unmatched.extra_calculated],
+            # 雑音や隣の線の肩と区別できず、未知相の判定に数えなかった山
+            "indistinct_observed": [
+                {"position": float(pk.position), "height": float(pk.height)}
+                for pk in self.unmatched.indistinct
+            ],
+            # 弱い計算線か Kα2 の山とみなして、未知相の判定に数えなかったピーク
+            "loosely_explained_observed": [
+                {"position": float(pk.position), "height": float(pk.height)}
+                for pk in self.unmatched.loosely_explained
+            ],
             "warnings": list(self.warnings) + list(self.backend_warnings),
             "n_hypotheses": len(self.hypotheses),
         }
@@ -366,7 +387,12 @@ class HypothesisTreeSearch:
         )
 
     def adopt_analysis(
-        self, analysis: AnalysisResult, two_theta: np.ndarray, intensity: np.ndarray
+        self,
+        analysis: AnalysisResult,
+        two_theta: np.ndarray,
+        intensity: np.ndarray,
+        *,
+        kalpha2: KAlpha2 | None = None,
     ) -> SearchResult:
         """候補を木探索せずに精密化した結果 (``analyze_single_pattern``) を ``SearchResult`` に揃える。
 
@@ -375,21 +401,16 @@ class HypothesisTreeSearch:
         処理で行う。観測ピークが無い・計算パターンを出せないなどで未マッチを
         調べられなかったときは、未知相の疑いありとして
         扱い、理由を ``warnings`` に載せる。
+
+        雑音や隣の線の肩と区別できない山は未マッチに数えず ``unmatched.indistinct`` に残す。計算は単一波長なので、
+        Kα2 を含むデータでは ``kalpha2`` を渡す (未マッチの判定だけに使い、精密化は変えない)。
         """
         ledger = analysis.ledger
         hypotheses = {
             h.id: h for h in sorted((r.hypothesis for r in analysis.ranked), key=lambda h: h.id)
         }
-        # 背景が残ったままだと、背景のノイズの山が全て「説明できないピーク」に数えられる
-        from ..reference.background import subtract_background
-
-        # 窓は点数で指定するので、刻みの細かいデータでも 2.5 度ぶんを取る (狭いとピークまで背景になる)
-        step = float(np.median(np.diff(two_theta)))
-        window = min(max(50, round(2.5 / step)), 1000)
-        observed = find_peaks(
-            two_theta,
-            subtract_background(intensity, max_window=window),
-            min_height_frac=self._config.min_peak_height_frac,
+        observed, indistinct = find_significant_peaks(
+            two_theta, intensity, min_height_frac=self._config.min_peak_height_frac
         )
         ranked = self._rank(hypotheses, ledger) if hypotheses else ()
         good_cluster_ids: tuple[str, ...] = ()
@@ -397,13 +418,23 @@ class HypothesisTreeSearch:
         warnings: tuple[str, ...] = ()
         if not observed:
             # 空の測定は仮説なしでも残差 0 で合ってしまう。調べられなかったのと同じ扱いにする
-            ledger.append("warning", {"reason": "flat_pattern_no_observed_peaks"})
+            lost = "no_significant_peaks" if indistinct else "flat_pattern_no_observed_peaks"
+            ledger.append("warning", {"reason": lost})
             unmatched = replace(_EMPTY_UNMATCHED, unknown_phase_flag=True)
-            warnings = (_FLAT_PATTERN_WARNING,)
+            warnings = (_INDISTINCT_WARNING if indistinct else _FLAT_PATTERN_WARNING,)
         else:
             good_cluster_ids = self._extract_good_cluster(ranked, ledger)
             try:
-                unmatched = self._compute_unmatched(ranked, hypotheses, two_theta, observed, ledger)
+                unmatched = self._compute_unmatched(
+                    ranked,
+                    hypotheses,
+                    two_theta,
+                    observed,
+                    ledger,
+                    measured=True,
+                    indistinct=indistinct,
+                    kalpha2=kalpha2,
+                )
             except Exception as exc:  # エンジンごとに例外の型が違う。精密化の結果は捨てない
                 reason = f"{type(exc).__name__}: {exc}"
                 ledger.append("warning", {"reason": "unmatched_check_failed", "detail": reason})
@@ -412,6 +443,7 @@ class HypothesisTreeSearch:
                     "最良仮説の計算パターンを得られず、説明できないピーク (未知相) の有無を"
                     f"調べられませんでした ({reason})。",
                 )
+        unmatched = replace(unmatched, indistinct=indistinct)
         # 精密化に失敗した仮説を良好解に数えない (全滅すると同値で全員が良好解になる)
         good_cluster_ids = tuple(
             hid
@@ -928,6 +960,36 @@ class HypothesisTreeSearch:
         ranked = self._rank(hypotheses, ledger)
         return final_reports, ranked
 
+    def _maybe_seen(
+        self,
+        position: float,
+        two_theta: np.ndarray,
+        patterns: Sequence[np.ndarray],
+        report: UnmatchedPeakReport,
+        indistinct: tuple[Peak, ...],
+    ) -> bool:
+        """計算線の位置に、見込みの高さに見合うはっきりしない山があるか (「観測に無い」と言い切れない)。"""
+        near = [p.height for p in indistinct if abs(p.position - position) <= self._config.match_tol_deg]
+        top = max((float(p.max()) for p in patterns if p.size), default=0.0)
+        if not near or not top > 0.0:
+            return False
+        reference = max((p.height for p in report.explained_observed), default=max(near))
+        expected = max(float(np.interp(position, two_theta, p)) for p in patterns) / top * reference
+        return max(near) >= expected / 3.0
+
+    def _weak_lines(self, two_theta: np.ndarray, patterns: Sequence[np.ndarray]) -> list[Peak]:
+        """各相の計算パターンのうち、検出の下限に届かない線。高さは全相の最大値で割った値。"""
+        frac = self._config.min_peak_height_frac
+        top = max((float(p.max()) for p in patterns if p.size), default=0.0)
+        if not top > 0.0:
+            return []
+        return [
+            Peak(position=peak.position, height=peak.height / top)
+            for pattern in patterns
+            for peak in find_peaks(two_theta, pattern, min_height_frac=0.0)
+            if peak.height <= frac * float(pattern.max())
+        ]
+
     def _compute_unmatched(
         self,
         ranked: tuple[RankedHypothesis, ...],
@@ -935,6 +997,10 @@ class HypothesisTreeSearch:
         two_theta: np.ndarray,
         observed: tuple[Peak, ...],
         ledger: Ledger,
+        *,
+        measured: bool = False,
+        indistinct: tuple[Peak, ...] = (),
+        kalpha2: KAlpha2 | None = None,
     ) -> UnmatchedPeakReport:
         """最良仮説を基準に未マッチ観測ピークを集約し未知相フラグを判定する (REQ-005/106)。🔵
 
@@ -964,8 +1030,11 @@ class HypothesisTreeSearch:
         # 【最良仮説の相ごとマッチ】: 各相を simulate してピーク化し観測と突き合わせる 🔵
         best = ranked[0].hypothesis
         match_results: list[MatchResult] = []
+        patterns: list[np.ndarray] = []
+        loose: tuple[Peak, ...] = ()
         for i, phase in enumerate(best.phases):
             calc = self._backend.simulate([phase], two_theta)
+            patterns.append(calc)
             cpeaks = find_peaks(
                 two_theta, calc, min_height_frac=config.min_peak_height_frac
             )
@@ -975,14 +1044,45 @@ class HypothesisTreeSearch:
                 )
             )
 
+        if measured:
+            # 実測では、検出の下限に近い線と Kα2 の山が「説明できないピーク」に数えられる (Issue #125)
+            explained = {j for r in match_results for j in r.matched_observed}
+            strict = frozenset(explained)
+            explained |= explained_by_weak_lines(
+                self._weak_lines(two_theta, patterns), observed, explained,
+                tol_deg=config.match_tol_deg,
+            )
+            if kalpha2 is not None:
+                explained |= explained_by_kalpha2(observed, explained, kalpha2)
+            match_results.append(
+                MatchResult(
+                    candidate_index=len(match_results),
+                    score=0.0,
+                    matched_observed=tuple(sorted(explained)),
+                    unmatched_candidate=(),
+                )
+            )
+            loose = tuple(observed[j] for j in sorted(explained - strict))
+
         # 【未マッチ集約】: 説明済み観測の補集合を Peak 実体で復元し未知相フラグを立てる 🔵 FR-117
         report = unmatched_peaks(match_results, observed, high_r_flag=high_r_flag)
+        report = replace(
+            report,
+            loosely_explained=loose,
+            indistinct=indistinct,
+            extra_calculated=tuple(
+                x for x in report.extra_calculated if not self._maybe_seen(x, two_theta, patterns, report, indistinct)
+            ),
+        )
         # 【監査記録】: 未マッチ集約結果を kind="unmatched" で追跡可能にする 🔵
         ledger.append(
             "unmatched",
             {
+                "kalpha2": kalpha2 is not None,
                 "n_unmatched_observed": len(report.unmatched_observed),
                 "n_extra_calculated": len(report.extra_calculated),
+                "n_loosely_explained": len(report.loosely_explained),
+                "n_indistinct": len(report.indistinct),
                 "unknown_phase_flag": bool(report.unknown_phase_flag),
                 "high_r_flag": bool(high_r_flag),
             },

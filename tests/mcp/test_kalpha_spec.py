@@ -77,3 +77,20 @@ def test_allowed_keys_cover_kalpha2_dataclass_fields():
         f"KAlpha2 のフィールド {sorted(missing)} が ② の許容キーに無い。"
         "③ が指定しても『不明なキー』で弾かれる — _kalpha_spec.py の表を更新すること"
     )
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"wavelength_ratio": 1.0},
+        {"wavelength_ratio": 0.9975},  # 比の上下を取り違えた
+        {"wavelength_ratio": 1.544398},  # 比でなく波長そのもの
+        {"wavelength_ratio": float("nan")},
+        {"intensity_ratio": 0.0},
+        {"intensity_ratio": 50},  # % で渡した
+        {"intensity_ratio": float("inf")},
+    ],
+)
+def test_ratios_that_would_silently_do_nothing_are_refused(spec):
+    with pytest.raises(ValueError, match="kalpha2"):
+        kalpha2_from_spec(spec)

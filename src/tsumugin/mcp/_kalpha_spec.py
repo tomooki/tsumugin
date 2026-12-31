@@ -28,7 +28,9 @@ def kalpha2_from_spec(spec: Mapping[str, object] | None) -> KAlpha2 | None:
 
     :param spec: ``{"intensity_ratio": float (省略可), "wavelength_ratio": float (省略可)}``。
         省略したフィールドは ``KAlpha2`` の既定値 (Cu Kα1/Kα2) を使う。
-    :raises ValueError: dict (Mapping) でない・不明なキーを含む・値が数値 (bool を除く) でない
+    :raises ValueError: dict (Mapping) でない・不明なキーを含む・値が数値 (bool を除く) でない・
+        ``intensity_ratio`` が 0 と 1 の間にない・``wavelength_ratio`` (λ2/λ1) が
+        1 と 1.02 の間にない
     """
     if spec is None:
         return None
@@ -48,5 +50,14 @@ def kalpha2_from_spec(spec: Mapping[str, object] | None) -> KAlpha2 | None:
         # bool は int のサブクラスなので明示的に弾く (True/False を強度比に誤って渡す事故防止) 🔵
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"kalpha2.{key} は数値である必要があります: {value!r}")
+        # 範囲の外の値 (λ2 そのもの、比の上下の取り違えなど) は、補正が何も起きないまま通ってしまう
+        lower, upper = (1.0, 1.02) if key == "wavelength_ratio" else (0.0, 1.0)
+        if not lower < value < upper:
+            what = (
+                "λ2/λ1 (1 と 1.02 の間)"
+                if key == "wavelength_ratio"
+                else "Kα2/Kα1 の強度比 (0 と 1 の間。% ではない)"
+            )
+            raise ValueError(f"kalpha2.{key} は {what} で指定してください: {value!r}")
         kwargs[key] = float(value)
     return KAlpha2(**kwargs)

@@ -69,3 +69,209 @@ def find_peaks(
     # flatnonzero は 1 次元の非ゼロ位置を昇順で直接返す (nonzero(...)[0] のタプル添字を省ける)
     indices = np.flatnonzero(interior) + 1
     return tuple(Peak(position=float(x[i]), height=float(y[i])) for i in indices)
+
+
+# 有意とみなす山の高さ (両側の谷からの高さ / 平滑化後の雑音の標準偏差)。合成パターン (計数 200-50000、
+# 背景 2 % と 30 %、FWHM 3-40 点) で、偽の山と 8-15 % の実ピークの取りこぼしが釣り合う値。
+_SIGNIFICANCE = 5.0
+# 平滑化の幅 (ガウスの σ / FWHM)。広げると FWHM の 2-3 倍離れた隣の線が 1 つに見え始める。
+_SMOOTH_SIGMA_FWHM = 0.25
+# 強い線と違う幅で探すときの下限。試す幅の数だけ偶然の山が増えるので厳しくする
+_SIGNIFICANCE_OTHER_WIDTH = 12.0
+# 探す線幅の上限 (度)。背景の窓 (2.5 度) に近い幅の山は背景として引かれる
+_WIDEST_LINE_DEG = 1.5
+# 谷を探す範囲 (FWHM の倍数)。広げると雑音の最小値を拾い、平らな背景の揺れが有意に見える。
+_VALLEY_FWHM = 1.5
+
+
+def find_significant_peaks(
+    two_theta: np.ndarray,
+    intensity: np.ndarray,
+    *,
+    min_height_frac: float = 0.05,
+) -> tuple[tuple[Peak, ...], tuple[Peak, ...]]:
+    """計数の雑音を考慮したピーク検出。``(有意なピーク, はっきりしない山)`` を返す。
+
+    ``find_peaks`` は隣の点より高ければ山と数えるので、計数の少ない・刻みの細かいデータではピークの裾や
+    背景の揺れまで拾う (Issue #125)。ここでは線幅に合わせて平滑化し、背景を引いてから探し、両側の谷からの
+    高さが雑音の 5σ を超えるものだけをピークとする。残り (雑音の揺れや、隣の線の肩) は捨てずに 2 つ目の組で返す。
+
+    雑音の大きさは隣り合う点の差から測る (強度が計数そのものでなく、規格化や背景除去の後でもよい)。ただし
+    ほとんどの点が 0 カウントのデータから背景を引くと測れず、1 カウントの点もピークに数える。
+    入力は **背景を含む生の強度**。負の値も受ける。幅は全域で共通の点数で扱うので、2θ の間隔が場所で
+    大きく変わるデータでは、粗い区間のピークを取りこぼす。
+
+    Args:
+        two_theta: 2θ 軸 (度)。昇順。
+        intensity: 強度。``two_theta`` と同長。
+        min_height_frac: 背景を引いた最大強度に対する高さの下限。
+
+    Returns:
+        どちらも ``position`` 昇順。高さは軽い平滑化と背景除去の後の値。
+    """
+    # reference パッケージが search を import するので、関数内で読む
+    from ..reference.background import subtract_background
+
+    x = np.asarray(two_theta, dtype=float)
+    raw = np.asarray(intensity, dtype=float)
+    if raw.size < 8:  # 高階の差分と谷の探索ができない
+        return find_peaks(x, raw, min_height_frac=min_height_frac), ()
+    # 窓は点数で指定するので、刻みの細かいデータでも 2.5 度ぶんを取る (狭いとピークまで背景になる)
+    step = float(np.median(np.diff(x)))
+    window = min(max(50, round(2.5 / step)), 1000)
+
+    width = _median_width(x, subtract_background(_smooth(raw, 1.0)[0], max_window=window))
+    smooth, _ = _smooth(raw, _SMOOTH_SIGMA_FWHM * width)
+    floor = min_height_frac * float(subtract_background(smooth, max_window=window).max())
+    first = _bumps_at_scale(x, raw, width, window, floor)
+    significant = [p for p, r in first if r > _SIGNIFICANCE]
+    indistinct = [p for p, r in first if r <= _SIGNIFICANCE]
+
+    # 線幅の大きく違う相は、強い線の幅だけで探すと平滑化で潰れるか (鋭い線)、谷に届かない (幅広い線)
+    for scale in _other_widths(width, step):
+        # 同じ線を数え直さない範囲。広い幅では隣り合う線が 1 つに見えるので、その中の線も含む
+        apart = _VALLEY_FWHM * scale * step
+        for peak, ratio in _bumps_at_scale(x, raw, scale, window, floor):
+            if ratio <= _SIGNIFICANCE or any(
+                abs(peak.position - p.position) <= apart for p in significant
+            ):
+                continue
+            indistinct = [p for p in indistinct if abs(peak.position - p.position) > apart]
+            (significant if ratio > _SIGNIFICANCE_OTHER_WIDTH else indistinct).append(peak)
+
+    # 高さは見つけた幅の平滑化で縮むので、照合で比べられるよう共通の軽い平滑化で測り直す
+    light = subtract_background(_smooth(raw, 1.0)[0], max_window=window)
+    around = max(1, width // 4)
+
+    def measured(peak: Peak) -> Peak:
+        i = int(np.searchsorted(x, peak.position))
+        return Peak(peak.position, float(light[max(0, i - around) : i + around + 1].max()))
+
+    def ordered(peaks: list[Peak]) -> tuple[Peak, ...]:
+        return tuple(measured(p) for p in sorted(peaks, key=lambda p: p.position))
+
+    return ordered(significant), ordered(indistinct)
+
+
+def _other_widths(width: int, step: float) -> list[int]:
+    """``width`` から 2 倍ずつ離した幅 (点数)。近い方から並べる。"""
+    narrow, wide = [], []
+    w = width // 2
+    while w >= 1:
+        narrow.append(w)
+        w //= 2
+    w = 2 * width
+    while w * step <= _WIDEST_LINE_DEG:
+        wide.append(w)
+        w *= 2
+    return narrow + wide
+
+
+def _bumps_at_scale(
+    x: np.ndarray, raw: np.ndarray, width: int, window: int, floor: float
+) -> list[tuple[Peak, float]]:
+    """幅 ``width`` 点の線に合わせて平滑化したときの ``floor`` より高い山と、谷からの高さ / 雑音の標準偏差。"""
+    from ..reference.background import subtract_background
+
+    smooth, gain = _smooth(raw, _SMOOTH_SIGMA_FWHM * width)
+    net = subtract_background(smooth, max_window=window)
+    # 狭い窓は強いピークの上の大きな雑音を、広い窓は狭い窓の推定がたまたま小さくなる所を受け持つ
+    variance = gain * np.maximum(
+        _noise_variance(raw, min(max(6, width), 200)),
+        _noise_variance(raw, min(max(20, 5 * width), 200)),
+    )
+    # ほとんどの点が 0 か 1 カウントだと、差分の中央値は 0 になる。強度が計数 (の定数倍) なら
+    # 分散は 計数の単位 × 強度 なので、それを下回らせない
+    unit = _count_unit(raw)
+    sparse = variance < gain * unit**2
+    variance = np.where(sparse, np.maximum(variance, gain * unit * np.maximum(smooth, unit)), variance)
+    reach = max(2, round(_VALLEY_FWHM * width))
+    bumps = []
+    for peak in find_peaks(x, net, min_height_frac=0.0):
+        if peak.height <= floor:
+            continue
+        i = int(np.searchsorted(x, peak.position))
+        # 背景を引いた側で測る (傾いた背景の上では、生の側の山の頂点が隣の点へずれる)
+        rise = _rise_above_valleys(net, i, reach)
+        noise = float(np.sqrt(variance[i]))
+        bumps.append((peak, rise / noise if noise > 0.0 else float("inf")))
+    return bumps
+
+
+def _smooth(y: np.ndarray, sigma: float) -> tuple[np.ndarray, float]:
+    """点数 ``sigma`` のガウスで平滑化した列と、独立な雑音の分散が何倍になるかを返す。"""
+    if sigma < 0.3:  # 隣の点の重みが 0.4 % を切り、平滑化にならない
+        return y.copy(), 1.0
+    half = min(int(np.ceil(4 * sigma)), (y.size - 1) // 2)
+    kernel = np.exp(-0.5 * (np.arange(-half, half + 1) / sigma) ** 2)
+    kernel /= kernel.sum()
+    padded = np.pad(y, half, mode="edge")
+    return np.convolve(padded, kernel, "valid"), float((kernel**2).sum())
+
+
+def _noise_variance(y: np.ndarray, half: int) -> np.ndarray:
+    """各点の雑音の分散。前後 ``half`` 点の 5 階差分の中央値から測る。
+
+    低い階数では、点数の少ない鋭いピークの線形が雑音に数えられ、強い線の肩の山を見落とす。
+    """
+    diff = np.pad(np.diff(y, 5), (2, 3), mode="edge") ** 2 / 252.0  # 係数の二乗和
+    half = min(half, y.size - 1)
+    padded = np.pad(diff, half, mode="reflect")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * half + 1)
+    return np.median(windows, axis=1) / 0.455  # 自由度 1 の χ² の中央値
+
+
+def _count_unit(y: np.ndarray) -> float:
+    """強度の刻み (計数なら 1、定数倍した計数ならその倍率)。連続な値なら 0 に近い。"""
+    gaps = np.diff(np.unique(y))
+    gaps = gaps[gaps > 1e-9 * max(1e-300, float(np.abs(y).max()))]  # 丸め誤差で割れた同じ値を除く
+    return float(gaps.min()) if gaps.size else 0.0
+
+
+def looks_smoothed(intensity: np.ndarray) -> bool:
+    """隣り合う点の雑音に相関があるか (測定後に平滑化されたか)。
+
+    ``find_significant_peaks`` は点ごとに独立な雑音を前提にするので、平滑化済みだと雑音を小さく見積もる。
+    独立な雑音なら、差分をとる点の間隔を広げても差の大きさは変わらない (3-9 点の移動平均や 5 点の
+    Savitzky-Golay では 3-5 倍になる)。線が密で計数の多いデータや雑音の無い計算パターンでは線形の曲がりが
+    間隔の 4 乗で効き、数十倍になるので区別できる。
+    """
+    y = np.asarray(intensity, dtype=float)
+    lag = 3
+    if y.size < 200:
+        return False
+    level = _smooth(y, 2.0)[0][lag:-lag]
+    valley = level <= np.quantile(level, 0.25)
+
+    def spread(k: int) -> float:
+        left, right = y[lag - k : y.size - lag - k], y[lag + k : y.size - lag + k]
+        return float(np.median(((left - 2 * y[lag:-lag] + right) ** 2)[valley]))
+
+    near, far = spread(1), spread(lag)
+    if near < 12.0 * _count_unit(y) ** 2:  # 雑音が数カウント以下だと、差の中央値が飛び飛びになる
+        return False
+    return 2.5 * near < far < 20.0 * near
+
+
+def _median_width(x: np.ndarray, net: np.ndarray) -> int:
+    """最大の 3 割を超えるピークの半値幅 (点数) の中央値。"""
+    widths = []
+    for peak in find_peaks(x, net, min_height_frac=0.3):
+        i = int(np.searchsorted(x, peak.position))
+        below = np.flatnonzero(net <= 0.5 * net[i])
+        left = below[below < i]
+        right = below[below > i]
+        lo = int(left[-1]) if left.size else 0
+        hi = int(right[0]) if right.size else net.size - 1
+        widths.append(hi - lo - 1)
+    return max(1, int(np.median(widths))) if widths else 1
+
+
+def _rise_above_valleys(y: np.ndarray, i: int, reach: int) -> float:
+    """``i`` の山の、両側の谷のうち高い方からの高さ。谷は、より高い点か ``reach`` 点までの最小値。"""
+    valleys = []
+    for side in (y[max(0, i - reach) : i][::-1], y[i + 1 : i + 1 + reach]):
+        higher = np.flatnonzero(side > y[i])
+        side = side[: higher[0]] if higher.size else side
+        valleys.append(float(side.min()) if side.size else float(y[i]))
+    return float(y[i]) - max(valleys)
