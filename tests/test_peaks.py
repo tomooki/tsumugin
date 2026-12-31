@@ -351,3 +351,28 @@ def test_plateau_peak_not_detected():
 
     # 【結果検証】: プラトーは極大とみなさず空タプル
     assert peaks == ()  # 【確認内容】: プラトー頂点は不検出（保守的挙動）🟡
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_significant_peaks_separate_lines_from_counting_noise(seed):
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.05)
+    lines = (25.0, 37.0, 52.0, 68.0)
+    clean = sum(np.exp(-4 * np.log(2) * ((x - c) / 0.2) ** 2) for c in lines)
+    counts = np.random.default_rng(seed).poisson(300 * clean + 60)
+    found, indistinct = find_significant_peaks(x, counts)
+    assert [round(p.position) for p in found] == [round(c) for c in lines]
+    assert indistinct  # 数えなかった山を捨てずに返す
+    assert len(find_peaks(x, counts)) > 10 * len(lines)  # 隣の点だけを見る検出では埋もれる
+
+
+def test_significant_peaks_keep_every_line_of_a_noise_free_pattern():
+    from tsumugin.search.peaks import find_significant_peaks
+
+    x = np.arange(20.0, 80.0, 0.02)
+    clean = sum(h * np.exp(-4 * np.log(2) * ((x - c) / 0.1) ** 2) for c, h in ((30, 1), (30.25, 0.3), (60, 0.1)))
+    found, _ = find_significant_peaks(x, clean)
+    assert [round(p.position, 2) for p in found] == pytest.approx([30.0, 30.25, 60.0], abs=0.021)
+    assert find_significant_peaks(x, np.zeros_like(x)) == ((), ())
+    assert find_significant_peaks(x[:5], clean[:5]) == ((), ())

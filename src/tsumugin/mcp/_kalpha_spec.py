@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Mapping
 
 from ..reference.kalpha import KAlpha2
@@ -28,7 +29,8 @@ def kalpha2_from_spec(spec: Mapping[str, object] | None) -> KAlpha2 | None:
 
     :param spec: ``{"intensity_ratio": float (省略可), "wavelength_ratio": float (省略可)}``。
         省略したフィールドは ``KAlpha2`` の既定値 (Cu Kα1/Kα2) を使う。
-    :raises ValueError: dict (Mapping) でない・不明なキーを含む・値が数値 (bool を除く) でない
+    :raises ValueError: dict (Mapping) でない・不明なキーを含む・値が数値 (bool を除く) でない・
+        ``intensity_ratio`` が正でない・``wavelength_ratio`` (λ2/λ1) が 1 より大きくない
     """
     if spec is None:
         return None
@@ -48,5 +50,9 @@ def kalpha2_from_spec(spec: Mapping[str, object] | None) -> KAlpha2 | None:
         # bool は int のサブクラスなので明示的に弾く (True/False を強度比に誤って渡す事故防止) 🔵
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"kalpha2.{key} は数値である必要があります: {value!r}")
+        # λ2/λ1 が 1 以下、強度比が 0 以下だと補正が何も起きないか逆向きに働く
+        lower = 1.0 if key == "wavelength_ratio" else 0.0
+        if not (math.isfinite(value) and value > lower):
+            raise ValueError(f"kalpha2.{key} は {lower:g} より大きい有限値で指定してください: {value!r}")
         kwargs[key] = float(value)
     return KAlpha2(**kwargs)

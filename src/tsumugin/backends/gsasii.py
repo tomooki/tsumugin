@@ -37,6 +37,7 @@ from ..model import strip_lattice_sigma as _strip_sigma
 from .base import RefinementModel, RefinementResult, parse_param
 
 _DEFAULT_WAVELENGTH = 1.5406  # Cu Kα1 (Å)
+_MAX_SIMULATED_POINTS = 50_000  # 不等間隔の観測に合わせて計算の刻みを細かくするときの上限
 
 # 【セル辞書キー】: get_cell()/get_cell_and_esd() が返す格子 6 成分のキー (読み戻し検証用) 🔵
 _CELL_KEYS = (
@@ -178,7 +179,13 @@ class GSASIIBackend:
         """GSAS-II のパターン計算で強度を生成する (noise-free の Ycalc)。"""
         G2sc = _g2sc()
         two_theta = np.asarray(two_theta, dtype=float)
-        tstep = float(two_theta[1] - two_theta[0])
+        # 計算の格子は等間隔。不等間隔の観測では最も細かい間隔を使う (先頭の間隔だと、後ろの細かい
+        # 区間の線が粗い格子に埋もれて消える)。細かくなりすぎないよう点数に上限を置く
+        steps = np.diff(two_theta)
+        tstep = float(steps[0])
+        if float(steps.max()) > 1.001 * float(steps.min()):
+            span = float(two_theta[-1] - two_theta[0])
+            tstep = max(float(steps.min()), span / _MAX_SIMULATED_POINTS)
         with tempfile.TemporaryDirectory(prefix="tsumugin-g2sim-") as tmp:
             tmp_path = Path(tmp)
             instprm = tmp_path / "inst.instprm"

@@ -16,6 +16,8 @@ import numpy as np
 
 from ..joint.model import JointHistogram
 from ..model import PhaseInstance
+from ..reference.kalpha import KAlpha2
+from ..search.matcher import UnmatchedPeakReport, explained_by_kalpha2
 from ._discriminate_spec import phase_instance_from_dict
 
 __all__ = [
@@ -23,8 +25,8 @@ __all__ = [
     "candidate_sets_from_spec",
     "checked_histograms",
     "engine_notes",
+    "kalpha2_note",
     "pattern_from_spec",
-    "uneven_step_note",
 ]
 
 _LATTICE_KEYS = frozenset({"a", "b", "c", "alpha", "beta", "gamma"})
@@ -148,14 +150,21 @@ def background_note(
     )
 
 
-def uneven_step_note(engine: str, two_theta: np.ndarray) -> str | None:
-    """GSAS-II の計算パターンは最初の 2 点の間隔を全域に使うので、不等間隔では未知相の判定が狂う。"""
-    step = np.diff(two_theta)
-    if engine != "gsasii" or float(step.max()) <= 1.5 * float(step.min()):
+def kalpha2_note(backend: object, report: UnmatchedPeakReport, *, given: bool) -> str | None:
+    """Cu Kα1 の計算で残ったピークが Kα2 の位置にそろうとき、``kalpha2`` の指定を促す文。
+
+    自動では差し引かない — Kα2 除去済みのデータなら、同じ位置の山は本物の未知相でありうる。
+    """
+    wavelength = getattr(backend, "wavelength", None)
+    if given or wavelength is None or abs(float(wavelength) - 1.5406) > 5e-4:
+        return None
+    left = report.unmatched_observed
+    hits = explained_by_kalpha2((*report.explained_observed, *left), range(len(report.explained_observed)), KAlpha2())
+    if not hits:
         return None
     return (
-        "2θ の間隔が一定でないため、説明できないピーク (unknown_phase) の判定は当てになりません。"
-        "等間隔に直して投入し直してください。"
+        f"説明できないピーク {len(left)} 本のうち {len(hits)} 本は Cu Kα2 の位置にあります。Kα2 を含むデータ"
+        "なら kalpha2={} を付けて投入し直してください。Kα2 除去済みなら未知相の疑いが残ります。"
     )
 
 

@@ -460,3 +460,26 @@ def test_extra_calculated_aggregates_sorted_unique():
 
     # 【結果検証】: 重複排除と昇順整列が両立
     assert report.extra_calculated == (25.0, 40.0, 60.0)  # 【確認内容】: 昇順・25.0 は 1 回のみ 🔵
+
+
+def test_weak_calculated_lines_explain_peaks_of_comparable_height():
+    from tsumugin.search.matcher import explained_by_weak_lines
+
+    observed = (Peak(30.0, 100.0), Peak(40.0, 6.0), Peak(50.0, 40.0))
+    weak = (Peak(40.05, 0.04), Peak(50.05, 0.04))
+    # 40 度は下限付近の同じ線。50 度は計算の 10 倍強く、同じ線では説明できない
+    assert explained_by_weak_lines(weak, observed, {0}) == {1}
+    # 1 本の計算線が 2 本の観測を説明しない
+    pair = (Peak(30.0, 100.0), Peak(40.0, 6.0), Peak(40.1, 6.0))
+    assert explained_by_weak_lines((Peak(40.0, 0.04),), pair, {0}) == {1}
+
+
+def test_kalpha2_explains_only_peaks_of_its_position_and_height():
+    from tsumugin.reference.kalpha import KAlpha2, add_kalpha2_satellites
+    from tsumugin.search.matcher import explained_by_kalpha2
+
+    parent = Peak(80.0, 100.0)
+    where = max(p.position for p in add_kalpha2_satellites((parent,)))
+    assert explained_by_kalpha2((parent, Peak(where, 55.0)), {0}, KAlpha2()) == {1}
+    assert explained_by_kalpha2((parent, Peak(where, 90.0)), {0}, KAlpha2()) == frozenset()
+    assert explained_by_kalpha2((parent, Peak(where + 0.2, 55.0)), {0}, KAlpha2()) == frozenset()

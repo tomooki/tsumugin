@@ -46,7 +46,7 @@ from ._session_spec import (
     checked_histograms,
     engine_notes,
     pattern_from_spec,
-    uneven_step_note,
+    kalpha2_note,
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
 from ..selection.engine import FinalSelectionEngine, detect_escalations
@@ -124,6 +124,7 @@ def submit_analysis(
     candidate_phase_sets: Sequence[Sequence[PhaseInstance | Mapping[str, object]]],
     *,
     histograms: Sequence[JointHistogram] = (),
+    kalpha2: Mapping[str, object] | None = None,
     reason: str = "",
 ) -> dict:
     """解析を投入し、候補相集合を順位付けする。結果は以後の session 系ツールが参照する。🔵 REQ-021/022/025
@@ -140,6 +141,9 @@ def submit_analysis(
       無いとエンジンは仮の構造で計算する (``warnings`` に載る)
     :param histograms: joint 検証用の ``JointHistogram`` (① を直接使うとき専用)。JSON では渡せない —
       複数ヒストグラムの同時精密化は ``auto_rietveld(histograms=[...])``
+    :param kalpha2: Kα2 を**含む**実験室 X 線データのとき ``{"intensity_ratio": 0.5, "wavelength_ratio":
+      λ2/λ1}`` (``{}`` なら Cu Kα の既定)。Kα2 の山を「説明できないピーク」に数えなくなる。使うのは
+      未知相の判定だけで、精密化は単一波長のまま。Kα2 除去済み・放射光・中性子のデータには渡さない
     :returns: ``mode`` / ``warnings`` / ``escalations`` / ``submission`` (session 内の投入番号) と、
       single は ``ranked[]``、joint は ``n_survivors`` / ``verified_ids``。2 回目以降の投入の仮説 id は
       ``s2-hyp-0000`` の形。不正な入力は
@@ -151,6 +155,7 @@ def submit_analysis(
         intensity,
         candidate_phase_sets,
         histograms=histograms,
+        kalpha2=kalpha2,
         reason=reason,
     )[0]
 
@@ -209,6 +214,7 @@ def _submit(
     candidate_phase_sets: Sequence[Sequence[PhaseInstance | Mapping[str, object]]],
     *,
     histograms: Sequence[JointHistogram] = (),
+    kalpha2: Mapping[str, object] | None = None,
     reason: str = "",
 ) -> tuple[dict, AnalysisSession]:
     """``submit_analysis`` の本体。応答と、結果を載せた次の session を返す。"""
@@ -216,6 +222,9 @@ def _submit(
         two_theta, intensity = pattern_from_spec(two_theta, intensity)
         candidate_phase_sets = candidate_sets_from_spec(candidate_phase_sets)
         histograms = checked_histograms(histograms)
+        kalpha2_config = kalpha2_from_spec(kalpha2)
+        if kalpha2_config is not None and histograms:
+            raise ValueError("kalpha2 は単一パターンの投入だけで使えます (histograms と併用できません)")
         empty = [i for i, phases in enumerate(candidate_phase_sets) if not phases]
         if empty and not histograms:
             # 相の無い仮説は母数が少ないぶん BIC で正解に勝ちうる
@@ -282,7 +291,7 @@ def _submit(
         )
         search_result = _with_id_prefix(
             HypothesisTreeSearch(session.backend, evidence=session.evidence).adopt_analysis(
-                analysis, two_theta, intensity
+                analysis, two_theta, intensity, kalpha2=kalpha2_config
             ),
             prefix,
         )
@@ -314,7 +323,7 @@ def _submit(
     notes = list(engine_notes(engine, candidate_phase_sets))
     for note in (
         background_note(engine, two_theta, intensity),
-        uneven_step_note(engine, two_theta),
+        kalpha2_note(session.backend, search_result.unmatched, given=kalpha2_config is not None),
     ):
         if note is not None:
             notes.append(note)
