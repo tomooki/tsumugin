@@ -319,7 +319,7 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         # 【占有率・Uiso + esd (Issue #200)】: 鍵は原子ラベル (CIF の並び順に依存しない)。esd の
         #   ``null`` は「この精密化では決まっていない」(解放していない・段が取り消された)。0.0 にしない。
         #   ⚠ 正の esd だけでは「決まった」と言えない — 上下限で止まった値も esd を持つ
-        #   (`clamped_parameters` / ``claims`` の provenance ``clamped`` を併せて見る)。
+        #   (GSAS は `clamped_parameters`、TOPAS は段の note の ``LIMIT_…`` に出る)。
         #   異方性の原子は Uiso を持たないので `atom_uiso` にキーが無い。両者は相関するので対で出す。
         "atom_occupancy": _atom_scalars(result.atom_occupancy),
         "atom_occupancy_esd": _atom_scalars(result.atom_occupancy_esd),

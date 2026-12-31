@@ -87,7 +87,10 @@ description: 粉末回折 (X線/中性子) の全自動 Rietveld 解析を閉ル
   `atom_occupancy` / `atom_uiso` と `atom_occupancy_esd` / `atom_uiso_esd` (`{相: {原子ラベル: 値}}`) を読む。
   `validity.checks` の文字列から逆算しない。**esd が `null` の値は精密化で決まっていない** (解放していない・
   段が取り消された) — 出発値のことがあるので精密化値として扱わない。**esd が正でも、上下限で止まった値**
-  (占有率 1.0 など) は精密化結果ではない: `claims` の `provenance` に `clamped` が無いことを確かめる。両者は相関するので必ず対で見る。
+  (占有率 0 / 1.0 など) は精密化結果ではない。GSAS は `claims` の `provenance` の `clamped`
+  (= `clamped_parameters`) で分かる。**TOPAS はどちらも埋まらない** — 値が境界と一致していないかを自分で見て、
+  段の `note` の `LIMIT_MIN_…` / `LIMIT_MAX_…` を確かめる。TOPAS で受理された段が 1 つも無いと 4 つとも空になる。
+  占有率と Uiso は相関するので必ず対で見る。
   異方性の原子は `atom_uiso` にキーが無い。報告に載せる値は上のとおり `publishable_values` から取る。
 - `determined` は**収束確認 (`multistart`) を回したときだけ**付く (全開始点が kσ 以内で一致した値)。
   `locally_stable` は**初期値プローブ (`initial_value_probe`) を回したときだけ**付く (最終状態から ±δ の
