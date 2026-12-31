@@ -35,7 +35,7 @@ description: 高温/時間 in situ 粉末回折の逐次 (parametric sequential)
 | `align_echem` | 計器 (電気化学突合) | BioLogic `.mpr` + フレーム時刻 (一定ケイデンス `offset_s`/`interval_s`/`n_frames` or 明示 `frame_epoch_s`) → per-frame の電位/状態 (rest/charge/discharge)。`alkali_budget` の `offset_s`/`interval_s` はここで XRD フレーム時刻と echem を同期して得る |
 | `alkali_budget` | 計器 (クーロメトリー, FR-318) | MPR + 活物質質量 + 式量 + x₀ → per-frame 総アルカリ量目標 x_total(t) の表 (`targets[]`)。出力を `sequential_rietveld`/`anchored_sequential` の `charge_constraint.targets` へそのまま渡す |
 | `export_brml_frames` | 入力 (Bruker `.brml`) | `.brml` + 出力ディレクトリ (+ 任意 `datalogger_csv`) → フレームごとの `.xy` と `frame_specs` (そのまま `frames` へ)・フレーム平均の電圧等・装置メタ情報 (`radius_mm`)。手順 1 |
-| `write_sequential_csv` | 出力 (FR-504 トラジェクトリ CSV) | `sequential_rietveld`/`anchored_sequential` の結果 dict + 出力パス → フレーム毎の CSV (frame_index/rwp/gof/相ごとの格子±esd・scale・**wt_frac±esd**)。手順 8 の報告を人間/他ツールへ渡す成果物として使う (`get_trajectory` は使わない — session.trajectory を埋める ② ツールが無く到達不能, Issue #116) |
+| `write_sequential_csv` | 出力 (FR-504 トラジェクトリ CSV) | `sequential_rietveld`/`anchored_sequential` の結果 dict + 出力パス → フレーム毎の CSV (frame_index/rwp/gof/相ごとの格子±esd・scale・**wt_frac±esd**、原子ごとの占有率±esd)。手順 8 の報告を人間/他ツールへ渡す成果物として使う (`get_trajectory` は使わない — session.trajectory を埋める ② ツールが無く到達不能, Issue #116) |
 
 閉ループ丸ごとは MCP に**無い**。回すのはあなた。
 
@@ -706,7 +706,7 @@ y 軸が Scale か wt% かで交差位置そのものが動く。**`phase_fracti
 CSV で成果物を残す/他ツールへ渡すときは `write_sequential_csv(result, path)` を使う
 (FR-504)。`result` は `sequential_rietveld`/`anchored_sequential` の戻り値をそのまま渡す。
 出す列は M9 が実際に持つ値のみ (フレーム共通列 + 相ごとの a/b/c/a_esd/b_esd/c_esd/
-scale/wt_frac/wt_frac_esd) + **`gpx_path`** (そのフレームの fit) — `scale` は Scale であって
+scale/wt_frac/wt_frac_esd + 原子ごとの占有率) + **`gpx_path`** (そのフレームの fit) — `scale` は Scale であって
 重量分率ではない (上表と同じ注意)。CSV を渡された人が数字を疑ったときに**その数字を出した
 精密化そのもの**へ辿れるようにするため、成果物パスを列に入れてある。
 `get_trajectory` は使わない: M2 逐次 simulate 系の出力アクセサで、`session.trajectory` を
@@ -749,7 +749,10 @@ scale/wt_frac/wt_frac_esd) + **`gpx_path`** (そのフレームの fit) — `sca
   付いていても精密化結果ではない。**`null` は「止まったか分からない」** (TOPAS は常に `null`) —
   値が境界 (占有率 0 / 1 など) と一致していないかを自分で確かめる。
 - 占有率と Uiso は相関するので必ず対で見る。異方性の原子は `atom_uiso` にキーが無い。
-- `refine_failed` / `inadmissible` のフレームの値は使わない。CSV (`write_sequential_csv`) には出ない。
+- `refine_failed` / `inadmissible` のフレームの値は使わない。
+- CSV (`write_sequential_csv`) には占有率が `<相>.<原子>.occ` / `.occ_esd` として末尾に出る。読み方は上と同じで、
+  `occ_esd` の空欄 = 決まっていない。`occ_clamped` 列は止まった占有率の名前 (空欄 = 無し、`unknown` = 分からない)。
+  `inadmissible` と Uiso は CSV に出ないので、フレームの dict で確かめる。
 
 #### `cell_esd` の 3 状態 — `0.0` と `null` は**意味が違う**
 
