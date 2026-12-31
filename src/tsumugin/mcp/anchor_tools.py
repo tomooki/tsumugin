@@ -243,7 +243,8 @@ def anchored_sequential(
     :param runner: **注入/テスト用** callable ((frame, phases, initial_cells)→AutoRietveldResult)。
         JSON 越しには渡せない。明示指定時は instrument より優先
     :returns: M9 と同型の系列結果 dict (frames/phase_names/appearances/warnings; per-frame に出版値
-        重量分率±esd を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
+        重量分率±esd と、占有率・Uiso ``atom_occupancy`` / ``atom_uiso`` (± ``_esd``)・
+        ``clamped_atom_params`` (null = 上下限で止まったか不明、TOPAS は常に null) を含む) + ``anchors`` (確定アンカー要約) + ``crossovers`` (区間選定の **total_bic**・
         ``bic_basis``・``delta_bic``・``equalized``・``admissibility``・``rejected``・
         ``unconverged_frames`` を含む経路要約) + ``ledger_verified``。spec 不正・未知相名・未知 config キーは
         ``{"error", "error_type"}`` (③ は LLM なので例外は回復不能)
