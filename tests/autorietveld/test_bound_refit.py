@@ -200,7 +200,7 @@ def test_an_aborted_retry_is_kept_only_if_it_lowered_chi2(
 def test_only_the_pinned_sizes_are_released_again():
     gpx = _Gpx()
     gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": [_SIZE, "0::A0"]}
-    eng._release_pinned_sizes(gpx, {_SIZE})
+    eng._release_frozen(gpx, {_SIZE})
     assert gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"] == ["0::A0"]
 
 
@@ -233,3 +233,50 @@ def test_a_stopped_length_has_no_esd_even_if_the_angles_give_one(monkeypatch, la
     esd, terms = eng._mark_clamped_lengths([_CellPhase(laue)], {"x": (0.0,) * 6}, {"0::A0"})
     assert {i for i in range(6) if esd["x"][i] is None} == expected
     assert terms == {f"0::A{i}" for i in expected}
+
+
+class _StoppedPhase:
+    def __init__(self, pid, name, refine=True):
+        self.id, self.name = pid, name
+        self.data = {"General": {"Cell": [refine, 9.9, 9.9, 9.9, 90.0, 90.0, 90.0, 970.3]}}
+
+
+_BEFORE = {i: [10.0, 10.0, 10.0, 90.0, 90.0, 90.0, 1000.0] for i in (0, 1)}
+
+
+@pytest.mark.parametrize(
+    ("flags", "refine_b", "restarted"),
+    [
+        ({"cell": True}, True, ["A", "B"]),
+        ({"cell": True, "cell_phases": ["B"]}, True, ["B"]),
+        ({"cell": True}, False, ["A"]),  # 格子を解放しない相を戻すと、直されない値だけが残る
+        ({"cell": False}, True, []),
+        ({"uiso": True}, True, []),
+    ],
+)
+def test_a_stopped_cell_restarts_only_where_the_stage_refines_it(flags, refine_b, restarted):
+    """#321: 箱の端で止まった格子は、後で格子を解放する段が止まる前の値からやり直す。"""
+    gpx, phases = _Gpx(), [_StoppedPhase(0, "A"), _StoppedPhase(1, "B", refine_b)]
+    gpx.frozen = ["0::A0", "1::A2", _SIZE, "1::AUiso:0"]
+    gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": list(gpx.frozen)}
+    stage = eng.RefinementStage("s", flags, "")
+    clamped = {"0::A0", "1::A2", _SIZE, "1::AUiso:0"}
+    released, names = eng._restart_stopped_cells(gpx, phases, stage, clamped, _BEFORE)
+    assert names == restarted
+    assert released == {v for v, n in (("0::A0", "A"), ("1::A2", "B")) if n in restarted}
+    for ph in phases:
+        assert (ph.data["General"]["Cell"][1:] == _BEFORE[ph.id]) == (ph.name in restarted)
+    left = gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"]
+    assert left == [v for v in gpx.frozen if v not in released]
+
+
+def test_a_cell_with_an_axis_frozen_for_another_reason_is_released_in_place():
+    """剪定・救済で凍結した軸は動かせない。格子を戻すと、その軸だけ黙って古い値になる。"""
+    gpx, ph = _Gpx(), _StoppedPhase(1, "B")
+    gpx.frozen = ["1::A2", "1::A1"]
+    gpx.data["Controls"]["data"]["parmFrozen"] = {"FrozenList": list(gpx.frozen)}
+    stage = eng.RefinementStage("s", {"cell": True}, "")
+    released, names = eng._restart_stopped_cells(gpx, [ph], stage, {"1::A2"}, _BEFORE)
+    assert (released, names) == ({"1::A2"}, ["B"])
+    assert ph.data["General"]["Cell"][1:4] == [9.9, 9.9, 9.9]
+    assert gpx.data["Controls"]["data"]["parmFrozen"]["FrozenList"] == ["1::A1"]

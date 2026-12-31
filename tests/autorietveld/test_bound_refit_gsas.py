@@ -208,3 +208,115 @@ def test_a_size_pruned_after_its_release_is_not_released_again(tmp_path, monkeyp
     assert varied == [False, False, True, True, False]
     assert not any(r.reverted for r in result.stage_results)
     assert size in result.frozen_parameters and size not in result.clamped_parameters
+
+
+def test_a_minority_cell_stopped_in_an_early_stage_does_not_stay_at_the_edge(tmp_path):
+    """#321: 少数相 (5 wt%) の格子は、幅が未熟な cell 段で主相のピークへ走って箱の端に当たる。
+
+    修正前の実測: 後の 2 段は格子を解放しても動かず revert され、7.049 Å・Rwp 10.3% で終わる。
+    凍結を解くだけだと反対側の端 (7.191 Å・10.1%) へ走る。止まる前の値から始めると真値に着く。
+    """
+    from tsumugin.autorietveld.engine import run_auto_rietveld
+    from tsumugin.prereg_eval.synth_gsas import SimPhase, simulate_pattern
+    from tsumugin.store import Ledger
+
+    for name, a in (("tA", 7.0), ("tB", 7.11), ("A", 7.02), ("B", 7.12)):
+        (tmp_path / f"{name}.cif").write_text(_CIF.format(a=a), encoding="utf-8")
+    sim = simulate_pattern(
+        [SimPhase(str(tmp_path / "tA.cif"), "A", 0.95), SimPhase(str(tmp_path / "tB.cif"), "B", 0.05)],
+        instrument="sync_ds", out_dir=str(tmp_path), stem="p", max_counts=1e4, seed=1,
+    )
+    hist = HistogramSpec(
+        data_path=sim.xye_path, instrument_path=sim.instprm_path,
+        radiation=Radiation.XRAY_SYNCHROTRON, geometry=Geometry.DEBYE_SCHERRER,
+        data_format="XYE", two_theta_limits=(4.0, 45.0),
+    )
+    both = {"cell": True, "size_strain": True}
+    ledger = Ledger()
+    result = run_auto_rietveld(
+        [hist], [PhaseSpec(str(tmp_path / f"{n}.cif"), n, format_hint="CIF") for n in "AB"],
+        recipe=(
+            _BG, RefinementStage("fractions", {"phase_fraction_sum": True}, ""), _CELL,
+            RefinementStage("open", {**both, "phase_fraction_sum": True}, ""),
+            RefinementStage("open again", both, ""),
+        ),
+        stability=StabilityOptions(bound_cell=0.01), max_cyc=8, ledger=ledger,
+        keep_gpx=str(tmp_path / "final.gpx"), blas_threads=1,
+    )
+    by_label = {r.label: r for r in result.stage_results}
+    assert "bound_hits" in by_label["cell"].note and not by_label["cell"].reverted
+    assert "cell_restarted=1" in by_label["open"].note and not by_label["open"].reverted
+    restart = [e.payload for e in ledger.entries if e.kind == "m7_stage_cell_restart"]
+    assert [(p["stage"], p["phases"]) for p in restart] == [("open", ["B"])]
+    assert result.refined_cells["B"][0] == pytest.approx(7.11, abs=0.005)
+    assert result.final_rwp < 8.0
+    assert not [v for v in result.clamped_parameters if "::A" in v]
+    assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
+
+
+def test_a_cell_that_stops_again_is_reported_again_and_not_left_unfrozen(tmp_path):
+    # 母数を足して段の Rwp を確実に下げる。格子だけだと同じ解へ戻り、採否が丸めの揺れで決まる
+    again = RefinementStage("cell again", {"cell": True, "size_strain": True}, "")
+    result, _ = _run(tmp_path, 6.98, (_BG, _CELL, again), StabilityOptions(bound_cell=0.002))
+    note = result.stage_results[-1].note
+    assert "cell_restarted=1" in note and "bound_hits=1" in note
+    assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
+    assert result.stage_results[-1].rwp < result.stage_results[-2].rwp - 0.1
+    assert {"0::A0", "0::A1"} <= set(result.clamped_parameters)
+
+
+def test_a_cell_that_left_the_edge_restarts_from_where_it_was_before_the_next_stop(tmp_path, monkeypatch):
+    from tsumugin.autorietveld import engine as eng
+
+    starts, refine = [], eng._refine_once
+
+    def refine_and_stop_the_cell_twice(gpx, dlg=None, clamps=None, **kw):
+        starts.append(gpx.phases()[0].data["General"]["Cell"][1])
+        refine(gpx, dlg, clamps, **kw)
+        if len(starts) in (2, 4):  # 1 回目と 3 回目の cell 段で止まったことにする
+            gpx.set_Frozen("0::A0", mode="add")
+            clamps.bound_raw["0::A0"] = 0.0
+
+    monkeypatch.setattr(eng, "_refine_once", refine_and_stop_the_cell_twice)
+    # 段ごとに母数を足して、収束済みの状態の丸めの揺れで revert されないようにする
+    extra = ({}, {}, {"size_strain": True}, {"uiso": True})
+    stages = tuple(RefinementStage(f"cell {i}", {"cell": True, **f}, "") for i, f in enumerate(extra))
+    result, _ = _run(tmp_path, 6.999, (_BG, *stages), None)
+    assert not any(r.reverted for r in result.stage_results[:4])  # 止まった段は受理されている
+    assert starts[2] == pytest.approx(6.999, abs=1e-6)  # 1 回目に止まる前
+    assert starts[4] == pytest.approx(starts[3], abs=1e-9)  # 2 回目に止まる前 (精密化済みの値)
+    assert starts[3] == pytest.approx(7.0, abs=5e-4)
+
+
+def test_a_failed_cell_restart_does_not_lose_the_rest_of_the_stage(tmp_path, monkeypatch):
+    """やり直しで段が revert されたら、格子を端に置いたまま同じ段を回し直す。"""
+    from tsumugin.autorietveld import engine as eng
+
+    restart, refine, fail = eng._restart_stopped_cells, eng._refine_once, []
+
+    def restart_and_fail(*args):
+        out = restart(*args)
+        fail.extend(out[1])
+        return out
+
+    def refine_or_fail(gpx, dlg=None, clamps=None, **kw):
+        if fail:
+            fail.clear()
+            raise eng.RefinementFailedError("restart went wrong")
+        refine(gpx, dlg, clamps, **kw)
+
+    monkeypatch.setattr(eng, "_restart_stopped_cells", restart_and_fail)
+    monkeypatch.setattr(eng, "_refine_once", refine_or_fail)
+    both = RefinementStage("cell+size", {"cell": True, "size_strain": True}, "")
+    result, ledger = _run(tmp_path, 6.98, (_BG, _CELL, both), StabilityOptions(bound_cell=0.002))
+    assert [r.label for r in result.stage_results] == ["bg", "cell", "cell+size"]
+    before, last = result.stage_results[-2:]
+    assert not last.reverted and "cell_restart_reverted" in last.note
+    assert last.rwp < before.rwp - 0.1
+    assert result.refined_cells["x"][0] == pytest.approx(6.98 * 1.002, abs=1e-6)
+    assert {"0::A0", "0::A1"} <= set(result.clamped_parameters)
+    restarts = [e.payload for e in ledger.entries if e.kind == "m7_stage_cell_restart"]
+    assert [(p["reverted"], p["revert_reason"], p["trial_rwp"]) for p in restarts] == [
+        (True, "error", None)
+    ]
+    assert _saved_state_rwp(result.gpx_path, tmp_path) == pytest.approx(result.final_rwp, abs=0.01)
