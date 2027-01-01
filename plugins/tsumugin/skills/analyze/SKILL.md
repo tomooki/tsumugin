@@ -557,11 +557,18 @@ Rwp 停滞→構造/空間群を確認 (ReviseStructure 候補)、占有率発�
 |---|---|
 | X 線 (実験室/放射光) の残差が高止まり (CaTeO3 型: U,V,W だけでは形状に合わない) | `{"profile_lorentzian": true}` |
 | TOF 中性子/放射光の残差が高止まり (XND T4 型) | `{"tof_profile": true}` |
-| 選択配向が疑われる系統的 obs>calc | `{"preferred_orientation": 4}` (SH order) |
+| 選択配向が疑われる系統的 obs>calc | `{"preferred_orientation": 4}` (球面調和の次数。下の注意) |
 | 試料吸収が強い (透過配置の弱吸収試料) | `{"absorption": true}` |
 | サイズ/微小歪みの型を変える (異方) | `{"size_strain": "uniaxial"}` / `"generalized"` (X 線限定・**GSAS 経路のみ** — TOPAS は等方だけ) |
 | 出発格子が実際と 2〜3% ずれているかもしれない (TOPAS の既定は対応済み。自分で段を書くとき) | `{"restrict_d_min": 1.34, …}` (**TOPAS 経路のみ**) |
 | 原子別の ADP が負・発散する | `{"uiso": "shared"}` (**TOPAS 経路のみ**) |
+
+**`preferred_orientation` の値**: `true` (= 4) か 2 以上の偶数 = 球面調和の次数。変数の数は次数と対称性で
+決まり、低対称ほど多い (増えた `n_params` に見合う改善かを見る)。対称性によっては解く係数が無い次数があり
+(立方晶の 2 次)、GSAS 経路ではその段が相の名前付きで失敗する — 次数を上げるか
+`preferred_orientation_phases` でその相を外す。`1` は March–Dollase (GSAS 経路のみ・軸は [001] 固定) で、
+立方晶の配向には使わない。ほかの値は精密化の前に拒否される。**#188 の修正前の GSAS 経路は、どの次数を
+指定しても March–Dollase だった** — 以前の選択配向の結果は回し直す。
 
 **追加段階も revert ガードが効く** — 悪化すれば当該段階だけ棄却され、他段階には影響しない
 (既定レシピと同じ安全網)。まず 1 段だけ足して試し、`stages[*].reverted` で効いたか確認する。
