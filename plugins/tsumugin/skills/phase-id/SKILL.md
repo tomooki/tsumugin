@@ -90,6 +90,12 @@ DFT (MP) 由来構造は格子が軸別にずれることがあり、精密化�
 `identify_and_add_phase` を手で呼ぶときは**現行相を `known_phases` に渡す** — 渡さないと
 補正が入らず (`prealign_basis="skipped"`)、DFT 格子のままの CIF が返る。
 
+### TopasAId の規則との対応
+
+ユーザーが指数付け・ピークフィット・相の検索の手順や TopasAId の規則 (FI・IN・SM) を挙げたとき、または同定した相を足すか
+落とすかの基準で迷ったときは、[TopasAId の規則と Tsumugin の対応表](../../references/topasaid-rules-map.md) を読む
+(基準は R61〜R68 と SM の節)。Tsumugin に無い機能 (指数付けなど) がそこで分かる。原文と食い違えば対応表が優先。
+
 ## 権限境界
 
 | 判断 | 決定論コア (自律) | ③ (あなた/ユーザー) |

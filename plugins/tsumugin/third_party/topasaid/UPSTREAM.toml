@@ -1,0 +1,60 @@
+# TopasAId から同梱した文書の出所と変更点。tests/test_plugin_topasaid.py が検査する。
+# changes は全置換 (count = 置換した数)。header を外し、changes を逆順に戻すと上流のファイルになる。
+repository = "https://github.com/johnsoevans/topasaid"
+commit = "e28dcffd23e526aec8b8347594ff261bf9895ef4"
+commit_date = 2026-12-22
+license = "MIT"
+
+[[files]]
+path = "LICENSE"
+source = "LICENSE"
+sha256_upstream = "adf379919dd5946d5680ba88ff46c251af2744d50e9076f7a95e2e0a44b3a9e9"
+sha256_vendored = "adf379919dd5946d5680ba88ff46c251af2744d50e9076f7a95e2e0a44b3a9e9"
+
+[[files]]
+path = "NOTICE"
+source = "NOTICE"
+sha256_upstream = "28dda7e09f2d878b2d92325002c8d5cb48073851a39ae5d8bebf379b936957f9"
+sha256_vendored = "28dda7e09f2d878b2d92325002c8d5cb48073851a39ae5d8bebf379b936957f9"
+
+[[files]]
+path = "references/27-rietveld-workflow-conventions.md"
+source = "topas-inp-writer/references/27-rietveld-workflow-conventions.md"
+sha256_upstream = "260324170967582773fb8dd4763c609134c54e82b57c46ac6743f04a2098518f"
+sha256_vendored = "f57072af6aedef3c0cc802efaa23fd690a13272e6730e6cd3aa9366428c53204"
+header = "> **Note added by Tsumugin** (not part of the original). Copied from TopasAId (MIT License, see\n> `../LICENSE` and `../NOTICE`) at commit e28dcffd23e526aec8b8347594ff261bf9895ef4. All edits are listed in\n> `../UPSTREAM.toml`.\n>\n> - Where this text and `../../../references/topasaid-rules-map.md` disagree, follow the map.\n>   With Tsumugin, never write or edit an `.inp` by hand: use only its JSON MCP tools.\n> - `TOPASAID_DIR/` stands for a separate TopasAId installation of the user's. Nothing under it, and none of\n>   the scripts, macros and settings files named here, is bundled with Tsumugin.\n\n"
+changes = [
+    { old = "SKILL.md", new = "TOPASAID_DIR/topas-inp-writer/SKILL.md", count = 3 },
+    { old = "references/*.md", new = "TOPASAID_DIR/topas-inp-writer/references/*.md", count = 1 },
+    { old = "references/01-", new = "TOPASAID_DIR/topas-inp-writer/references/01-", count = 1 },
+    { old = "references/04-", new = "TOPASAID_DIR/topas-inp-writer/references/04-", count = 3 },
+    { old = "references/11-", new = "TOPASAID_DIR/topas-inp-writer/references/11-", count = 1 },
+    { old = "references/34-", new = "TOPASAID_DIR/topas-inp-writer/references/34-", count = 1 },
+    { old = "scripts/", new = "TOPASAID_DIR/topas-inp-writer/scripts/", count = 8 },
+    { old = "example_inp_files", new = "TOPASAID_DIR/topas-inp-writer/example_inp_files", count = 8 },
+    { old = "test_examples", new = "TOPASAID_DIR/topas-inp-writer/test_examples", count = 2 },
+    { old = "version.txt", new = "TOPASAID_DIR/topas-inp-writer/version.txt", count = 1 },
+]
+
+[[files]]
+path = "references/29-indexing-workflow-conventions.md"
+source = "topas-inp-writer/references/29-indexing-workflow-conventions.md"
+sha256_upstream = "611c26d6ac74f5df08ceda1b6109a6164df3a00579a4568dd017eb0686318f20"
+sha256_vendored = "1c673b4118182511dce53db142f1da6be1820fdd82a936b1abf5f5f9b0b86d91"
+header = "> **Note added by Tsumugin** (not part of the original). Copied from TopasAId (MIT License, see\n> `../LICENSE` and `../NOTICE`) at commit e28dcffd23e526aec8b8347594ff261bf9895ef4. All edits are listed in\n> `../UPSTREAM.toml`.\n>\n> - Where this text and `../../../references/topasaid-rules-map.md` disagree, follow the map.\n>   With Tsumugin, never write or edit an `.inp` by hand: use only its JSON MCP tools.\n> - `TOPASAID_DIR/` stands for a separate TopasAId installation of the user's. Nothing under it, and none of\n>   the scripts, macros and settings files named here, is bundled with Tsumugin.\n\n"
+changes = [
+    { old = "SKILL.md", new = "TOPASAID_DIR/topas-inp-writer/SKILL.md", count = 1 },
+    { old = "references/14-", new = "TOPASAID_DIR/topas-inp-writer/references/14-", count = 2 },
+    { old = "scripts/", new = "TOPASAID_DIR/topas-inp-writer/scripts/", count = 7 },
+    { old = "example_inp_files", new = "TOPASAID_DIR/topas-inp-writer/example_inp_files", count = 3 },
+]
+
+[[files]]
+path = "references/search-match-conventions.md"
+source = "topas-search-match/references/search-match-conventions.md"
+sha256_upstream = "25af23a528a3a8fdbb22886ab25be8cbed6e393b1042c1abd6fb24d732f9d13e"
+sha256_vendored = "a958bb6ed91f30e110eb142fbdd1844f7456abfe8ab99340fc52c397e436809f"
+header = "> **Note added by Tsumugin** (not part of the original). Copied from TopasAId (MIT License, see\n> `../LICENSE` and `../NOTICE`) at commit e28dcffd23e526aec8b8347594ff261bf9895ef4. All edits are listed in\n> `../UPSTREAM.toml`.\n>\n> - Where this text and `../../../references/topasaid-rules-map.md` disagree, follow the map.\n>   With Tsumugin, never write or edit an `.inp` by hand: use only its JSON MCP tools.\n> - `TOPASAID_DIR/` stands for a separate TopasAId installation of the user's. Nothing under it, and none of\n>   the scripts, macros and settings files named here, is bundled with Tsumugin.\n> - The Thresholds table is read by TopasAId's own scripts. Tsumugin does not read it; its thresholds are\n>   in the map.\n\n"
+changes = [
+    { old = "SKILL.md", new = "TOPASAID_DIR/topas-search-match/SKILL.md", count = 1 },
+]
