@@ -166,13 +166,12 @@ def background_note(
     """
     if engine == "topas":
         return None
-    from ..reference.background import estimate_snip_background
+    from ..reference.background import estimate_snip_background, snip_window
 
     total = float(intensity.sum())
     if total <= 0:
         return None
-    window = min(max(50, round(2.5 / float(np.median(np.diff(two_theta))))), 1000)
-    share = float(estimate_snip_background(intensity, max_window=window).sum()) / total
+    share = float(estimate_snip_background(intensity, max_window=snip_window(two_theta)).sum()) / total
     # 背景の無いパターンでも、線の裾の重なりで 0.15 程度になる
     if share <= 0.3:
         return None

@@ -53,6 +53,7 @@ class SimulatedBackend:
 
     name = "simulated"
     fits_background = True
+    scale_floor = 1e-8  # _set がスケールを止める値
 
     def __init__(
         self,
@@ -176,7 +177,7 @@ class SimulatedBackend:
         phase = phases[idx]
         phases_list = list(phases)
         if key == "scale":
-            phases_list[idx] = phase.with_updates(scale=max(value, 1e-8))
+            phases_list[idx] = phase.with_updates(scale=max(value, self.scale_floor))
         elif key == "wt_frac":
             phases_list[idx] = phase.with_updates(wt_frac=max(value, 0.0))
         elif key.startswith("lattice."):

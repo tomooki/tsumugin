@@ -247,6 +247,7 @@ class FinalSelectionEngine:
         by: Literal["agent", "human"],
         frame_index: int | None = None,
         submission: int | None = None,
+        details: Mapping[EscalationReason, str] = MappingProxyType({}),
     ) -> Hypothesis:
         """【機能概要】: 指定仮説を明示的に accept し accepted 化した新 Hypothesis を返す。
 
@@ -283,6 +284,7 @@ class FinalSelectionEngine:
             hypothesis_id=hypothesis_id,
             frame_index=frame_index,
             submission=submission,
+            details=details,
         )
         return self._register_accept(hyp, by=by, rationale=rationale)
 

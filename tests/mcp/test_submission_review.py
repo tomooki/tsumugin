@@ -143,12 +143,50 @@ def test_short_patterns_are_not_given_a_background_by_default():
 
 
 def test_a_vanished_phase_does_not_win_by_having_fewer_parameters():
-    # 弱い信号では、相が消えて格子の段が取り消された仮説が母数の差で勝っていた
+    # 弱い信号では、相が消えて格子を解放しない仮説が母数の差で勝っていた
     y = SimulatedBackend().simulate([_inst(4.0)], GRID)
-    out, after = _submit(build_session("simulated"), y, [[_p(4.4, "B")], [_p(4.005, "A")]])
+    out, after = _submit(build_session("simulated"), y, [[_p(4.8, "B")], [_p(4.005, "A")]])
     assert out["ranked"][0]["id"] == "hyp-0001"
-    assert after.search_result.hypotheses["hyp-0000"].phases[0].scale < 1e-7
     assert any("スケールが 0" in w and "hyp-0000 (B)" in w for w in out["warnings"])
+
+
+@pytest.mark.parametrize("background", [np.zeros_like(GRID), SLOPE])
+def test_correct_phase_survives_a_cell_that_starts_a_line_width_off(background):
+    # 背景を一緒に合わせると、ずれた相のスケールが 0 に落ちて格子が寄らなくなる
+    y = _counts(4.0, background=background)
+    out, after = _submit(build_session("simulated"), y, [[_p(4.05, "A")], [_p(4.4, "B")]])
+    best = after.search_result.ranked[0].hypothesis
+    assert best.phases[0].phase_ref == "A" and best.phases[0].lattice.a == pytest.approx(4.0, abs=2e-3)
+    assert "all_high_r" not in out["escalations"]
+
+
+def test_an_absent_phase_does_not_freeze_the_cells_of_the_others():
+    y = _counts(4.0, 5.3)
+    sets = [[_p(4.01, "A"), _p(5.31, "C"), _p(4.6, "B")], [_p(4.01, "A"), _p(5.31, "C")]]
+    out, after = _submit(build_session("simulated"), y, sets)
+    three, two = (after.search_result.hypotheses[f"hyp-000{i}"] for i in (0, 1))
+    assert three.metrics.rwp == pytest.approx(two.metrics.rwp, rel=0.02)
+    assert out["ranked"][0]["id"] == "hyp-0001"
+
+
+def test_small_scales_are_not_called_vanished():
+    from tsumugin.backends.base import vanished_phases
+
+    engine = SimulatedBackend()
+    assert vanished_phases(engine, [_inst(4.0, scale=3e-8), _inst(4.0, scale=1e-8)]) == (1,)
+    assert vanished_phases(_NoBackground(), [_inst(4.0, scale=0.0)]) == ()
+
+
+def test_export_says_the_background_is_not_included(monkeypatch, tmp_path):
+    from tsumugin.mcp import tools
+
+    monkeypatch.setattr(tools, "_export_gpx", lambda path, *a, **kw: str(path))
+    for terms, said in ((None, True), (0, False)):
+        _, after = _submit(
+            build_session("simulated"), _counts(4.0), [[_p(4.0, "A")]], background_terms=terms
+        )
+        out = tools.export_gpx(after, str(tmp_path / "x.gpx"), "hyp-0000")
+        assert any("背景" in w for w in out["warnings"]) is said
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +217,22 @@ def test_accepting_the_queued_hypothesis_does_not_notify_twice():
     accept_hypothesis(after, "hyp-0001", by="human")
     items = list_review_queue(after)["items"]
     assert [it["hypothesis_id"] for it in items] == ["hyp-0000", "hyp-0001"]
+    assert "採択 hyp-0001 (B" in items[1]["detail"] and "最有力 hyp-0000 (A" in items[1]["detail"]
+
+
+def test_guard_item_names_the_hypothesis_that_was_stopped():
+    from tsumugin.mcp.tools import _review_details
+
+    _, after = _submit(build_session("simulated"), _counts(4.0), [[_p(4.0, "A")]])
+    result = after.search_result
+    report = result.final_reports["hyp-0000"]
+    stuck = dataclasses.replace(
+        report,
+        escalated=True,
+        stage_outcomes=(dataclasses.replace(report.stage_outcomes[1], retries=2),),
+    )
+    result = dataclasses.replace(result, final_reports={"hyp-0000": report, "hyp-0009": stuck})
+    assert "hyp-0009 (lattice_zero)" in _review_details(result, 1, [])["guard_escalated"]
 
 
 def test_queue_tells_submissions_apart():
@@ -234,11 +288,17 @@ def test_real_engine_fits_the_background_of_measured_data():
 
     x, y = load_xrdml(_DATA / "NB-LM01MO_030.XRDML")
     sets = [[phase("alpha_CaTeO3_H2O")]]
-    fitted = submit_analysis(build_session("gsasii"), x, y, sets, kalpha2={})
+    pair = [*sets[0], phase("delta_CaTeO3")]
+    fitted, after = SESSION_TRANSITIONS["submit_analysis"](
+        build_session("gsasii"), x, y, [*sets, pair], kalpha2={}
+    )
     plain = submit_analysis(build_session("gsasii"), x, y, sets, kalpha2={}, background_terms=0)
     # 低温側の単相フレーム。正しい相なのに、背景を合わせないと必ず all_high_r が立っていた
     assert plain["ranked"][0]["rwp"] > 50.0 and "all_high_r" in plain["escalations"]
     assert fitted["ranked"][0]["rwp"] < 25.0 and "all_high_r" not in fitted["escalations"]
+    # 無い相を足すと格子の段が取り消される。そのぶん母数を少なく数えて、2 相の方を選んでいた
+    one, two = (after.search_result.hypotheses[f"hyp-000{i}"].metrics for i in (0, 1))
+    assert fitted["ranked"][0]["id"] == "hyp-0000" and two.n_params > one.n_params
 
 
 @pytest.mark.gsas

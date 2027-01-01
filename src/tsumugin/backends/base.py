@@ -186,6 +186,18 @@ def require_background_support(backend: object, background_terms: int) -> None:
         )
 
 
+def vanished_phases(backend: object, phases: Iterable[PhaseInstance]) -> tuple[int, ...]:
+    """スケールがエンジンの下限まで下がった相の位置。
+
+    スケールの大きさは強度の単位と構造で変わるので、小さい値ではなく下限そのものかで見る。下限を公開しない
+    エンジンでは空。
+    """
+    floor = getattr(backend, "scale_floor", None)
+    if floor is None:
+        return ()
+    return tuple(i for i, p in enumerate(phases) if p.scale <= 1.01 * float(floor))
+
+
 def default_weights(intensity: np.ndarray) -> np.ndarray:
     """``RefinementModel.weights`` が未指定のときの統計重み ``w = 1/max(y, 1)``。
 

@@ -24,7 +24,7 @@ from typing import Callable, Literal, Mapping, Sequence
 import numpy as np
 
 from .._json import finite_or_none
-from ..backends.base import RefinementBackend, merge_warnings
+from ..backends.base import RefinementBackend, merge_warnings, vanished_phases
 from ..errors import GSASUnavailableError, MEMUnavailableError
 from ..evidence.base import EvidenceBackend
 from ..evidence.ic import BICBackend
@@ -34,7 +34,7 @@ from ..joint.model import JointHistogram
 from ..joint.verification import JointVerificationResult, verify_survivors
 from ..model import Hypothesis, PhaseInstance
 from ..model.project import Project
-from ..pipeline import analyze_single_pattern, vanished_phases
+from ..pipeline import analyze_single_pattern
 from ..refinement.staged import RefinementReport
 from ..reference.engine import identify_phases as _identify_phases
 from ..reference.mixture import identify_phase_mixtures as _identify_phase_mixtures
@@ -123,6 +123,7 @@ class AnalysisSession:
     reference_provider: ReferenceProvider | None = None
     # search_result が何回目の投入のものか。採択のとき、投入時に積んだ確認事項と突き合わせる
     submission: int | None = None
+    background_terms: int = 0  # その投入の順位付けで合わせた背景の項数
 
 
 def submit_analysis(
@@ -222,9 +223,12 @@ def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
 
 
 def _review_details(
-    result: SearchResult, submission: int, failed: Sequence[str]
+    result: SearchResult, submission: int, failed: Sequence[str], *, accepted: str | None = None
 ) -> dict[EscalationReason, str]:
-    """確認待ちの一覧だけを読む人に、何を確かめるかが分かる説明を理由ごとに作る。"""
+    """確認待ちの一覧だけを読む人に、何を確かめるかが分かる説明を理由ごとに作る。
+
+    ``accepted`` は、確認事項が付くのが最有力ではなく採択した仮説のときの id。
+    """
     if not result.ranked:
         return {}
 
@@ -235,6 +239,13 @@ def _review_details(
         return f"{hypothesis.id} ({phases}、{fit})"
 
     head = f"投入 {submission}、最有力 {label(result.ranked[0].hypothesis)}。"
+    if accepted is not None:
+        head = f"投入 {submission}、採択 {label(result.hypotheses[accepted])}、" + head.split("、", 1)[1]
+    undone = "、".join(
+        f"{hid} ({', '.join(o.stage for o in rep.stage_outcomes if o.retries)})"
+        for hid, rep in result.final_reports.items()
+        if rep.escalated
+    )
     positions = [round(p.position, 2) for p in result.unmatched.unmatched_observed]
     more = " ほか" if len(positions) > 5 else ""
     details: dict[EscalationReason, str] = {
@@ -245,7 +256,7 @@ def _review_details(
             if positions
             else "説明できないピークは挙がっていませんが、どの仮説も Rwp が大きいか、ピークを調べられていません。"
         ),
-        "guard_escalated": head + "精密化の段が繰り返し取り消されました。",
+        "guard_escalated": head + f"段の精密化が繰り返し取り消された仮説: {undone}。",
     }
     if len(result.ranked) >= 2:
         details["close_competitor"] = head + f"僅差の仮説 {label(result.ranked[1].hypothesis)}。"
@@ -400,15 +411,16 @@ def _submit(
             f"仮説 {failed} は精密化に失敗しました。他の仮説の確率は、これらと比べた結果ではありません。"
         )
     vanished = {
-        hid: gone
+        hid: [h.phases[i].phase_ref for i in gone]
         for hid, h in search_result.hypotheses.items()
-        if hid not in failed and (gone := vanished_phases(h.phases))
+        if hid not in failed and (gone := vanished_phases(session.backend, h.phases))
     }
     if vanished:
         listed = "、".join(f"{hid} ({', '.join(gone)})" for hid, gone in vanished.items())
         notes.append(
-            f"次の仮説は、括弧内の相のスケールが 0 まで下がりました: {listed}。その相はデータに現れて"
-            "おらず、残りの相と背景だけの当てはまりです。"
+            f"次の仮説は、括弧内の相のスケールが 0 まで下がりました: {listed}。その相がデータに"
+            "無いか、初期の格子が実際と離れすぎています。残りの相と背景だけの当てはまりで、"
+            "その相の格子 (lattice_zero) は動かしていません。"
         )
     held = {hid: stages for hid, stages in held.items() if stages and hid not in failed}
     if held:
@@ -454,6 +466,7 @@ def _submit(
     return response, replace(
         session,
         submission=submission,
+        background_terms=n_background,
         search_result=search_result,
         two_theta=two_theta,
         intensity=intensity,
@@ -655,7 +668,24 @@ def accept_hypothesis(
     # 【委譲】: FinalSelectionEngine.accept が mode を同一適用し accepted 化を記録する 🔵 REQ-023
     #   (Issue #125: accept 内部でエスカレーション成立時 queue へも通知される)
     accepted = session.selection.accept(
-        session.search_result, hypothesis_id, by=by, submission=session.submission
+        session.search_result,
+        hypothesis_id,
+        by=by,
+        submission=session.submission,
+        details=(
+            {}
+            if session.submission is None
+            else _review_details(
+                session.search_result,
+                session.submission,
+                [
+                    hid
+                    for hid in session.search_result.hypotheses
+                    if _failed(hid, session.search_result, session.verification)
+                ],
+                accepted=hypothesis_id,
+            )
+        ),
     )
     # 【理由付き記録】: MCP 経由の accept を追記する (selection 側 selection_accept と二重記録) 🔵 REQ-025
     session.ledger.append(
@@ -772,6 +802,14 @@ def export_gpx(
         "path": out_path,
         "hypothesis_id": hypothesis_id,
         "wavelength": finite_or_none(wavelength),
+        "warnings": (
+            [
+                "順位付けで合わせた背景は .gpx に入っていません。開いたら背景を解放して精密化してください"
+                " (そのままの Rwp は一覧の値より大きくなります)。"
+            ]
+            if session.background_terms
+            else []
+        ),
     }
 
 

@@ -6,49 +6,68 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Mapping, Sequence
 
 import numpy as np
 
-from .backends.base import RefinementBackend, merge_warnings
+from .backends.base import (
+    RefinementBackend,
+    RefinementModel,
+    WarningCollector,
+    default_weights,
+    merge_warnings,
+    param_name,
+)
 from .backends.simulated import SimulatedBackend
 from .evidence.base import EvidenceBackend
 from .evidence.ic import BICBackend
 from .evidence.ranking import RankedHypothesis, rank
 from .model import Hypothesis, PhaseInstance
+from .reference.background import estimate_snip_background, snip_window
+from .refinement.guardrails import check_guards
 from .refinement.staged import RefinementReport, StagedRefinementEngine
 from .store.ledger import Ledger
 from .store.snapshot import SnapshotStore
 
 
-_VANISHED_SCALE = 1e-7  # エンジンがスケールを止める下限 (GSAS-II 1e-12、simulated 1e-8) より少し上
+def _aligned_start(
+    phases: tuple[PhaseInstance, ...],
+    two_theta: np.ndarray,
+    intensity: np.ndarray,
+    weights: np.ndarray | None,
+    backend: RefinementBackend,
+    background_terms: int,
+    collector: WarningCollector,
+) -> tuple[tuple[PhaseInstance, ...], int]:
+    """背景と一緒に合わせ始める格子を、渡された格子と、背景を引いた強度で寄せた格子から選ぶ。
 
+    格子が線幅ほどずれた相は、背景を一緒に合わせるとスケールが 0 へ落ち、格子を動かす手がかりも失う。背景を
+    引いた強度なら線の裾の重なりでスケールが残り、格子が寄る。推定した背景は正確でないので格子を寄せる
+    ためだけに使い、どちらから始めるかは元の強度と背景つきの計算で決める。
 
-def vanished_phases(phases: Sequence[PhaseInstance]) -> tuple[str, ...]:
-    """スケールが下限まで下がった (データに現れていない) 相の名前。"""
-    return tuple(p.phase_ref for p in phases if p.scale <= _VANISHED_SCALE)
-
-
-def _count_vanished_parameters(
-    reports: Mapping[str, RefinementReport],
-) -> dict[str, RefinementReport]:
-    """相が消えた仮説の母数を、同じ相数以下の仮説の最大に揃える。
-
-    スケールが 0 の相は格子を決められず、格子の段が取り消されて母数が減る。そのまま比べると、背景だけで
-    説明した仮説が、母数の差だけで正しい相に BIC で勝つことがある。
+    2 つ目の返り値は、スケール・格子・背景をすべて合わせたときの母数。
     """
-    out = dict(reports)
-    for hid, report in reports.items():
-        if not vanished_phases(report.final_phases):
-            continue
-        n_params = max(
-            r.metrics.n_params
-            for r in reports.values()
-            if len(r.final_phases) <= len(report.final_phases)
-        )
-        out[hid] = replace(report, metrics=replace(report.metrics, n_params=n_params))
-    return out
+    window = snip_window(two_theta)
+    peaks = intensity - estimate_snip_background(intensity, max_window=window)
+    raw_weights = default_weights(intensity) if weights is None else weights
+    n = len(phases)
+    scale = frozenset(param_name(i, "scale") for i in range(n))
+    cell = frozenset(param_name(i, f"lattice.{axis}") for i in range(n) for axis in "abc")
+
+    def refine(start, free, y, terms):
+        model = RefinementModel(start, free, two_theta, y, raw_weights, terms)
+        return collector.collect(backend.refine(model))
+
+    scaled = refine(phases, scale, peaks, 0)
+    moved = refine(scaled.phases, scale | cell, peaks, 0)
+    n_params = moved.n_params + background_terms if math.isfinite(moved.chi2) else 0
+    if not math.isfinite(moved.chi2) or check_guards(scaled, moved):
+        return phases, n_params
+    as_given = refine(phases, scale, intensity, background_terms)
+    aligned = refine(moved.phases, scale, intensity, background_terms)
+    return (aligned.phases if aligned.chi2 < as_given.chi2 else phases), n_params
 
 
 @dataclass(frozen=True)
@@ -74,14 +93,17 @@ def analyze_single_pattern(
     """候補ごとに段階精密化 → evidence 評価 → ランキング。
 
     ``background_terms`` は全段で相と一緒に合わせる背景の項数 (``RefinementModel``)。合わせないと、背景の
-    あるデータでは正しい相でも Rwp が大きくなる。合わせるときは、相が消えた仮説の母数を補正する
-    (``_count_vanished_parameters``)。
+    あるデータでは正しい相でも Rwp が大きくなる。合わせるときは、先に格子を寄せ
+    (``_aligned_start``)、格子の段が取り消された仮説の母数にも格子を数える。
     """
+    two_theta = np.asarray(two_theta, dtype=float)
+    intensity = np.asarray(intensity, dtype=float)
     backend = backend or SimulatedBackend()
     evidence = evidence or BICBackend()
     ledger = Ledger()
     store = SnapshotStore(ledger)
 
+    warnings = WarningCollector()  # 格子を寄せる精密化の分
     reports: dict[str, RefinementReport] = {}
     hypotheses: list[Hypothesis] = []
 
@@ -90,13 +112,18 @@ def analyze_single_pattern(
         engine = StagedRefinementEngine(
             backend, store, ledger, background_terms=background_terms
         )
-        report = engine.run(tuple(phase_set), two_theta, intensity, weights=weights)
+        start, n_fitted = tuple(phase_set), 0
+        if background_terms and start:
+            start, n_fitted = _aligned_start(
+                start, two_theta, intensity, weights, backend, background_terms, warnings
+            )
+        report = engine.run(start, two_theta, intensity, weights=weights)
+        if report.metrics.n_params < n_fitted:
+            # 格子の段が取り消された仮説も、格子はデータに合わせてある。数えないと、余分な相を足して段を
+            # 取り消された仮説や、相が消えた仮説が、母数の差だけで正しい仮説に BIC で勝つ
+            report = replace(report, metrics=replace(report.metrics, n_params=n_fitted))
         reports[hid] = report
 
-    if background_terms:
-        reports = _count_vanished_parameters(reports)
-
-    for hid, report in reports.items():
         ev = evidence.score(report.metrics)
         metrics = replace(report.metrics, evidence={ev.backend: ev.value})
         hypotheses.append(
@@ -123,5 +150,7 @@ def analyze_single_pattern(
         reports=reports,
         ledger=ledger,
         snapshots=store,
-        backend_warnings=merge_warnings(*(r.backend_warnings for r in reports.values())),
+        backend_warnings=merge_warnings(
+            warnings, *(r.backend_warnings for r in reports.values())
+        ),
     )

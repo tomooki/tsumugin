@@ -655,7 +655,9 @@ def test_real_engine_flow_from_cif_to_gpx(tmp_path):
 
     out, after = SESSION_TRANSITIONS["submit_analysis"](session, tt, observed(nacl), [[nacl], [kcl]])
     assert out["ranked"][0]["id"] == "hyp-0000" and out["ranked"][0]["rwp"] < 1.0
-    assert out["warnings"] == [] and out["escalations"] == []
+    # KCl はデータに無いので、消えたことだけが伝わる
+    assert all("スケールが 0" in w and "(KCl)" in w for w in out["warnings"])
+    assert out["escalations"] == []
     exported = export_gpx(after, str(tmp_path / "o.gpx"), "hyp-0000")
     assert exported["status"] == "ok" and exported["wavelength"] == 0.7
     assert (tmp_path / "o.gpx").exists()

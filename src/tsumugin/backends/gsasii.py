@@ -163,6 +163,7 @@ class GSASIIBackend:
 
     name = "gsasii"
     fits_background = True
+    scale_floor = 1e-12  # GSAS-II が負になった相スケールを置き換える値
 
     def __init__(self, *, wavelength: float = _DEFAULT_WAVELENGTH) -> None:
         if not gsasii_available():
