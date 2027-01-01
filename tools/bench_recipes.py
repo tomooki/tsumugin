@@ -60,6 +60,10 @@ class BenchResult:
     seconds: float
     status: str  # ok | skipped | failed
     detail: str = ""
+    #: 最後に受理された段の母数 (= 最終状態の母数)。受理段が無ければ None (0 と答えない)。
+    n_params: "int | None" = None
+    #: 受理段の中での最大。最終値より大きければ、途中で解放した変数を後の段で絞っている。
+    n_params_max: "int | None" = None
 
     @property
     def delta_vs_baseline(self) -> "float | None":
@@ -76,6 +80,16 @@ def _available(name: str) -> bool:
 def _child_script() -> str:
     """子プロセスで実行する 1 件ぶんのランナー (stdout に JSON 1 行を出す)。"""
     return str(Path(__file__).with_name("_bench_one.py"))
+
+
+def _accepted_n_params(payload: dict) -> "tuple[int | None, int | None]":
+    """(最後の受理段の母数, 受理段の最大の母数)。受理段が無ければ ``(None, None)``。
+
+    revert された段は数えない — 巻き戻されていて最終状態の性質ではない
+    (`stagepolicy.accepted_stage` と同じ規則)。
+    """
+    counts = [int(s["n_params"]) for s in payload.get("stages", ()) if not s["reverted"]]
+    return (counts[-1], max(counts)) if counts else (None, None)
 
 
 def run_one(dataset: str, recipe: str, timeout_s: float,
@@ -112,11 +126,13 @@ def run_one(dataset: str, recipe: str, timeout_s: float,
                 payload = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            n_params, n_params_max = _accepted_n_params(payload)
             return BenchResult(
                 dataset, recipe, payload.get("rwp"), payload.get("gof"),
                 int(payload.get("n_stages", 0)), int(payload.get("n_reverted", 0)),
                 elapsed, "ok",
                 f"validity={payload.get('validity', '?')}",
+                n_params=n_params, n_params_max=n_params_max,
             )
     tail = (proc.stderr or proc.stdout).strip().splitlines()
     return BenchResult(dataset, recipe, None, None, 0, 0, elapsed, "failed",
@@ -124,10 +140,12 @@ def run_one(dataset: str, recipe: str, timeout_s: float,
 
 
 def format_table(results: list[BenchResult]) -> str:
-    """比較表 (Markdown)。**行 = 候補 / 列 = データ**に転置してある。
+    """比較表 (Markdown)。Rwp の一覧は**行 = 候補 / 列 = データ**に転置してある。
 
     候補が 2 本のうちは列に並べられたが、10 案では横に伸びて読めない。基準値との差は
     ✅/⚠ で必ず併記する — 回帰を見落とさないため。
+
+    Rwp は母数を増やせば必ず下がるので、続けて GOF と母数の表を出す (Issue #159)。
     """
     recipes = sorted(
         {r.recipe for r in results},
@@ -161,6 +179,24 @@ def format_table(results: list[BenchResult]) -> str:
         except Exception:  # noqa: BLE001 — 未登録の名前は空欄
             axis = ""
         lines.append(f"| {rec} | {axis} | " + " | ".join(cells) + f" | {total / 60:.1f} |")
+
+    lines += [
+        "",
+        "| データ | 候補 | Rwp (%) | GOF | n_params (最終) | n_params (受理段の最大) |",
+        "|---|---|---|---|---|---|",
+    ]
+    for d in datasets:
+        for rec in recipes:
+            r = by.get((d, rec))
+            if r is None:
+                continue
+            if r.status != "ok":
+                rwp = f"— ({r.status})"
+            else:
+                rwp = "—" if r.rwp is None else f"{r.rwp:.2f}"
+            gof = "—" if r.gof is None else f"{r.gof:.3f}"
+            counts = ["—" if n is None else str(n) for n in (r.n_params, r.n_params_max)]
+            lines.append(f"| {d} | {rec} | {rwp} | {gof} | " + " | ".join(counts) + " |")
 
     lines.append("")
     lines.append("| データ | 基準 | チュートリアル |")
