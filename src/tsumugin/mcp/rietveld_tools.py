@@ -50,7 +50,7 @@ from ..gpxstore import fallback_warning, is_fallback_warning
 from ._degrade import degrade_oserror
 from ._gpx_spec import gpx_args
 from ._recipe_spec import stage_from_dict, stage_to_dict, stages_from_dicts
-from ..refine_loop.action import AnalysisInput, SetAbsorption
+from ..refine_loop.action import AnalysisInput, RestrictUiso, SetAbsorption
 from ..refine_loop.diagnostics import ActionProposal, ResidualFeatures
 from ..refine_loop.diagnostics import propose_next_actions as _propose
 from ..refine_loop.orchestrator import _default_gsas_runner
@@ -1084,6 +1084,26 @@ def _is_reflection(histogram: object) -> bool:
     )
 
 
+def _has_reflection(result: Mapping[str, object]) -> bool:
+    histograms = _specs_of_result(result).get("histograms")
+    return isinstance(histograms, (list, tuple)) and any(map(_is_reflection, histograms))
+
+
+def _declared_absorption(result: Mapping[str, object]) -> tuple[float, ...]:
+    """``specs`` に書いてある吸収 (利用者が入れた物理値)。「この値で固定」の候補になる。
+
+    精密化した吸収は結果に出ないので復元できない。負値・読めない値は候補にしない (0)。
+    """
+    histograms = _specs_of_result(result).get("histograms")
+    if not isinstance(histograms, (list, tuple)):
+        return ()
+    values = [h.get("absorption") if isinstance(h, Mapping) else None for h in histograms]
+    return tuple(
+        float(v) if isinstance(v, (int, float)) and 0.0 < v < float("inf") else 0.0
+        for v in values
+    )
+
+
 def _features_with_specs(
     result: Mapping[str, object], features: Sequence[Mapping[str, object]]
 ) -> "tuple[tuple[ResidualFeatures, ...], list[str]]":
@@ -1118,6 +1138,39 @@ def _features_with_specs(
     return tuple(feats), warnings
 
 
+def _ignored_restrict_labels(action: RestrictUiso, inp: AnalysisInput) -> list[str]:
+    """限定の labels のうち、対象のどの相の解放集合にも無いもの (綴り違いか、元から固定)。
+
+    解放集合を明示していない相 (全原子) のラベルはここでは分からない — エンジンが検査する。
+    """
+    current = [
+        p.free_uiso_labels for p in inp.phases if action.phase in (None, p.phase_name)
+    ]
+    if any(c is None for c in current):
+        return []
+    released = {lab for c in current for lab in c or ()}
+    return [lab for lab in action.labels if lab not in released]
+
+
+def _check_absorption_geometry(action: SetAbsorption, inp: AnalysisInput) -> None:
+    """吸収の手が反射光学系に掛かるなら断る。解放段は全ヒストグラム共通なので全部を見る。
+
+    :raises ValueError: 効かない (GSAS は値を読まず、TOPAS は段を断る)
+    """
+    if action.refine:
+        touched = range(len(inp.histograms))
+    elif action.value != 0.0:
+        touched = range(action.hist_id, action.hist_id + 1)
+    else:
+        return
+    bad = [i for i in touched if inp.histograms[i].geometry is Geometry.BRAGG_BRENTANO]
+    if bad:
+        raise ValueError(
+            f"SetAbsorption: ヒストグラム {bad} は反射光学系で、円筒の吸収補正は効きません "
+            "(GSAS は値を読まず、TOPAS は段を断る。解放段は全ヒストグラムに掛かる)"
+        )
+
+
 def _unanswered_divergence(
     f: ResidualFeatures, proposals: "Sequence[ActionProposal]"
 ) -> "list[str]":
@@ -1150,7 +1203,9 @@ def propose_next_actions(
     ``result`` / ``features`` の形が壊れていれば ``{"error", "error_type"}`` を返す。
     """
     try:
-        reconstructed = _result_from_dict(result)
+        reconstructed = replace(
+            _result_from_dict(result), hist_absorption=_declared_absorption(result)
+        )
         feats, warnings = _features_with_specs(result, features)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
@@ -1158,6 +1213,17 @@ def propose_next_actions(
     # 相の指定を読むのは要るときだけ — 読めない specs が無関係な提案を巻き添えにしない。
     phases, why = _phases_of_result(result) if diverged else (None, "")
     proposals = _propose(reconstructed, feats, phases=phases)
+    if _has_reflection(result):
+        # 解放段は全ヒストグラムに掛かるので、反射光学系が混ざる同時精密化では使えない。
+        usable = tuple(
+            p for p in proposals if not (isinstance(p.action, SetAbsorption) and p.action.refine)
+        )
+        if len(usable) < len(proposals):
+            warnings.append(
+                "反射光学系のヒストグラムが混ざるので、吸収の解放 (全ヒストグラム共通の段) は"
+                "提案していません"
+            )
+        proposals = usable
     for f in diverged:
         rest = _unanswered_divergence(f, proposals)
         if rest:
@@ -1226,6 +1292,7 @@ def refine_with_revisions(
         # 【保存指定の型を先に検査】: 型違いは黙って別の意味になる (`_gpx_spec` 参照)。
         gpx_dir, save_gpx = gpx_args(gpx_dir, save_gpx)
         inp = _build_input(histograms, phases, background_coeffs, stages)
+        notes: list[str] = []
         for a in actions:
             if isinstance(a, Mapping) and a.get("type") == "ReleaseParams":
                 # `ReleaseParams` の flags は段フラグそのもの — `stages` と同じ検証 (語彙・値) を
@@ -1233,13 +1300,15 @@ def refine_with_revisions(
                 stage_from_dict({"label": str(a.get("label", "release")),
                                  "flags": a.get("flags", {})})
             action = action_from_dict(a)
-            inp = action.apply(inp)
-            if isinstance(action, SetAbsorption) and (action.refine or action.value != 0.0):
-                if inp.histograms[action.hist_id].geometry is Geometry.BRAGG_BRENTANO:
-                    raise ValueError(
-                        f"SetAbsorption: ヒストグラム {action.hist_id} は反射光学系で、円筒の吸収補正は"
-                        "効きません (GSAS は値を読まず、TOPAS は段を断る)"
+            if isinstance(action, RestrictUiso):
+                ignored = _ignored_restrict_labels(action, inp)
+                if ignored:
+                    notes.append(
+                        f"RestrictUiso の labels {ignored} は解放集合に無いので使っていません"
                     )
+            inp = action.apply(inp)
+            if isinstance(action, SetAbsorption):
+                _check_absorption_geometry(action, inp)
         opts = StabilityOptions.from_dict(stability)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
@@ -1252,7 +1321,10 @@ def refine_with_revisions(
     except (TsumuginError, ValueError) as exc:
         # 未知バックエンド名 / エンジン未導入 / バックエンド専用引数の誤用。
         return {"error": str(exc), "error_type": type(exc).__name__}
-    return _run_degrading_domain_errors(run, inp)
+    payload = _run_degrading_domain_errors(run, inp)
+    if notes and "error" not in payload:
+        payload["warnings"] = [*(payload.get("warnings") or ()), *notes]
+    return payload
 
 
 # ===========================================================================

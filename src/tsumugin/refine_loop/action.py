@@ -121,15 +121,19 @@ class RestrictUiso(SafeAction):
         targets = [p for p in inp.phases if self.phase is None or p.phase_name == self.phase]
         if self.phase is not None and not targets:
             raise KeyError(f"相 {self.phase!r} が存在しません")
-        # 相が 1 つに決まっているのに、残すと言ったラベルが 1 つも解放集合に無い = 綴り違い。
-        # 積が空になって「相ごと凍結」に化けるので断る (凍結したいなら labels=() と書く)。
-        if self.labels and len(targets) == 1 and targets[0].free_uiso_labels:
-            if not self._narrow(targets[0].free_uiso_labels):
-                raise ValueError(
-                    f"RestrictUiso の labels {list(self.labels)} は相 {targets[0].phase_name!r} の "
-                    f"解放集合 {list(targets[0].free_uiso_labels)} に 1 つもありません "
-                    "(相ごと凍結するなら labels を空にする)"
-                )
+        # 残すと言ったラベルが対象のどの相の解放集合にも無い = 綴り違い。積が空になって
+        # 「相ごと凍結」に化けるので断る (凍結したいなら labels=() と書く)。
+        current = [p.free_uiso_labels for p in targets]
+        if (
+            self.labels
+            and any(current)
+            and all(c is not None and not self._narrow(c) for c in current)
+        ):
+            raise ValueError(
+                f"RestrictUiso の labels {list(self.labels)} は対象の相の解放集合 "
+                f"{[list(c or ()) for c in current]} に 1 つもありません "
+                "(相ごと凍結するなら labels を空にする)"
+            )
         phases = tuple(
             dataclasses.replace(p, free_uiso_labels=self._narrow(p.free_uiso_labels))
             if (self.phase is None or p.phase_name == self.phase)

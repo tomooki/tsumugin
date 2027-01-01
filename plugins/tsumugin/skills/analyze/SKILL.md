@@ -459,8 +459,8 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
      `edge_low_snr` (端の低 S/N)。`n_background_coeffs` は省くと `specs` の値になる。中性子は `radiation_is_neutron`、TOF は `radiation_is_tof` も true にする。
    - **Uiso が負・0.5 Å² 超・null の原子があるとき** (`atom_uiso` を見る): `diverged_uiso_atoms: [["相名", "ラベル"]]`
      → その原子を解放から外す `RestrictUiso` が返る。
-   - **吸収が負に振れた・決まらないとき**: `absorption_uncertain: true` → 解放と 0 固定の `SetAbsorption` が
-     別々に返る。1 つずつ試して比べる。物理値が分かるなら `value` に入れて `refine: false` で固定する
+   - **吸収が負に振れた・決まらないとき**: `absorption_uncertain: true` → 解放・0 固定・(`specs` に書いた
+     正の吸収があれば) その値での固定の `SetAbsorption` が別々に返る。1 つずつ試して比べる。物理値が分かるなら `value` に入れて `refine: false` で固定する
      (0 以外の値は GSAS だけ。TOPAS は拒否する)。反射光学系 (Bragg-Brentano) には効かないので提案も
      適用もされない。吸収の解放段は全ヒストグラム共通で、固定に戻すと段ごと外れる。⚠ 吸収の精密化値は結果に出ないので、負かどうかは
      この経路では読めない — 値を見たいときは `gpx_path` を開く。

@@ -187,3 +187,41 @@ def test_a_restriction_that_matches_no_released_atom_is_refused():
     action = {"type": "RestrictUiso", "labels": ["PB"], "phase": "Main"}
     assert "error" in refine_with_revisions([_H], [phase], [action], runner=runner)
     assert not runner.inputs
+
+
+def test_labels_outside_the_release_list_are_reported_when_some_match():
+    phase = PhaseSpec("a.cif", "Main", free_uiso_labels=("Pb", "O1")).to_dict()
+    action = {"type": "RestrictUiso", "labels": ["Pb", "Oo"], "phase": "Main"}
+    out = refine_with_revisions([_H], [phase], [action], runner=_Runner())
+    assert any("Oo" in w and "Pb" not in w for w in out["warnings"])
+
+
+def test_a_restriction_over_all_phases_that_matches_nothing_is_refused():
+    phases = [PhaseSpec("a.cif", n, free_uiso_labels=("Cu",)).to_dict() for n in ("A", "B")]
+    runner = _Runner()
+    action = {"type": "RestrictUiso", "labels": ["Xx"]}
+    assert "error" in refine_with_revisions([_H], phases, [action], runner=runner)
+    assert not runner.inputs
+
+
+def test_releasing_absorption_is_refused_when_any_histogram_is_reflection():
+    """解放段は全ヒストグラムに掛かる。0 での固定はそのヒストグラムだけなので残る。"""
+    hists = [_H, _REFLECTION]
+    result = json.loads(json.dumps(auto_rietveld(hists, [_MAIN], runner=_Runner())))
+    out = propose_next_actions(result, [{"hist_id": 0, "absorption_uncertain": True}])
+    assert [p["action"]["refine"] for p in out["proposals"]] == [False]
+    assert any("反射" in w for w in out["warnings"])
+    runner = _Runner()
+    action = {"type": "SetAbsorption", "hist_id": 0, "value": 0.0, "refine": True}
+    assert "error" in refine_with_revisions(hists, [_MAIN], [action], runner=runner)
+    assert not runner.inputs
+
+
+def test_a_declared_physical_absorption_is_offered_as_the_fixed_value():
+    """利用者が入れた物理値を候補から落とすと、どちらを選んでも 0 で上書きされる。"""
+    result = json.loads(json.dumps(
+        auto_rietveld([{**_H, "absorption": 0.7}], [_MAIN], runner=_Runner())))
+    out = propose_next_actions(result, [{"hist_id": 0, "absorption_uncertain": True}])
+    assert {"type": "SetAbsorption", "hist_id": 0, "value": 0.7, "refine": False} in [
+        p["action"] for p in out["proposals"]
+    ]
