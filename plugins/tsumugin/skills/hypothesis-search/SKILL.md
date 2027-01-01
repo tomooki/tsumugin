@@ -21,7 +21,7 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 | `compare_hypotheses` | 裁定 (+化学降格) | hypothesis_ids (+ `chem_context`) → evidence/確率/close_competitor。`chem_context` で非物理相を**降格** |
 | `propose_discriminating_measurements` | 測定計画 (OED) | (session) → 僅差競合を判別する測定を**情報利得順**に提案 (非破壊・提案のみ) |
 | `accept_hypothesis` | 最終選択 | hypothesis_id + by (agent/human) → 採択。応答の `escalations` も見る (Issue #125) |
-| `list_review_queue` | 確認事項の一覧 | (include_resolved) → 未解決 (既定) or 全件の ReviewItem 一覧 |
+| `list_review_queue` | 確認事項の一覧 | (include_resolved) → 未解決 (既定) or 全件の ReviewItem 一覧 (投入時に自動で積まれる) |
 | `resolve_review_item` | 確認事項の解決記録 | item_id + note → 解決済みへ状態遷移 (追記型・削除しない) |
 | `revert` | 取消 | hypothesis_id → 採択を superseded 化 (追記型・削除しない) |
 | `export_gpx` | 書き出し | hypothesis_id + path → 採択相を GSAS-II .gpx に |
@@ -45,9 +45,14 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
   合わない。`warnings` に「仮の構造」と出たら、その順位で同定しない。
 - GSAS-II / TOPAS が使うのは CIF と `lattice` の a/b/c だけ。角度と占有率は CIF のものを使うので、
   占有率の違う仮説を比べるときは占有率を変えた CIF を渡す (`occupancies` を書いても効かない)。
-- **この経路の Rwp は順位付け用で、絶対値で相を棄却しない**。背景を合わせない (TOPAS は定数だけ) ので、
-  背景のあるデータでは正しい相でも大きくなる (背景が強度の 3 割を超えると `warnings` に出る。それ以下でも起きる)。背景を引いても下がるだけで、
-  計数の重みが失われるため元には戻らない。当てはまりは生データで `auto_rietveld` を回して確かめる。
+- **生の計数を、背景を引かずに渡す**。背景は相と一緒に合わせる (`background_terms` 項の多項式、既定 6)。引いてから
+  渡すと計数の重みが失われる。引き終えたデータしか無いときだけ `background_terms: 0` にする。起伏の大きい背景で
+  Rwp が下がらなければ 10 前後に増やして投入し直す。応答の `background_terms` が 0 なら背景は合わせていない
+  (60 点未満のデータ。TOPAS は定数だけを合わせ、この指定は `error` になる)。
+- **この経路の Rwp は順位付け用で、絶対値で相の正否を決めない**。線幅などは合わせないので正しい相でも 20 % 前後に
+  なることがあり、逆に背景が高いと (`warnings` に出る) 間違った相でも小さく出る。当てはまりは `auto_rietveld` で確かめる。
+- `warnings` に「スケールが 0 まで下がりました」と出た仮説は、その相がデータに現れていない。
+- 最大値を 1 に規格化した強度では仮説の差がほとんど出ない (`close_competitor` になりやすい)。計数で渡す。
 - **Kα2 を含む実験室 X 線データでは `kalpha2` を付ける** (Cu なら `{}`、他の管球は
   `{"wavelength_ratio": λ2/λ1}` が必須。Mo なら約 1.00604)。付けないと Kα2 の山が「説明できないピーク」に数えられる。
   Kα2 除去済み・放射光・中性子のデータには付けない (同じ位置の本物の未知相を見落とす)。使うのは未知相の判定だけで、
@@ -59,7 +64,7 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
   いても区別できない。不純物が疑わしいときは 3 つとも見る。
 - 2θ の間隔が途中で変わるデータでは、粗い区間の不純物を見落とすことがある (`warnings` に出る)。
 - `unknown_phase` は、全仮説の Rwp が 30 % を超えたときにも立つ。`unmatched_observed` が空なら、説明できない
-  ピークがあるのではなく Rwp が高いだけ (`all_high_r` と同じ理由) なので、上の背景の項目を確かめる。
+  ピークがあるのではなく Rwp が高いだけ (`all_high_r` と同じ理由)。初期の格子のずれ、背景の項数、線幅を疑う。
 - 2θ は昇順で渡す。空の相集合・知らないキーは `error` になる。
 - 1 回に 1 パターン。複数ヒストグラム (X 線 + 中性子など) の同時精密化は `joint` skill を使う
   (`histograms` を渡すと `error` になる)。
@@ -111,9 +116,11 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
   空でなければ**人間が後追いで確認すべき事象が立っている**ことを意味する。
 - **`escalations` が空でなければ自動 accept しない**。手順 2/3 (化学的妥当性の確認・判別測定)
   に戻るか、ユーザーに状況を提示して判断を仰ぐ。
-- `list_review_queue()` で、これまでに蓄積された未解決の確認事項 (ReviewItem) を読む。
-  `accept_hypothesis` 自体もエスカレーション成立時に queue へ通知するため、ここが「後から
-  何を見落としていないか」を棚卸しする場所になる。
+- エスカレーションは**投入した時点で**確認待ちに積まれる (応答の `review_items` がその id)。
+  `list_review_queue()` で未解決の項目を読み、`detail` (最有力の仮説、Rwp、説明できないピークの位置) を
+  ユーザーに示す。最有力以外の仮説を採択すると、その仮説についての項目が加わる。
+- 項目の `submission` が `current_submission` より小さければ、投入し直して置き換えた前の結果についての確認事項。
+  自動では消えないので、投入し直しで解消したかをユーザーに伝え、解決の記録を仰ぐ。
 - **`resolve_review_item(item_id, note=...)` は人間の裁定を記録する操作であり、agent が独断で
   呼んではならない**。ユーザーが実際に確認・裁定した後にのみ、その旨を伝えて呼ぶ。
 

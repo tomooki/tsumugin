@@ -19,6 +19,7 @@ from ..backends.base import (
     RefinementResult,
     WarningCollector,
     param_name,
+    require_background_support,
 )
 from ..model import PhaseInstance, RefinementMetrics
 from ..store.ledger import Ledger
@@ -77,7 +78,9 @@ class StagedRefinementEngine:
         config: GuardConfig = GuardConfig(),
         max_retries: int = 3,
         worsen_tol: float = 1e-9,
+        background_terms: int = 0,
     ) -> None:
+        require_background_support(backend, background_terms)
         self.backend = backend
         self.store = store
         self.ledger = ledger
@@ -85,6 +88,7 @@ class StagedRefinementEngine:
         self.config = config
         self.max_retries = max_retries
         self.worsen_tol = worsen_tol
+        self.background_terms = background_terms
 
     def _expand(self, keys: tuple[str, ...], n_phases: int) -> set[str]:
         return {param_name(i, key) for i in range(n_phases) for key in keys}
@@ -104,6 +108,7 @@ class StagedRefinementEngine:
             two_theta=two_theta,
             intensity=intensity,
             weights=weights,
+            background_terms=self.background_terms,
         )
         return backend_warnings.collect(self.backend.refine(model))
 

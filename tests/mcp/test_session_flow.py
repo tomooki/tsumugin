@@ -113,12 +113,12 @@ def test_unexplained_peaks_reach_the_review_queue():
     assert listed["unmatched_observed"]
     assert listed["escalations"] == submitted["escalations"]
 
-    assert call("list_review_queue") == {
-        "status": "ok", "items": [], "unresolved_count": 0, "total_count": 0
-    }
-    call("accept_hypothesis", hypothesis_id="hyp-0000", by="human")
+    # 採択を待たずに確認待ちへ積まれ、採択しても増えない
     queue = call("list_review_queue")
     assert "unknown_phase" in [it["reason"] for it in queue["items"]]
+    assert [it["item_id"] for it in queue["items"]] == submitted["review_items"]
+    call("accept_hypothesis", hypothesis_id="hyp-0000", by="human")
+    assert call("list_review_queue") == queue
     done = call("resolve_review_item", item_id=queue["items"][0]["item_id"], note="確認した")
     assert done["status"] == "resolved"
 

@@ -23,6 +23,7 @@ from ._discriminate_spec import phase_instance_from_dict
 
 __all__ = [
     "background_note",
+    "background_terms_from_spec",
     "candidate_sets_from_spec",
     "checked_histograms",
     "engine_notes",
@@ -127,14 +128,41 @@ def engine_notes(
     return tuple(notes)
 
 
+# auto_rietveld の既定と同じ項数。公開の実測データ (CaTeO3、Cu Kα) を GSAS-II で順位付けすると、正しい相の
+# Rwp は 0 項 59 %、3 項 30 %、6 項 23 %、10 項 23 % だった
+_BACKGROUND_TERMS = 6
+_MAX_BACKGROUND_TERMS = 36  # GSAS-II の上限
+_POINTS_PER_TERM = 10
+
+
+def background_terms_from_spec(value: object, backend: object, n_points: int) -> int:
+    """順位付けで相と一緒に合わせる背景の項数。``None`` は既定 (合わせられないときは 0)。"""
+    supported = bool(getattr(backend, "fits_background", False))
+    if value is None:
+        enough = n_points >= _POINTS_PER_TERM * _BACKGROUND_TERMS
+        return _BACKGROUND_TERMS if supported and enough else 0
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_BACKGROUND_TERMS:
+        raise ValueError(
+            f"background_terms は 0 から {_MAX_BACKGROUND_TERMS} の整数で指定してください: {value!r}"
+        )
+    if value and not supported:
+        raise ValueError(
+            f"{getattr(backend, 'name', type(backend).__name__)} は background_terms を受けません"
+            " (TOPAS は定数の背景だけを常に合わせます)。省略してください"
+        )
+    if n_points < _POINTS_PER_TERM * value:
+        raise ValueError(f"background_terms={value} は {n_points} 点のデータには多すぎます")
+    return value
+
+
 def background_note(
-    engine: str, two_theta: np.ndarray, intensity: np.ndarray
+    engine: str, two_theta: np.ndarray, intensity: np.ndarray, *, fitted: bool = False
 ) -> str | None:
     """背景が強度の大半を占めるときの注意文。
 
-    仮説の順位付けの経路は背景を合わせないので、正しい相でも Rwp が大きくなる
-    (合成 NaCl を GSAS-II で計算: 背景なし 30 %、最強線の 1 % の背景で 78 %)。TOPAS は定数の背景を
-    持つので対象にしない。
+    背景を合わせないと正しい相でも Rwp が大きくなる (合成 NaCl を GSAS-II で計算: 背景なし 30 %、最強線の
+    1 % の背景で 78 %)。合わせると逆に、分母に背景が入るぶん間違った相でも小さくなる (最強線の 1 割の
+    背景で、違う相の Rwp が 14 %)。TOPAS は定数の背景を持つので対象にしない。
     """
     if engine == "topas":
         return None
@@ -148,6 +176,12 @@ def background_note(
     # 背景の無いパターンでも、線の裾の重なりで 0.15 程度になる
     if share <= 0.3:
         return None
+    if fitted:
+        return (
+            f"強度の約 {share:.0%} が背景です。Rwp の分母に背景が入るため、間違った相でも Rwp が小さくなり、"
+            "all_high_r が出ないことがあります。Rwp の絶対値で相が正しいと判断せず、仮説どうしの比較と"
+            "説明できないピークで確かめてください。"
+        )
     return (
         f"強度の約 {share:.0%} が背景です。仮説の順位付けは背景を合わせないため、正しい相でも Rwp が"
         "大きくなり all_high_r が出ます。背景を引いても測定の重みは戻らないので、Rwp の絶対値で相を"

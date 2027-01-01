@@ -24,6 +24,9 @@ class RefinementModel:
     two_theta: np.ndarray
     intensity: np.ndarray
     weights: np.ndarray | None = None
+    # 相と一緒に合わせる背景 (2θ の Chebyshev 多項式) の項数。0 は背景を合わせない。free_params が空でも
+    # 合わせ、n_params に数える。``fits_background`` の無いエンジンには渡さない
+    background_terms: int = 0
 
 
 @dataclass(frozen=True, eq=False)
@@ -173,6 +176,14 @@ class WarningCollector:
 
     def merged(self) -> tuple[str, ...]:
         return merge_warnings(self._items)
+
+
+def require_background_support(backend: object, background_terms: int) -> None:
+    """背景を合わせられないエンジンに ``background_terms`` を渡して黙って無視されるのを防ぐ。"""
+    if background_terms and not getattr(backend, "fits_background", False):
+        raise ValueError(
+            f"{getattr(backend, 'name', type(backend).__name__)} は background_terms を受けません"
+        )
 
 
 def default_weights(intensity: np.ndarray) -> np.ndarray:

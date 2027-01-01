@@ -162,6 +162,7 @@ class GSASIIBackend:
     """
 
     name = "gsasii"
+    fits_background = True
 
     def __init__(self, *, wavelength: float = _DEFAULT_WAVELENGTH) -> None:
         if not gsasii_available():
@@ -214,7 +215,7 @@ class GSASIIBackend:
         intensity = np.asarray(model.intensity, dtype=float)
 
         scale_free, cell_free = self._recognized(model.free_params, len(model.phases))
-        any_free = bool(scale_free or cell_free)
+        any_free = bool(scale_free or cell_free or model.background_terms)
 
         with tempfile.TemporaryDirectory(prefix="tsumugin-g2ref-") as tmp:
             tmp_path = Path(tmp)
@@ -230,6 +231,21 @@ class GSASIIBackend:
                 model.weights,
                 notes=notes,
             )
+
+            if model.background_terms:
+                hist.set_refinements(
+                    {
+                        "Background": {
+                            "type": "chebyschev-1",
+                            "no. coeffs": int(model.background_terms),
+                            "refine": True,
+                        }
+                    }
+                )
+                if not (scale_free or cell_free):
+                    # GSAS-II はヒストグラムのスケールを既定で解放している。相を何も解放しない評価で
+                    # 動くと、次の段の相スケールが効かないように見えて取り消される
+                    hist.data["Sample Parameters"]["Scale"][1] = False
 
             for i, g2ph in enumerate(g2phases):
                 if i in cell_free:

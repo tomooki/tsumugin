@@ -52,6 +52,7 @@ class SimulatedBackend:
     """RefinementBackend の合成データ実装。"""
 
     name = "simulated"
+    fits_background = True
 
     def __init__(
         self,
@@ -205,6 +206,7 @@ class SimulatedBackend:
             else default_weights(y_obs)
         )
         sqrt_w = np.sqrt(weights)
+        background = _Background(two_theta, sqrt_w, model.background_terms)
 
         names = self._recognized(model.free_params)
         phases = model.phases
@@ -226,7 +228,9 @@ class SimulatedBackend:
         def full_residual(ph: tuple[PhaseInstance, ...], mu_t: float) -> np.ndarray:
             # 【強度残差】: 精密化時は現在の μt、非精密化時は固定 μt で前方モデルを評価 🔵
             sim_mu_t = mu_t if fit_mu_t else const_mu_t
-            data_r = sqrt_w * (y_obs - self._simulate(ph, two_theta, sim_mu_t))
+            data_r = background.remove(
+                sqrt_w * (y_obs - self._simulate(ph, two_theta, sim_mu_t))
+            )
             if fit_mu_t:
                 # 【restraint 項】: sqrt(w_r)·(μt − μt_calc) を残差末尾に追加し chi2 へ加算 🟡
                 restraint_r = sqrt_wr * (mu_t - mu_t_center)
@@ -255,7 +259,7 @@ class SimulatedBackend:
         # 【σ リセット】: 何も解放しない呼び出しでも σ セマンティクス (当該 refine() の推定のみ)
         #   に従い、入力に残る古い sigma/sigma_source を空へリセットする 🔵
         if not names and not fit_mu_t:
-            y_calc0 = self._simulate(phases, two_theta, const_mu_t)
+            y_calc0 = background.add(self._simulate(phases, two_theta, const_mu_t), y_obs)
             noise_scale0, noise_globals0, noise_warnings0 = self._noise_estimate_extras(
                 y_obs, y_calc0, weights
             )
@@ -266,7 +270,7 @@ class SimulatedBackend:
                 chi2=chi2,
                 rwp=_rwp(weights, y_obs, y_calc0),
                 n_obs=n_obs,
-                n_params=0,
+                n_params=background.terms,
                 converged=True,
                 n_cycles=1,
                 free_params=frozenset(),
@@ -317,7 +321,9 @@ class SimulatedBackend:
             if converged:
                 break
 
-        y_final = self._simulate(phases, two_theta, mu_t if fit_mu_t else const_mu_t)
+        y_final = background.add(
+            self._simulate(phases, two_theta, mu_t if fit_mu_t else const_mu_t), y_obs
+        )
         rwp = _rwp(weights, y_obs, y_final)
         free_out = frozenset(names) | ({"global.mu_t"} if fit_mu_t else frozenset())
         globals_out: dict[str, float] = {"mu_t": float(mu_t)} if fit_mu_t else {}
@@ -339,7 +345,8 @@ class SimulatedBackend:
         # 【格子 σ】: 最終受理パラメータの JᵀJ 漸近共分散から解放格子属性の σ を導出し、
         #   解放しなかった相の古い σ はリセットする (FR-306/NFR-107) 🔵
         phases = self._apply_lattice_sigma(
-            phases, names, p, fit_mu_t, full_residual, r, chi2, jac=jac_final
+            phases, names, p, fit_mu_t, full_residual, r, chi2, jac=jac_final,
+            n_background=background.terms,
         )
         # 【Curvature 公開 (Issue #76)】: JᵀJ = −logL(=χ²/2) の Gauss-Newton Hessian。列順は
         #   names 順 + (fit_mu_t 時) 末尾 "global.mu_t"。非有限経路は None (NaN を漏らさない) 🔵
@@ -356,7 +363,7 @@ class SimulatedBackend:
             chi2=chi2,
             rwp=rwp,
             n_obs=n_obs,
-            n_params=len(p),
+            n_params=len(p) + background.terms,
             converged=converged,
             n_cycles=cycle,
             free_params=free_out,
@@ -506,6 +513,7 @@ class SimulatedBackend:
         chi2: float,
         *,
         jac: np.ndarray | None = None,
+        n_background: int = 0,
     ) -> tuple[PhaseInstance, ...]:
         """最終受理パラメータの JᵀJ 漸近共分散から解放格子属性の σ を書き込む (FR-306/NFR-107)。
 
@@ -559,7 +567,7 @@ class SimulatedBackend:
         # 【共分散算出】: ガードを全て通過した場合のみ相ごとの σ dict を組み立てる 🔵
         sigma_by_phase: dict[int, dict[str, float]] = {}
         if by_phase and math.isfinite(chi2):
-            dof = max(int(r.size) - int(p.size), 1)  # 【n_res 自由度】: restraint 行を含む 🔵
+            dof = max(int(r.size) - int(p.size) - n_background, 1)  # 【n_res 自由度】: restraint 行を含む 🔵
             reduced_chi2 = chi2 / dof
             # 【J の供給/再計算】: refine() 本経路は最終受理 p の J を渡してくる (Issue #76 の
             #   Curvature と共有・二重計算排除)。未供給の呼び出し (早期リターン経路のほか、
@@ -611,6 +619,34 @@ class SimulatedBackend:
                     lattice=_dc_replace(phase.lattice, sigma={}, sigma_source="")
                 )
         return tuple(phases_list)
+
+
+class _Background:
+    """重み付き最小二乗で相と同時に合わせる Chebyshev 背景。
+
+    背景は線形なので、残差から背景で説明できる成分を射影で除けば、相のパラメータだけの最適化が
+    背景も同時に合わせた解になる (variable projection)。
+    """
+
+    def __init__(self, two_theta: np.ndarray, sqrt_w: np.ndarray, terms: int) -> None:
+        self.terms = int(terms)
+        if not self.terms:
+            return
+        lo, hi = float(two_theta.min()), float(two_theta.max())
+        t = 2.0 * (two_theta - lo) / max(hi - lo, 1e-12) - 1.0
+        self._basis = np.polynomial.chebyshev.chebvander(t, self.terms - 1)
+        self._sqrt_w = sqrt_w
+        self._q, _ = np.linalg.qr(sqrt_w[:, None] * self._basis)
+
+    def remove(self, residual: np.ndarray) -> np.ndarray:
+        return residual - self._q @ (self._q.T @ residual) if self.terms else residual
+
+    def add(self, calc: np.ndarray, observed: np.ndarray) -> np.ndarray:
+        if not self.terms:
+            return calc
+        design = self._sqrt_w[:, None] * self._basis
+        coeffs = np.linalg.lstsq(design, self._sqrt_w * (observed - calc), rcond=None)[0]
+        return calc + self._basis @ coeffs
 
 
 def _replace_lattice(lattice: LatticeParams, attr: str, value: float) -> LatticeParams:
