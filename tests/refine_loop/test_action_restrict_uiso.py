@@ -35,6 +35,12 @@ def test_restrict_uiso_phase_specific():
     assert out.phases[1].free_uiso_labels == ("Cu",)  # P2 のみ設定
 
 
+def test_restrict_uiso_naming_an_absent_phase_is_refused():
+    """無い相を名指しした限定は 1 つも効かない — 黙って素通しせず、他の相指定の手と同じく断る。"""
+    with pytest.raises(KeyError, match="typo"):
+        RestrictUiso(("Cu",), phase="typo").apply(_inp("P1"))
+
+
 def test_restrict_uiso_with_no_labels_freezes_uiso():
     """空指定は「1 原子も解放しない」= docstring どおり (#189 前は逆に全原子が解放されていた)。"""
     out = RestrictUiso(()).apply(_inp("P1"))

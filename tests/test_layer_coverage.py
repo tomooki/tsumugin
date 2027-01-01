@@ -623,9 +623,8 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     "atom_uiso": (
         "atom_uiso",
         "**露出** (Issue #200): 占有率と相関するので対で要る。異方性の原子はキーが無い。"
-        "② `propose_next_actions` は値を復元するが相の指定 (`phases=`) を受け取らないので、"
-        "RestrictUiso (Uiso 発散時の解放の限定) はまだ提案されない。閉じるときは `action_to_dict` に "
-        "RestrictUiso の分岐を足すこと (無いと proposal_to_dict が送出する; Issue #217)",
+        "② `propose_next_actions` はこれと `specs.phases` から RestrictUiso (Uiso 発散時の解放の限定) "
+        "を組む (Issue #217)",
     ),
     "atom_occupancy": (
         "atom_occupancy",
