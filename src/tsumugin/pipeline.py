@@ -19,6 +19,7 @@ from .backends.base import (
     default_weights,
     merge_warnings,
     param_name,
+    vanished_phases,
 )
 from .backends.simulated import SimulatedBackend
 from .evidence.base import EvidenceBackend
@@ -47,7 +48,11 @@ def _aligned_start(
     引いた強度なら線の裾の重なりでスケールが残り、格子が寄る。推定した背景は正確でないので格子を寄せる
     ためだけに使い、どちらから始めるかは元の強度と背景つきの計算で決める。
 
-    2 つ目の返り値は、スケール・格子・背景をすべて合わせたときの母数。
+    受け渡すのは格子だけ。スケールは渡された値から始める (0 に張り付いたスケールを解放し直すと GSAS-II が
+    発散し、全相のスケールが固定に戻る)。消えた相の格子は決まらないので、渡された値のままにする。
+
+    2 つ目の返り値は、スケール・格子・背景をすべて合わせたときの母数。合わせるのに失敗したら、対称性を
+    考えない上限 (1 相 4 個) を返す。
     """
     window = snip_window(two_theta)
     peaks = intensity - estimate_snip_background(intensity, max_window=window)
@@ -62,12 +67,21 @@ def _aligned_start(
 
     scaled = refine(phases, scale, peaks, 0)
     moved = refine(scaled.phases, scale | cell, peaks, 0)
-    n_params = moved.n_params + background_terms if math.isfinite(moved.chi2) else 0
-    if not math.isfinite(moved.chi2) or check_guards(scaled, moved):
+    if not math.isfinite(moved.chi2):
+        return phases, 4 * n + background_terms
+    n_params = moved.n_params + background_terms
+    if check_guards(scaled, moved):
         return phases, n_params
     as_given = refine(phases, scale, intensity, background_terms)
     aligned = refine(moved.phases, scale, intensity, background_terms)
-    return (aligned.phases if aligned.chi2 < as_given.chi2 else phases), n_params
+    if not aligned.chi2 < as_given.chi2:
+        return phases, n_params
+    gone = {*vanished_phases(backend, moved.phases), *vanished_phases(backend, aligned.phases)}
+    start = tuple(
+        given if i in gone else given.with_updates(lattice=found.lattice)
+        for i, (given, found) in enumerate(zip(phases, moved.phases))
+    )
+    return start, n_params
 
 
 @dataclass(frozen=True)

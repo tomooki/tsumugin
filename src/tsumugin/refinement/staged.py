@@ -139,16 +139,16 @@ class StagedRefinementEngine:
 
         for stage in self.template:
             stage_params = self._expand(stage.param_keys, n_phases)
-            if self.background_terms:
-                # 消えた相の格子は決められず、暴走してガードが全相の格子を戻してしまう
-                gone = vanished_phases(self.backend, current)
-                stage_params -= {
-                    param_name(i, key)
-                    for i in gone
-                    for key in stage.param_keys
-                    if key.startswith("lattice.")
-                }
             trial_free = free | stage_params
+            if self.background_terms:
+                # 消えた相の格子は決められず、暴走してガードが全相の格子を戻してしまう。前の段で解放した
+                # 分も外す (格子の段の途中で消えることがある)
+                gone = {f"phase{i}" for i in vanished_phases(self.backend, current)}
+                trial_free = frozenset(
+                    name
+                    for name in trial_free
+                    if not (name.partition(".")[0] in gone and ".lattice." in name)
+                )
             snap = self.store.save(current, label=stage.name)
 
             attempt = 0

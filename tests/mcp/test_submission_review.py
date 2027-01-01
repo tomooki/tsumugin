@@ -169,6 +169,66 @@ def test_an_absent_phase_does_not_freeze_the_cells_of_the_others():
     assert out["ranked"][0]["id"] == "hyp-0001"
 
 
+class _Scripted(SimulatedBackend):
+    """解放された変数を見て、実エンジンの失敗のしかたをまねる。"""
+
+    def __init__(self, respond) -> None:
+        super().__init__()
+        self._respond = respond
+
+    def refine(self, model, *, max_cycles: int = 20):
+        return self._respond(model, super().refine(model, max_cycles=max_cycles))
+
+
+def test_an_extra_phase_whose_cell_cannot_be_refined_is_not_cheaper():
+    def fails_with_two_cells(model, result):
+        if {"phase0.lattice.a", "phase1.lattice.a"} <= model.free_params:
+            return dataclasses.replace(result, phases=model.phases, chi2=float("inf"), rwp=float("inf"))
+        return result
+
+    session = dataclasses.replace(
+        build_session("simulated"), backend=_Scripted(fails_with_two_cells)
+    )
+    out, _ = _submit(session, _counts(4.0), [[_p(4.0, "A"), _p(4.6, "B")], [_p(4.0, "A")]])
+    assert out["ranked"][0]["id"] == "hyp-0001"
+    assert any("lattice_zero" in w and "渡した値と違う" in w for w in out["warnings"])
+
+
+def test_a_phase_that_vanishes_midway_does_not_stop_the_later_stages():
+    def vanishes_when_its_cell_moves(model, result):
+        if "phase1.lattice.a" not in model.free_params or not model.background_terms:
+            return result
+        a, b = result.phases
+        runaway = model.phases[1].scale <= 1e-8
+        cell = LatticeParams(9.0, 9.0, 9.0) if runaway else model.phases[1].lattice
+        return dataclasses.replace(result, phases=(a, b.with_updates(scale=1e-8, lattice=cell)))
+
+    analysis = analyze_single_pattern(
+        GRID, _counts(4.0, 5.3), [[_inst(4.0), _inst(5.3, "B")]],
+        backend=_Scripted(vanishes_when_its_cell_moves), background_terms=6,
+    )
+    report = analysis.reports["hyp-0000"]
+    assert report.final_phases[1].scale == 1e-8
+    assert not report.escalated and report.final_phases[0].scale > 1000
+
+
+def test_stages_start_from_the_submitted_scale_and_the_cell_of_present_phases():
+    y = _counts(4.0)
+    starts = []
+
+    def record(model, result):
+        if model.background_terms and not model.free_params:
+            starts.append(model.phases)
+        return result
+
+    analyze_single_pattern(
+        GRID, y, [[_inst(4.05), _inst(4.8, "B")]], backend=_Scripted(record), background_terms=6
+    )
+    present, absent = starts[0]
+    assert present.lattice.a == pytest.approx(4.0, abs=2e-3) and absent.lattice.a == 4.8
+    assert present.scale == absent.scale == 1.0
+
+
 def test_small_scales_are_not_called_vanished():
     from tsumugin.backends.base import vanished_phases
 

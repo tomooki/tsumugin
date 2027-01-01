@@ -419,8 +419,9 @@ def _submit(
         listed = "、".join(f"{hid} ({', '.join(gone)})" for hid, gone in vanished.items())
         notes.append(
             f"次の仮説は、括弧内の相のスケールが 0 まで下がりました: {listed}。その相がデータに"
-            "無いか、初期の格子が実際と離れすぎています。残りの相と背景だけの当てはまりで、"
-            "その相の格子 (lattice_zero) は動かしていません。"
+            "無いか、初期の格子が実際と離れすぎています。その相の格子の値は"
+            "使わないでください。"
+            + ("スケールが 0 の相の格子は lattice_zero の段で解放していません。" if n_background else "")
         )
     held = {hid: stages for hid, stages in held.items() if stages and hid not in failed}
     if held:
@@ -429,6 +430,11 @@ def _submit(
         notes.append(
             f"次の仮説は、括弧内の段の精密化が発散・異常値・悪化で取り消され、その段の変数は動いていません:"
             f" {listed}。scale_bg / lattice_zero がある仮説は、順位が低くても相が無い証拠になりません。"
+            + (
+                "格子は段に入る前に寄せてあるので、渡した値と違うことがあります。"
+                if n_background and any("lattice_zero" in stages for stages in held.values())
+                else ""
+            )
         )
     if notes:
         response["warnings"].extend(notes)
