@@ -42,7 +42,13 @@ from ..topas.inp import (
 )
 from ..topas.instrument import tchz_line, write_xye
 from ..topas.parse import parse_records
-from .base import RefinementModel, RefinementResult, default_weights, parse_param
+from .base import (
+    RefinementModel,
+    RefinementResult,
+    default_weights,
+    parse_param,
+    require_background_support,
+)
 
 __all__ = ["TopasBackend"]
 
@@ -211,6 +217,8 @@ class TopasBackend:
     def refine(
         self, model: RefinementModel, *, max_cycles: int = 20
     ) -> RefinementResult:
+        # 背景は定数 1 つだけを常に合わせる (_document)。項数の指定は受けない
+        require_background_support(self, model.background_terms)
         grid = np.asarray(model.two_theta, dtype=float)
         observed = np.asarray(model.intensity, dtype=float)
         # 【既定重みは共有定義】: ここだけ w=1 にしていたため chi2 が GSAS/Simulated と

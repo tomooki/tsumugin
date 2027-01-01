@@ -46,6 +46,7 @@ _KNOWN_CALLERS = frozenset({
     "nested/physical.py",
     "operando/discrimination.py",
     "operando/segmentation.py",
+    "pipeline.py",
     "refinement/staged.py",
     "search/tree.py",
     "sequential/engine.py",

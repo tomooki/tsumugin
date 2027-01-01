@@ -19,6 +19,8 @@ from ..backends.base import (
     RefinementResult,
     WarningCollector,
     param_name,
+    require_background_support,
+    vanished_phases,
 )
 from ..model import PhaseInstance, RefinementMetrics
 from ..store.ledger import Ledger
@@ -77,7 +79,9 @@ class StagedRefinementEngine:
         config: GuardConfig = GuardConfig(),
         max_retries: int = 3,
         worsen_tol: float = 1e-9,
+        background_terms: int = 0,
     ) -> None:
+        require_background_support(backend, background_terms)
         self.backend = backend
         self.store = store
         self.ledger = ledger
@@ -85,6 +89,7 @@ class StagedRefinementEngine:
         self.config = config
         self.max_retries = max_retries
         self.worsen_tol = worsen_tol
+        self.background_terms = background_terms
 
     def _expand(self, keys: tuple[str, ...], n_phases: int) -> set[str]:
         return {param_name(i, key) for i in range(n_phases) for key in keys}
@@ -104,6 +109,7 @@ class StagedRefinementEngine:
             two_theta=two_theta,
             intensity=intensity,
             weights=weights,
+            background_terms=self.background_terms,
         )
         return backend_warnings.collect(self.backend.refine(model))
 
@@ -134,6 +140,15 @@ class StagedRefinementEngine:
         for stage in self.template:
             stage_params = self._expand(stage.param_keys, n_phases)
             trial_free = free | stage_params
+            if self.background_terms:
+                # 消えた相は、格子が決まらず暴走し、GSAS-II ではスケールの解放だけでも発散して、ガードが
+                # 全相の変数を戻してしまう。前の段で解放した分も含めて外す
+                gone = {f"phase{i}" for i in vanished_phases(self.backend, current)}
+                trial_free = frozenset(
+                    name
+                    for name in trial_free
+                    if name.partition(".")[0] not in gone
+                )
             snap = self.store.save(current, label=stage.name)
 
             attempt = 0

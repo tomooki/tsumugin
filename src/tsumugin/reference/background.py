@@ -55,6 +55,11 @@ def estimate_snip_background(
     return np.maximum(background, 0.0)
 
 
+def snip_window(two_theta: np.ndarray) -> int:
+    """回折線を削り落とせるクリップ窓幅 (点数)。2θ で約 2.5° に相当する。"""
+    return min(max(50, round(2.5 / float(np.median(np.diff(two_theta))))), 1000)
+
+
 def subtract_background(
     intensity: np.ndarray, *, max_window: int = 50
 ) -> np.ndarray:

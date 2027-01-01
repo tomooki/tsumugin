@@ -763,9 +763,9 @@ def test_accept_delegates_to_final_selection_engine(monkeypatch):
     calls = {}
     real = session.selection.accept
 
-    def spy(result, hypothesis_id, *, by):
+    def spy(result, hypothesis_id, *, by, **kwargs):
         calls["by"] = by
-        return real(result, hypothesis_id, by=by)
+        return real(result, hypothesis_id, by=by, **kwargs)
 
     monkeypatch.setattr(session.selection, "accept", spy)
     result = accept_hypothesis(session, "hyp-0000", by="agent", reason="ok")

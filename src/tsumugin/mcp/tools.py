@@ -24,7 +24,7 @@ from typing import Callable, Literal, Mapping, Sequence
 import numpy as np
 
 from .._json import finite_or_none
-from ..backends.base import RefinementBackend, merge_warnings
+from ..backends.base import RefinementBackend, merge_warnings, vanished_phases
 from ..errors import GSASUnavailableError, MEMUnavailableError
 from ..evidence.base import EvidenceBackend
 from ..evidence.ic import BICBackend
@@ -42,6 +42,7 @@ from ..reference.provider import ReferenceProvider
 from ._kalpha_spec import kalpha2_from_spec
 from ._session_spec import (
     background_note,
+    background_terms_from_spec,
     candidate_sets_from_spec,
     checked_histograms,
     engine_notes,
@@ -54,6 +55,7 @@ from ._session_spec import (
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
 from ..selection.engine import FinalSelectionEngine, detect_escalations
+from ..selection.review_queue import EscalationReason
 from ..sequential.trajectory import Trajectory
 from ..store.ledger import Ledger
 from ..store.snapshot import SnapshotStore
@@ -119,6 +121,9 @@ class AnalysisSession:
     # 【非破壊拡張 (M6)】: 相同定ツール (identify_phases / identify_phase_mixtures) が使う相ライブラリ
     #   供給元。末尾・既定 None の後方互換追加で、未設定時は当該ツールが error dict を返す (FR-101/110)。
     reference_provider: ReferenceProvider | None = None
+    # search_result が何回目の投入のものか。採択のとき、投入時に積んだ確認事項と突き合わせる
+    submission: int | None = None
+    background_terms: int = 0  # その投入の順位付けで合わせた背景の項数
 
 
 def submit_analysis(
@@ -129,6 +134,7 @@ def submit_analysis(
     *,
     histograms: Sequence[JointHistogram] = (),
     kalpha2: Mapping[str, object] | None = None,
+    background_terms: int | None = None,
     reason: str = "",
 ) -> dict:
     """解析を投入し、候補相集合を順位付けする。結果は以後の session 系ツールが参照する。🔵 REQ-021/022/025
@@ -148,7 +154,11 @@ def submit_analysis(
     :param kalpha2: Kα2 を**含む**実験室 X 線データのとき ``{"intensity_ratio": 0.5, "wavelength_ratio":
       λ2/λ1}`` (``{}`` は Cu Kα の既定。他の線源では wavelength_ratio が必須)。Kα2 の山を「説明できないピーク」に数えなくなる。使うのは
       未知相の判定だけで、精密化は単一波長のまま。Kα2 除去済み・放射光・中性子のデータには渡さない
-    :returns: ``mode`` / ``warnings`` / ``escalations`` / ``submission`` (session 内の投入番号) と、
+    :param background_terms: 相と一緒に合わせる背景 (Chebyshev) の項数。省略時は 6。0 は背景を合わせない
+      (背景を引き終えたデータなど)。60 点未満のデータと TOPAS (定数だけを常に合わせる) では省略時 0 で、
+      使った値は応答の ``background_terms`` に載る
+    :returns: ``mode`` / ``warnings`` / ``escalations`` / ``review_items`` (この投入で確認待ちに積んだ
+      項目の id。中身は ``list_review_queue``) / ``submission`` (session 内の投入番号) と、
       single は ``ranked[]``、joint は ``n_survivors`` / ``verified_ids``。2 回目以降の投入の仮説 id は
       ``s2-hyp-0000`` の形。不正な入力は
       ``{"error", "error_type"}``
@@ -160,6 +170,7 @@ def submit_analysis(
         candidate_phase_sets,
         histograms=histograms,
         kalpha2=kalpha2,
+        background_terms=background_terms,
         reason=reason,
     )[0]
 
@@ -211,6 +222,47 @@ def _with_id_prefix(result: SearchResult, prefix: str) -> SearchResult:
     )
 
 
+def _review_details(
+    result: SearchResult, submission: int, failed: Sequence[str], *, accepted: str | None = None
+) -> dict[EscalationReason, str]:
+    """確認待ちの一覧だけを読む人に、何を確かめるかが分かる説明を理由ごとに作る。
+
+    ``accepted`` は、確認事項が付くのが最有力ではなく採択した仮説のときの id。
+    """
+    if not result.ranked:
+        return {}
+
+    def label(hypothesis: Hypothesis) -> str:
+        phases = " + ".join(p.phase_ref for p in hypothesis.phases)
+        m = hypothesis.metrics
+        fit = "精密化に失敗" if hypothesis.id in failed or m is None else f"Rwp {m.rwp:.1f} %"
+        return f"{hypothesis.id} ({phases}、{fit})"
+
+    head = f"投入 {submission}、最有力 {label(result.ranked[0].hypothesis)}。"
+    if accepted is not None:
+        head = f"投入 {submission}、採択 {label(result.hypotheses[accepted])}、" + head.split("、", 1)[1]
+    undone = "、".join(
+        f"{hid} ({', '.join(o.stage for o in rep.stage_outcomes if o.retries)})"
+        for hid, rep in result.final_reports.items()
+        if rep.escalated
+    )
+    positions = [round(p.position, 2) for p in result.unmatched.unmatched_observed]
+    more = " ほか" if len(positions) > 5 else ""
+    details: dict[EscalationReason, str] = {
+        "all_high_r": head + "どの仮説も Rwp が大きいか、精密化に失敗しています。",
+        "unknown_phase": head
+        + (
+            f"説明できないピーク {len(positions)} 本 (2θ = {positions[:5]}{more})。"
+            if positions
+            else "説明できないピークは挙がっていませんが、どの仮説も Rwp が大きいか、ピークを調べられていません。"
+        ),
+        "guard_escalated": head + f"段の精密化が繰り返し取り消された仮説: {undone}。",
+    }
+    if len(result.ranked) >= 2:
+        details["close_competitor"] = head + f"僅差の仮説 {label(result.ranked[1].hypothesis)}。"
+    return details
+
+
 def _submit(
     session: AnalysisSession,
     two_theta: np.ndarray,
@@ -219,6 +271,7 @@ def _submit(
     *,
     histograms: Sequence[JointHistogram] = (),
     kalpha2: Mapping[str, object] | None = None,
+    background_terms: int | None = None,
     reason: str = "",
 ) -> tuple[dict, AnalysisSession]:
     """``submit_analysis`` の本体。応答と、結果を載せた次の session を返す。"""
@@ -227,6 +280,14 @@ def _submit(
         candidate_phase_sets = candidate_sets_from_spec(candidate_phase_sets)
         histograms = checked_histograms(histograms)
         kalpha2_config = kalpha2_from_spec(kalpha2)
+        if background_terms is not None and histograms:
+            raise ValueError(
+                "background_terms は単一パターンの投入だけで使えます (histograms と併用できません)"
+            )
+        n_background = (
+            0 if histograms
+            else background_terms_from_spec(background_terms, session.backend, two_theta.size)
+        )
         if kalpha2_config is not None and histograms:
             raise ValueError("kalpha2 は単一パターンの投入だけで使えます (histograms と併用できません)")
         if kalpha2_config is not None and "wavelength_ratio" not in (kalpha2 or {}):
@@ -297,6 +358,7 @@ def _submit(
             candidate_phase_sets,
             backend=session.backend,
             evidence=session.evidence,
+            background_terms=n_background,
         )
         search_result = _with_id_prefix(
             HypothesisTreeSearch(session.backend, evidence=session.evidence).adopt_analysis(
@@ -330,7 +392,7 @@ def _submit(
 
     engine = getattr(session.backend, "name", "")
     notes = list(engine_notes(engine, candidate_phase_sets))
-    checks = [background_note(engine, two_theta, intensity)]
+    checks = [background_note(engine, two_theta, intensity, fitted=n_background > 0)]
     if not histograms:  # 以下は単一パターンのピーク検出についての注意
         unmatched = search_result.unmatched
         checks += [
@@ -348,6 +410,19 @@ def _submit(
         notes.append(
             f"仮説 {failed} は精密化に失敗しました。他の仮説の確率は、これらと比べた結果ではありません。"
         )
+    vanished = {
+        hid: [h.phases[i].phase_ref for i in gone]
+        for hid, h in search_result.hypotheses.items()
+        if hid not in failed and (gone := vanished_phases(session.backend, h.phases))
+    }
+    if vanished:
+        listed = "、".join(f"{hid} ({', '.join(gone)})" for hid, gone in vanished.items())
+        notes.append(
+            f"次の仮説は、括弧内の相のスケールが 0 まで下がりました: {listed}。その相がデータに"
+            "無いか、初期の格子が実際と離れすぎています。その相の格子の値は"
+            "使わないでください。"
+            + ("スケールが 0 の相は、その後の段 (lattice_zero など) で何も解放していません。" if n_background else "")
+        )
     held = {hid: stages for hid, stages in held.items() if stages and hid not in failed}
     if held:
         # 格子の段まで戻ると、初期値のままの Rwp が残って「比べて負けた」ように見える
@@ -355,6 +430,11 @@ def _submit(
         notes.append(
             f"次の仮説は、括弧内の段の精密化が発散・異常値・悪化で取り消され、その段の変数は動いていません:"
             f" {listed}。scale_bg / lattice_zero がある仮説は、順位が低くても相が無い証拠になりません。"
+            + (
+                "格子は段に入る前に寄せてあるので、渡した値と違うことがあります。"
+                if n_background and any("lattice_zero" in stages for stages in held.values())
+                else ""
+            )
         )
     if notes:
         response["warnings"].extend(notes)
@@ -365,6 +445,7 @@ def _submit(
             "前の投入の結果を置き換えました。一覧・比較・採択できるのは今回の仮説だけです。"
         )
     response["submission"] = submission
+    response["background_terms"] = n_background
     response["escalations"] = list(detect_escalations(search_result))
 
     # 【理由付き記録】: 投入自体を mcp_submit で追記する (REQ-025) 🔵
@@ -375,11 +456,23 @@ def _submit(
             "n_candidates": n_candidates,
             "n_histograms": len(histograms),
             "submission": submission,
+            "background_terms": n_background,
             "reason": reason,
         },
     )
+    # 採択を待つと、採択しなかった投入の確認事項が人に届かない
+    response["review_items"] = [
+        item.item_id
+        for item in session.selection.notify(
+            search_result,
+            submission=submission,
+            details=_review_details(search_result, submission, failed),
+        )
+    ]
     return response, replace(
         session,
+        submission=submission,
+        background_terms=n_background,
         search_result=search_result,
         two_theta=two_theta,
         intensity=intensity,
@@ -580,7 +673,26 @@ def accept_hypothesis(
         return {"status": "error", "error": "unknown_hypothesis"}
     # 【委譲】: FinalSelectionEngine.accept が mode を同一適用し accepted 化を記録する 🔵 REQ-023
     #   (Issue #125: accept 内部でエスカレーション成立時 queue へも通知される)
-    accepted = session.selection.accept(session.search_result, hypothesis_id, by=by)
+    accepted = session.selection.accept(
+        session.search_result,
+        hypothesis_id,
+        by=by,
+        submission=session.submission,
+        details=(
+            {}
+            if session.submission is None
+            else _review_details(
+                session.search_result,
+                session.submission,
+                [
+                    hid
+                    for hid in session.search_result.hypotheses
+                    if _failed(hid, session.search_result, session.verification)
+                ],
+                accepted=hypothesis_id,
+            )
+        ),
+    )
     # 【理由付き記録】: MCP 経由の accept を追記する (selection 側 selection_accept と二重記録) 🔵 REQ-025
     session.ledger.append(
         "mcp_accept", {"hypothesis_id": hypothesis_id, "by": by, "reason": reason}
@@ -696,6 +808,14 @@ def export_gpx(
         "path": out_path,
         "hypothesis_id": hypothesis_id,
         "wavelength": finite_or_none(wavelength),
+        "warnings": (
+            [
+                "順位付けで合わせた背景は .gpx に入っていません。開いたら背景を解放して精密化してください"
+                " (そのままの Rwp は一覧の値より大きくなります)。"
+            ]
+            if session.background_terms
+            else []
+        ),
     }
 
 
@@ -1002,11 +1122,8 @@ def identify_pattern(
 def list_review_queue(session: AnalysisSession, *, include_resolved: bool = False) -> dict:
     """Review Queue の内容を返す (Issue #125)。② から ReviewQueue を読む唯一の経路。
 
-    【背景】: ``ReviewQueue`` は ``FinalSelectionEngine.decide()``/``accept()`` がエスカレーション
-      成立時に通知する追記型キューで、① には実装済みだったが ② に露出しておらず積まれた内容を
-      人間が確認する手段が無かった (DOA)。``accept_hypothesis`` は ``selection.accept`` を直接呼ぶ
-      経路だが、``FinalSelectionEngine.accept`` 自体がエスカレーション検出時に queue へ通知する
-      よう修正済みなので、本ツールは常に空を返す DOA にはならない。
+    【積まれる時点】: ``submit_analysis`` がエスカレーションを検出したとき (最有力の仮説について) と、
+      ``accept_hypothesis`` が最有力以外の仮説を採択したとき。同じ投入の同じ仮説・同じ理由は 1 件だけ。
     【委譲】: ``session.selection.review_queue`` (``FinalSelectionEngine.review_queue`` プロパティ)
       から ``ReviewQueue`` を取得し、``items``/``unresolved`` を素の型 list[dict] に変換して返す。
     【queue 未注入 (error 縮退)】: ``review_queue`` が ``None`` (未注入) のときは **「0 件」と
@@ -1017,7 +1134,8 @@ def list_review_queue(session: AnalysisSession, *, include_resolved: bool = Fals
     【テスト対応】: tests/mcp/test_review_tools.py の list_review_queue 系。
 
     :param include_resolved: True で解決済みも含めた全件を返す (既定は未解決のみ)
-    :returns: 成功時 ``{"status":"ok","items":[...],"unresolved_count":N,"total_count":M}``。
+    :returns: 成功時 ``{"status":"ok","items":[...],"unresolved_count":N,"total_count":M,
+      "current_submission":K}``。各項目の ``submission`` は何回目の投入についての確認か。
       queue 未注入時は ``{"status":"error","error":...,"error_type":"no_review_queue"}``
     """
     queue = session.selection.review_queue
@@ -1039,11 +1157,14 @@ def list_review_queue(session: AnalysisSession, *, include_resolved: bool = Fals
                 "frame_index": it.frame_index,
                 "detail": it.detail,
                 "resolved": it.resolved,
+                "submission": it.submission,
             }
             for it in source
         ],
         "unresolved_count": len(queue.unresolved),
         "total_count": len(queue.items),
+        # 項目の submission がこれより小さければ、置き換えられた投入についての確認事項
+        "current_submission": session.submission,
     }
 
 

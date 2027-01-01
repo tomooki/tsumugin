@@ -37,6 +37,7 @@ class ReviewItem:
     frame_index: int | None  # 【関連フレーム index】: 単一パターン解析等では None 🔵
     detail: str  # 【補足説明】: 自然言語 (既定は空文字) 🔵
     resolved: bool = False  # 【解決済みか】: resolve は resolved=True への状態遷移で表現 🔵 P2
+    submission: int | None = None  # 何回目の投入 (② submit_analysis) についての確認か
 
 
 class ReviewQueue:
@@ -61,6 +62,7 @@ class ReviewQueue:
         hypothesis_id: str | None = None,
         frame_index: int | None = None,
         detail: str = "",
+        submission: int | None = None,
     ) -> ReviewItem:
         """【機能概要】: エスカレーションを 1 件 Queue へ追記し生成した ReviewItem を返す。
 
@@ -77,6 +79,7 @@ class ReviewQueue:
             hypothesis_id=hypothesis_id,
             frame_index=frame_index,
             detail=detail,
+            submission=submission,
         )
         # 【内部列へ追記】: 追記のみ (削除・上書きなし) で P2 を担保する 🔵
         self._items.append(item)
@@ -90,6 +93,7 @@ class ReviewQueue:
                     "hypothesis_id": hypothesis_id,
                     "frame_index": frame_index,
                     "detail": detail,
+                    **({} if submission is None else {"submission": submission}),
                 },
             )
         return item

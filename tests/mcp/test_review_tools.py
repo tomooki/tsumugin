@@ -105,6 +105,7 @@ def test_list_review_queue_items_carry_all_fields():
         "frame_index": 2,
         "detail": "note",
         "resolved": False,
+        "submission": None,
     }
 
 

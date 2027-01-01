@@ -20,7 +20,7 @@ from tsumugin.model import Hypothesis
 from tsumugin.search.tree import SearchResult
 from tsumugin.store.ledger import Ledger
 
-from .review_queue import EscalationReason, ReviewQueue
+from .review_queue import EscalationReason, ReviewItem, ReviewQueue
 
 
 def detect_escalations(
@@ -218,6 +218,27 @@ class FinalSelectionEngine:
             rationale=rationale,
         )
 
+    def notify(
+        self,
+        result: SearchResult,
+        *,
+        submission: int,
+        details: Mapping[EscalationReason, str] = MappingProxyType({}),
+    ) -> tuple[ReviewItem, ...]:
+        """裁定を待たずにエスカレーションを Review Queue へ積み、積んだ項目を返す (FR-421)。
+
+        確認事項は最有力の仮説に付く。同じ ``submission`` で ``accept`` しても、同じ仮説の同じ理由は
+        二重に積まれない。
+        """
+        best = result.ranked[0].hypothesis.id if result.ranked else None
+        return self._notify_queue(
+            detect_escalations(result),
+            hypothesis_id=best,
+            frame_index=None,
+            submission=submission,
+            details=details,
+        )
+
     def accept(
         self,
         result: SearchResult,
@@ -225,6 +246,8 @@ class FinalSelectionEngine:
         *,
         by: Literal["agent", "human"],
         frame_index: int | None = None,
+        submission: int | None = None,
+        details: Mapping[EscalationReason, str] = MappingProxyType({}),
     ) -> Hypothesis:
         """【機能概要】: 指定仮説を明示的に accept し accepted 化した新 Hypothesis を返す。
 
@@ -254,12 +277,15 @@ class FinalSelectionEngine:
             escalations=escalations,
         )
         # 【Queue 通知 (Issue #125)】: 検出条件が空なら _notify_queue は何もしない (ループ 0 回) 🔵
-        # 【⚠ 二重通知の前提】: ReviewQueue.add はデデュープしない (追記型)。同一 result に対し
-        #   decide() と accept() を**両方**呼ぶと同じ reason が 2 件積まれる。現状 decide() の呼び手は
-        #   ② に無く (テストのみ)、この経路は発生しない。将来 decide() を ② 配線する際は、
-        #   decide→accept を同一 result で両方叩かない (accept は decide 未経由の直接確定に限る) か、
-        #   ReviewQueue 側に item_id 冪等性を入れること。
-        self._notify_queue(escalations, hypothesis_id=hypothesis_id, frame_index=frame_index)
+        # 【⚠ 二重通知の前提】: submission を渡さない呼び出しはデデュープしない。同一 result に対し
+        #   decide() と accept() を両方呼ぶと同じ reason が 2 件積まれる (decide() は ② から呼ばれない)。
+        self._notify_queue(
+            escalations,
+            hypothesis_id=hypothesis_id,
+            frame_index=frame_index,
+            submission=submission,
+            details=details,
+        )
         return self._register_accept(hyp, by=by, rationale=rationale)
 
     def revert(self, hypothesis_id: str, *, note: str = "") -> Hypothesis:
@@ -330,12 +356,29 @@ class FinalSelectionEngine:
         *,
         hypothesis_id: str | None,
         frame_index: int | None,
-    ) -> None:
+        submission: int | None = None,
+        details: Mapping[EscalationReason, str] = MappingProxyType({}),
+    ) -> tuple[ReviewItem, ...]:
         # 【Queue 通知】: 注入時のみ検出した各 reason を Review Queue へ追記する (ブロックしない) 🔵
         if self._queue is None:
-            return
-        for reason in escalations:
-            self._queue.add(reason, hypothesis_id=hypothesis_id, frame_index=frame_index)
+            return ()
+        # 投入番号があるときだけ重複を除く。番号が無いと、別の結果の同じ id (hyp-0000) と区別できない
+        known = {
+            (it.reason, it.hypothesis_id)
+            for it in self._queue.items
+            if submission is not None and it.submission == submission
+        }
+        return tuple(
+            self._queue.add(
+                reason,
+                hypothesis_id=hypothesis_id,
+                frame_index=frame_index,
+                detail=details.get(reason, ""),
+                submission=submission,
+            )
+            for reason in escalations
+            if (reason, hypothesis_id) not in known
+        )
 
     def _build_rationale(
         self,

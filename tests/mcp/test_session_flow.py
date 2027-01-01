@@ -113,12 +113,12 @@ def test_unexplained_peaks_reach_the_review_queue():
     assert listed["unmatched_observed"]
     assert listed["escalations"] == submitted["escalations"]
 
-    assert call("list_review_queue") == {
-        "status": "ok", "items": [], "unresolved_count": 0, "total_count": 0
-    }
-    call("accept_hypothesis", hypothesis_id="hyp-0000", by="human")
+    # 採択を待たずに確認待ちへ積まれ、採択しても増えない
     queue = call("list_review_queue")
     assert "unknown_phase" in [it["reason"] for it in queue["items"]]
+    assert [it["item_id"] for it in queue["items"]] == submitted["review_items"]
+    call("accept_hypothesis", hypothesis_id="hyp-0000", by="human")
+    assert call("list_review_queue") == queue
     done = call("resolve_review_item", item_id=queue["items"][0]["item_id"], note="確認した")
     assert done["status"] == "resolved"
 
@@ -655,7 +655,9 @@ def test_real_engine_flow_from_cif_to_gpx(tmp_path):
 
     out, after = SESSION_TRANSITIONS["submit_analysis"](session, tt, observed(nacl), [[nacl], [kcl]])
     assert out["ranked"][0]["id"] == "hyp-0000" and out["ranked"][0]["rwp"] < 1.0
-    assert out["warnings"] == [] and out["escalations"] == []
+    # KCl はデータに無いので、消えたことだけが伝わる
+    assert all("スケールが 0" in w and "(KCl)" in w for w in out["warnings"])
+    assert out["escalations"] == []
     exported = export_gpx(after, str(tmp_path / "o.gpx"), "hyp-0000")
     assert exported["status"] == "ok" and exported["wavelength"] == 0.7
     assert (tmp_path / "o.gpx").exists()

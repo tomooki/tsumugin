@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import tempfile
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -34,7 +35,7 @@ from .._json import finite_or_none
 from ..errors import GSASUnavailableError
 from ..model import LatticeParams, PhaseInstance, SigmaSource
 from ..model import strip_lattice_sigma as _strip_sigma
-from .base import RefinementModel, RefinementResult, parse_param
+from .base import RefinementModel, RefinementResult, parse_param, vanished_phases
 
 _DEFAULT_WAVELENGTH = 1.5406  # Cu Kα1 (Å)
 _MAX_SIMULATED_POINTS = 24_000  # GSAS-II は 25000 点を超える計算パターンを断る
@@ -162,6 +163,8 @@ class GSASIIBackend:
     """
 
     name = "gsasii"
+    fits_background = True
+    scale_floor = 1e-12  # GSAS-II が負になった相スケールを置き換える値
 
     def __init__(self, *, wavelength: float = _DEFAULT_WAVELENGTH) -> None:
         if not gsasii_available():
@@ -214,7 +217,7 @@ class GSASIIBackend:
         intensity = np.asarray(model.intensity, dtype=float)
 
         scale_free, cell_free = self._recognized(model.free_params, len(model.phases))
-        any_free = bool(scale_free or cell_free)
+        any_free = bool(scale_free or cell_free or model.background_terms)
 
         with tempfile.TemporaryDirectory(prefix="tsumugin-g2ref-") as tmp:
             tmp_path = Path(tmp)
@@ -230,6 +233,20 @@ class GSASIIBackend:
                 model.weights,
                 notes=notes,
             )
+
+            if model.background_terms:
+                hist.set_refinements(
+                    {
+                        "Background": {
+                            "type": "chebyschev-1",
+                            "no. coeffs": int(model.background_terms),
+                            "refine": True,
+                        }
+                    }
+                )
+                # GSAS-II はヒストグラムのスケールを既定で解放している。相スケールと完全に縮退し、相を何も
+                # 解放しない評価で動くと、次の段の相スケールが効かないように見えて取り消される
+                hist.data["Sample Parameters"]["Scale"][1] = False
 
             for i, g2ph in enumerate(g2phases):
                 if i in cell_free:
@@ -270,6 +287,16 @@ class GSASIIBackend:
 
             new_phases = self._read_back(g2phases, hist, model.phases, cell_free)
 
+        gone = scale_free & set(vanished_phases(self, new_phases))
+        if model.background_terms and gone:
+            # 背景と一緒に合わせた相スケールが負へ向かうと、GSAS-II は下限に置き換えたまま発散する
+            # (chi2 が 1e20 になる)。その相を下限に固定し、残りだけでやり直す。発散した計算では実在する相も
+            # 一緒に落ちうるので、1 相ずつ固定して最も良く合うものを採る
+            return min(
+                (self.refine(self._without(model, i), max_cycles=max_cycles) for i in sorted(gone)),
+                key=lambda r: r.chi2,
+            )
+
         return RefinementResult(
             phases=new_phases,
             chi2=chi2,
@@ -283,6 +310,18 @@ class GSASIIBackend:
         )
 
     # ---- 内部ヘルパ -----------------------------------------------------
+
+    def _without(self, model: RefinementModel, index: int) -> RefinementModel:
+        """``index`` の相をスケールの下限に置き、その相のパラメータを解放しない模型。"""
+        phases = list(model.phases)
+        phases[index] = phases[index].with_updates(scale=self.scale_floor)
+        return replace(
+            model,
+            phases=tuple(phases),
+            free_params=frozenset(
+                n for n in model.free_params if n.partition(".")[0] != f"phase{index}"
+            ),
+        )
 
     def _build_project(
         self,
