@@ -147,7 +147,7 @@ def action_from_dict(d: Mapping[str, object]) -> AnalysisAction:
         _refuse_unknown_keys(d, SetAbsorption)
         # value / refine の欠落を既定に倒さない — 0 は「吸収なし」、false は「固定」という指示である。
         return SetAbsorption(
-            _hist_id(d["hist_id"], "SetAbsorption.hist_id"),
+            read_hist_id(d["hist_id"], "SetAbsorption.hist_id"),
             _finite(d["value"], "SetAbsorption.value"),
             _flag(d["refine"], "SetAbsorption.refine"),
         )
@@ -200,10 +200,14 @@ def _phase_atom_pairs(value: object, key: str) -> tuple[tuple[str, str], ...]:
 
 
 def _integer(value: object, key: str) -> int:
-    return int(_finite(value, key))
+    """整数を読む。端数・真偽値・文字列は断る (0.9 を 0 に切ると別のヒストグラムに掛かる)。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value % 1 != 0:
+        raise ValueError(f"{key} は整数である必要があります: {value!r}")
+    return int(value)
 
 
-def _hist_id(value: object, key: str) -> int:
+def read_hist_id(value: object, key: str) -> int:
+    """ヒストグラム索引 (0 以上の整数) を読む。"""
     number = _integer(value, key)
     if number < 0:
         raise ValueError(f"{key} は 0 以上のヒストグラム索引です: {value!r}")
@@ -213,7 +217,7 @@ def _hist_id(value: object, key: str) -> int:
 #: ResidualFeatures の各フィールドの読み方 (hist_id は必須、他は省略すると既定 = シグナルなし)。
 #: 数は有限だけを受ける — NaN は「提案なし」に、inf は JSON へ化ける。
 _FEATURE_READERS = {
-    "hist_id": _hist_id,
+    "hist_id": read_hist_id,
     "low_freq_bg_residual": _finite,
     "fwhm_ratio": _finite,
     "unindexed_peak_frac": _finite,

@@ -143,6 +143,10 @@ def test_atoms_sharing_one_uiso_are_frozen_together(key):
 @pytest.mark.parametrize("feature", [
     {"hist_id": -1, "absorption_uncertain": True},
     {"hist_id": 5, "absorption_uncertain": True},
+    {"hist_id": 0.9, "absorption_uncertain": True},
+    {"hist_id": "0", "asymmetry_residual": 5.0},
+    {"hist_id": True},
+    {"absorption_uncertain": True},
     {"hist_id": 0, "low_freq_bg_residual": float("inf")},
     {"hist_id": 0, "bg_extrema_count": float("inf")},
     {"hist_id": 0, "intensity_bias": float("nan")},
@@ -162,6 +166,7 @@ def test_the_background_count_defaults_to_the_one_that_was_fitted():
 def test_fixing_absorption_removes_the_release_stage_carried_in_specs():
     """解放段を残したまま 0 を入れても初期値にしかならず、固定したつもりで精密化が続く。"""
     stages = [{"label": "abs", "flags": {"absorption": True}},
+              {"label": "only", "flags": {"absorption": True, "freeze_others": True}},
               {"label": "both", "flags": {"absorption": True, "size_strain": True}}]
     runner = _Runner()
     action = {"type": "SetAbsorption", "hist_id": 0, "value": 0.0, "refine": False}
@@ -273,3 +278,35 @@ def test_the_radiation_defaults_to_the_one_in_specs():
     assert propose_next_actions(result, [{"hist_id": 0, "asymmetry_residual": 5.0}]) == {
         "proposals": []
     }
+
+
+@pytest.mark.parametrize("fix_first", [True, False])
+def test_releasing_absorption_by_release_params_counts_as_a_release(fix_first):
+    fix = {"type": "SetAbsorption", "hist_id": 0, "value": 0.1, "refine": False}
+    free = {"type": "ReleaseParams", "label": "abs", "flags": {"absorption": True}}
+    runner = _Runner()
+    actions = [fix, free] if fix_first else [free, fix]
+    assert "error" in refine_with_revisions([_H], [_MAIN], actions, runner=runner)
+    assert not runner.inputs
+
+
+def test_a_broken_stage_in_specs_does_not_raise():
+    result = {**_run()}
+    result["specs"] = {**result["specs"], "stages": [{"label": "a", "flags": 5}]}
+    assert propose_next_actions(result, [{"hist_id": 0}]) == {"proposals": []}
+
+
+def test_releasing_absorption_starts_from_the_declared_value():
+    """0 から始めると specs の物理値が消え、次の周で「その値で固定」も出せなくなる。"""
+    result = json.loads(json.dumps(
+        auto_rietveld([{**_H, "absorption": 0.7}], [_MAIN], runner=_Runner())))
+    out = propose_next_actions(result, [{"hist_id": 0, "absorption_uncertain": True}])
+    (free,) = [p["action"] for p in out["proposals"] if p["action"]["refine"]]
+    assert free["value"] == 0.7
+
+
+def test_a_fractional_histogram_index_is_refused():
+    runner = _Runner()
+    action = {"type": "SetAbsorption", "hist_id": 0.9, "value": 0.5, "refine": False}
+    assert "error" in refine_with_revisions([_H, _H], [_MAIN], [action], runner=runner)
+    assert not runner.inputs

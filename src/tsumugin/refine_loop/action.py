@@ -162,13 +162,21 @@ def releases_absorption(stages: tuple[RefinementStage, ...]) -> bool:
     return any("absorption" in stage.flags for stage in stages)
 
 
+#: それだけでは何も解放しない段フラグ (他の解放の範囲・手順を変えるだけ)
+_MODIFIER_FLAGS = frozenset({
+    "freeze_others", "restrict_d_min", "cell_phases", "occupancy_phases",
+    "preferred_orientation_phases",
+})
+
+
 def _without_absorption(stages: tuple[RefinementStage, ...]) -> tuple[RefinementStage, ...]:
-    """追加段階から吸収の解放を外す (他に何も解放しない段は段ごと落とす)。"""
+    """追加段階から吸収の解放を外す。他に何も解放しない段は段ごと落とす — ``freeze_others`` だけ
+    残すと「全部凍結して終わる」段になり、最終の自由度と esd が変わる。"""
     kept = []
     for stage in stages:
         if "absorption" in stage.flags:
             flags = {k: v for k, v in stage.flags.items() if k != "absorption"}
-            if not flags:
+            if not set(flags) - _MODIFIER_FLAGS:
                 continue
             stage = dataclasses.replace(stage, flags=flags)
         kept.append(stage)

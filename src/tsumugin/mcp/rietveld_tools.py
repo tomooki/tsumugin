@@ -51,7 +51,13 @@ from ..gpxstore import fallback_warning, is_fallback_warning
 from ._degrade import degrade_oserror
 from ._gpx_spec import gpx_args
 from ._recipe_spec import stage_from_dict, stage_to_dict, stages_from_dicts
-from ..refine_loop.action import AnalysisInput, RestrictUiso, SetAbsorption, releases_absorption
+from ..refine_loop.action import (
+    AnalysisInput,
+    ReleaseParams,
+    RestrictUiso,
+    SetAbsorption,
+    releases_absorption,
+)
 from ..refine_loop.diagnostics import ActionProposal, ResidualFeatures
 from ..refine_loop.diagnostics import propose_next_actions as _propose
 from ..refine_loop.orchestrator import _default_gsas_runner
@@ -59,6 +65,7 @@ from ..refine_loop.serialization import (
     action_from_dict,
     features_from_dicts,
     proposals_payload,
+    read_hist_id,
     unknown_feature_keys,
 )
 #: 反射位置を自前で立てるときの既定波長 (Cu Kα1 = 実験室 X 線であるという**主張**)。
@@ -1092,7 +1099,10 @@ def _absorption_release_blocked(result: Mapping[str, object]) -> str:
     if isinstance(histograms, (list, tuple)) and any(map(_is_reflection, histograms)):
         return "反射光学系のヒストグラムが混ざる"
     if isinstance(stages, (list, tuple)) and any(
-        isinstance(s, Mapping) and "absorption" in (s.get("flags") or {}) for s in stages
+        isinstance(s, Mapping)
+        and isinstance(s.get("flags"), Mapping)
+        and "absorption" in s["flags"]
+        for s in stages
     ):
         return "この結果は既に吸収を解放している (specs.stages)"
     return ""
@@ -1120,9 +1130,10 @@ def _defaults_from_specs(
     out: dict[str, object] = {}
     if specs.get("background_coeffs") is not None:
         out["n_background_coeffs"] = specs["background_coeffs"]
-    histograms, index = specs.get("histograms"), feature.get("hist_id")
-    if isinstance(histograms, (list, tuple)) and isinstance(index, int):
-        spec = histograms[index] if 0 <= index < len(histograms) else None
+    histograms = specs.get("histograms")
+    if isinstance(histograms, (list, tuple)):
+        index = read_hist_id(feature["hist_id"], "hist_id")
+        spec = histograms[index] if index < len(histograms) else None
         if isinstance(spec, Mapping) and spec.get("radiation") is not None:
             radiation = Radiation(spec["radiation"])
             out["radiation_is_tof"] = radiation.is_tof
@@ -1328,13 +1339,17 @@ def refine_with_revisions(
                     notes.append(
                         f"RestrictUiso の labels {ignored} は解放集合に無いので使っていません"
                     )
+            if isinstance(action, ReleaseParams) and "absorption" in action.flags:
+                absorption_modes.add(True)
             if isinstance(action, SetAbsorption):
                 absorption_modes.add(action.refine)
-                if len(absorption_modes) > 1:
-                    raise ValueError(
-                        "SetAbsorption の解放 (refine=true) と固定 (false) は 1 回に混ぜられません — "
-                        "解放段は全ヒストグラム共通なので、後の手が前の手を打ち消します"
-                    )
+            if len(absorption_modes) > 1:
+                raise ValueError(
+                    "吸収の解放 (SetAbsorption refine=true / ReleaseParams absorption) と固定 "
+                    "(refine=false) は 1 回に混ぜられません — 解放段は全ヒストグラム共通なので、"
+                    "後の手が前の手を打ち消します"
+                )
+            if isinstance(action, SetAbsorption):
                 if (
                     not action.refine
                     and len(inp.histograms) > 1

@@ -261,7 +261,7 @@ def propose_next_actions(
                 if f.hist_id < len(result.hist_absorption)
                 else 0.0
             )
-            cands = [("abs_free", 0.0, True)]
+            cands = [("abs_free", max(cur, 0.0), True)]  # 物理値があればそこから
             if abs(cur) > 1e-6:
                 cands.append(("abs_fixed", cur, False))
             cands.append(("abs_zero", 0.0, False))
