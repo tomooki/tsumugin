@@ -111,6 +111,7 @@ def test_features_from_dicts():
     {"labels": None},
     {"labels": "Cu"},  # tuple("Cu") = ("C", "u")
     {"labels": ["Cu", 1]},
+    {"labels": ["Cu"], "phase_name": "P1"},  # 綴り違いのまま全相に掛けない
 ])
 def test_restrict_uiso_without_a_label_list_is_refused(broken):
     with pytest.raises((KeyError, ValueError)):
@@ -118,10 +119,12 @@ def test_restrict_uiso_without_a_label_list_is_refused(broken):
 
 
 @pytest.mark.parametrize("broken", [
-    {"value": 0.1},  # hist_id 欠落
-    {"hist_id": 0},  # value 欠落を 0 に倒すと「吸収なしに固定」に化ける
-    {"hist_id": 0, "value": None},
-    {"hist_id": 0, "value": float("nan")},
+    {"value": 0.1, "refine": False},  # hist_id 欠落
+    {"hist_id": 0, "refine": False},  # value 欠落を 0 に倒すと「吸収なしに固定」に化ける
+    {"hist_id": 0, "value": None, "refine": False},
+    {"hist_id": 0, "value": float("nan"), "refine": False},
+    {"hist_id": 0, "value": 0.1},  # refine 欠落を「固定」に倒さない
+    {"hist_id": 0, "value": 0.1, "refined": True, "refine": False},  # 綴り違い
     {"hist_id": 0, "value": 0.1, "refine": "false"},  # bool("false") は True
 ])
 def test_set_absorption_with_a_broken_field_is_refused(broken):

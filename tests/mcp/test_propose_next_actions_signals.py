@@ -225,3 +225,51 @@ def test_a_declared_physical_absorption_is_offered_as_the_fixed_value():
     assert {"type": "SetAbsorption", "hist_id": 0, "value": 0.7, "refine": False} in [
         p["action"] for p in out["proposals"]
     ]
+
+
+def test_releasing_and_fixing_absorption_in_one_call_is_refused():
+    """段は全ヒストグラム共通 — 混ぜると後の手が前の手を黙って打ち消す。"""
+    runner = _Runner()
+    actions = [{"type": "SetAbsorption", "hist_id": 0, "value": 0.0, "refine": True},
+               {"type": "SetAbsorption", "hist_id": 1, "value": 0.7, "refine": False}]
+    assert "error" in refine_with_revisions([_H, _H], [_MAIN], actions, runner=runner)
+    assert not runner.inputs
+
+
+def test_fixing_one_histogram_says_the_shared_release_is_gone():
+    stages = [{"label": "abs", "flags": {"absorption": True}}]
+    action = {"type": "SetAbsorption", "hist_id": 0, "value": 0.0, "refine": False}
+    out = refine_with_revisions([_H, _H], [_MAIN], [action], stages=stages, runner=_Runner())
+    assert any("全ヒストグラム共通" in w for w in out["warnings"])
+
+
+def test_absorption_already_released_is_not_offered_again():
+    stages = [{"label": "abs", "flags": {"absorption": True}}]
+    result = json.loads(json.dumps(
+        auto_rietveld([_H], [_MAIN], stages=stages, runner=_Runner())))
+    out = propose_next_actions(result, [{"hist_id": 0, "absorption_uncertain": True}])
+    assert [p["action"]["refine"] for p in out["proposals"]] == [False]
+    assert any("既に" in w for w in out["warnings"])
+    runner = _Runner()
+    action = {"type": "SetAbsorption", "hist_id": 0, "value": 0.1, "refine": True}
+    refine_with_revisions([_H], [_MAIN], [action], stages=stages, runner=runner)
+    assert len(runner.inputs[0].extra_stages) == 1  # 同じ段を重ねない
+
+
+@pytest.mark.parametrize("free", [None, ("Pb", "O1")])
+def test_keeping_only_frozen_atoms_is_refused(free):
+    """frozen_uiso_labels は解放指定に勝つ — 残すと言った原子が凍結済みなら 1 つも動かない。"""
+    phase = PhaseSpec("a.cif", "Main", free_uiso_labels=free, frozen_uiso_labels=("O1",)).to_dict()
+    runner = _Runner()
+    action = {"type": "RestrictUiso", "labels": ["O1"], "phase": "Main"}
+    assert "error" in refine_with_revisions([_H], [phase], [action], runner=runner)
+    assert not runner.inputs
+
+
+def test_the_radiation_defaults_to_the_one_in_specs():
+    """線種を省くと X 線扱いになり、CW 中性子では効かない段が安全手として返っていた。"""
+    neutron = {**_H, "radiation": Radiation.NEUTRON_CW.value}
+    result = json.loads(json.dumps(auto_rietveld([neutron], [_MAIN], runner=_Runner())))
+    assert propose_next_actions(result, [{"hist_id": 0, "asymmetry_residual": 5.0}]) == {
+        "proposals": []
+    }

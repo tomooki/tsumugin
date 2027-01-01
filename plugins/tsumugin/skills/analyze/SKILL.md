@@ -456,7 +456,7 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
    - `result` は **`specs` ごと**渡す。`features` は `[{"hist_id": 0, ...}]` で、当てはまるものだけ入れる:
      `low_freq_bg_residual` / `n_background_coeffs` / `bg_extrema_count` (背景)、`fwhm_ratio` (幅)、
      `asymmetry_residual` (非対称)、`intensity_bias` (選択配向)、`unindexed_peak_frac` (相不足)、
-     `edge_low_snr` (端の低 S/N)。`n_background_coeffs` は省くと `specs` の値になる。中性子は `radiation_is_neutron`、TOF は `radiation_is_tof` も true にする。
+     `edge_low_snr` (端の低 S/N)。`n_background_coeffs` は省くと `specs` の値になる。線種も `specs` から補う。
    - **Uiso が負・0.5 Å² 超・null の原子があるとき** (`atom_uiso` を見る): `diverged_uiso_atoms: [["相名", "ラベル"]]`
      → その原子を解放から外す `RestrictUiso` が返る。
    - **吸収が負に振れた・決まらないとき**: `absorption_uncertain: true` → 解放・0 固定・(`specs` に書いた

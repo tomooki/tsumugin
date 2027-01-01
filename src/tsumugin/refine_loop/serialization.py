@@ -62,6 +62,14 @@ def _finite(value: object, key: str) -> float:
     return number
 
 
+def _refuse_unknown_keys(d: Mapping[str, object], cls: type) -> None:
+    """綴り違いのキーを断る (``phase_name`` と書くと黙って全相に掛かる)。"""
+    allowed = {"type", *(f.name for f in fields(cls))}
+    unknown = sorted(str(k) for k in d if k not in allowed)
+    if unknown:
+        raise ValueError(f"{cls.__name__} に不明なキー {unknown} (使えるのは {sorted(allowed)})")
+
+
 def action_to_dict(action: AnalysisAction) -> dict[str, object]:
     """AnalysisAction を ``{"type": クラス名, ...}`` の素の型 dict へ写像する。"""
     name = type(action).__name__
@@ -128,6 +136,7 @@ def action_from_dict(d: Mapping[str, object]) -> AnalysisAction:
         groups = tuple(tuple(str(a) for a in g) for g in (d.get("groups") or ()))
         return SetMixedOccupancy(str(d["phase"]), groups)
     if t == "RestrictUiso":
+        _refuse_unknown_keys(d, RestrictUiso)
         # 欠落を () に倒さない — () は「1 原子も解放しない」(#189) なので ADP の凍結に化ける。
         phase = d.get("phase")
         return RestrictUiso(
@@ -135,11 +144,12 @@ def action_from_dict(d: Mapping[str, object]) -> AnalysisAction:
             phase=str(phase) if phase is not None else None,
         )
     if t == "SetAbsorption":
-        # value の欠落を 0 に倒さない — 0 は「吸収なし」という値である。
+        _refuse_unknown_keys(d, SetAbsorption)
+        # value / refine の欠落を既定に倒さない — 0 は「吸収なし」、false は「固定」という指示である。
         return SetAbsorption(
             _hist_id(d["hist_id"], "SetAbsorption.hist_id"),
             _finite(d["value"], "SetAbsorption.value"),
-            _flag(d.get("refine"), "SetAbsorption.refine"),
+            _flag(d["refine"], "SetAbsorption.refine"),
         )
     raise ValueError(f"未知の Action 型: {t!r}")
 

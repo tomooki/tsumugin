@@ -34,6 +34,7 @@ from ..autorietveld import (
     Geometry,
     HistogramSpec,
     PhaseSpec,
+    Radiation,
     StabilityOptions,
     ValidityReport,
 )
@@ -50,7 +51,7 @@ from ..gpxstore import fallback_warning, is_fallback_warning
 from ._degrade import degrade_oserror
 from ._gpx_spec import gpx_args
 from ._recipe_spec import stage_from_dict, stage_to_dict, stages_from_dicts
-from ..refine_loop.action import AnalysisInput, RestrictUiso, SetAbsorption
+from ..refine_loop.action import AnalysisInput, RestrictUiso, SetAbsorption, releases_absorption
 from ..refine_loop.diagnostics import ActionProposal, ResidualFeatures
 from ..refine_loop.diagnostics import propose_next_actions as _propose
 from ..refine_loop.orchestrator import _default_gsas_runner
@@ -1084,9 +1085,17 @@ def _is_reflection(histogram: object) -> bool:
     )
 
 
-def _has_reflection(result: Mapping[str, object]) -> bool:
-    histograms = _specs_of_result(result).get("histograms")
-    return isinstance(histograms, (list, tuple)) and any(map(_is_reflection, histograms))
+def _absorption_release_blocked(result: Mapping[str, object]) -> str:
+    """吸収の解放を提案できない理由 (提案できるなら空)。"""
+    specs = _specs_of_result(result)
+    histograms, stages = specs.get("histograms"), specs.get("stages")
+    if isinstance(histograms, (list, tuple)) and any(map(_is_reflection, histograms)):
+        return "反射光学系のヒストグラムが混ざる"
+    if isinstance(stages, (list, tuple)) and any(
+        isinstance(s, Mapping) and "absorption" in (s.get("flags") or {}) for s in stages
+    ):
+        return "この結果は既に吸収を解放している (specs.stages)"
+    return ""
 
 
 def _declared_absorption(result: Mapping[str, object]) -> tuple[float, ...]:
@@ -1104,6 +1113,23 @@ def _declared_absorption(result: Mapping[str, object]) -> tuple[float, ...]:
     )
 
 
+def _defaults_from_specs(
+    specs: Mapping[str, object], feature: Mapping[str, object]
+) -> dict[str, object]:
+    """残差シグネチャが省略した値のうち、``specs`` から分かるもの。"""
+    out: dict[str, object] = {}
+    if specs.get("background_coeffs") is not None:
+        out["n_background_coeffs"] = specs["background_coeffs"]
+    histograms, index = specs.get("histograms"), feature.get("hist_id")
+    if isinstance(histograms, (list, tuple)) and isinstance(index, int):
+        spec = histograms[index] if 0 <= index < len(histograms) else None
+        if isinstance(spec, Mapping) and spec.get("radiation") is not None:
+            radiation = Radiation(spec["radiation"])
+            out["radiation_is_tof"] = radiation.is_tof
+            out["radiation_is_neutron"] = radiation.is_neutron
+    return out
+
+
 def _features_with_specs(
     result: Mapping[str, object], features: Sequence[Mapping[str, object]]
 ) -> "tuple[tuple[ResidualFeatures, ...], list[str]]":
@@ -1112,10 +1138,9 @@ def _features_with_specs(
     :raises ValueError: 無いヒストグラムを指すとき (適用できない提案を作らない)
     """
     specs = _specs_of_result(result)
-    n_bg = specs.get("background_coeffs")
-    if n_bg is not None:
-        # 省略した背景項数は実際の値にする — 既定の 6 で補うと、12 項の解に「6→9 へ増項」と言う。
-        features = [{"n_background_coeffs": n_bg, **f} for f in features]
+    # 省略した値は実際の入力で補う — 背景項数を既定の 6 にすると 12 項の解に「6→9 へ増項」と言い、
+    # 線種を X 線にすると中性子では効かない X 線専用の段を安全手として返す。
+    features = [{**_defaults_from_specs(specs, f), **f} for f in features]
     feats = list(features_from_dicts(features))
     warnings: list[str] = []
     unknown = unknown_feature_keys(features)
@@ -1139,17 +1164,14 @@ def _features_with_specs(
 
 
 def _ignored_restrict_labels(action: RestrictUiso, inp: AnalysisInput) -> list[str]:
-    """限定の labels のうち、対象のどの相の解放集合にも無いもの (綴り違いか、元から固定)。
+    """限定の labels のうち、対象のどの相でも解放されないもの (綴り違いか、元から固定)。
 
-    解放集合を明示していない相 (全原子) のラベルはここでは分からない — エンジンが検査する。
+    解放集合を明示していない相 (全原子) に無いラベルはここでは分からない — エンジンが検査する。
     """
-    current = [
-        p.free_uiso_labels for p in inp.phases if action.phase in (None, p.phase_name)
-    ]
-    if any(c is None for c in current):
-        return []
-    released = {lab for c in current for lab in c or ()}
-    return [lab for lab in action.labels if lab not in released]
+    kept = {
+        lab for p in inp.phases if action.phase in (None, p.phase_name) for lab in action.kept_in(p)
+    }
+    return [lab for lab in action.labels if lab not in kept]
 
 
 def _check_absorption_geometry(action: SetAbsorption, inp: AnalysisInput) -> None:
@@ -1213,15 +1235,14 @@ def propose_next_actions(
     # 相の指定を読むのは要るときだけ — 読めない specs が無関係な提案を巻き添えにしない。
     phases, why = _phases_of_result(result) if diverged else (None, "")
     proposals = _propose(reconstructed, feats, phases=phases)
-    if _has_reflection(result):
-        # 解放段は全ヒストグラムに掛かるので、反射光学系が混ざる同時精密化では使えない。
+    blocked = _absorption_release_blocked(result)
+    if blocked:
         usable = tuple(
             p for p in proposals if not (isinstance(p.action, SetAbsorption) and p.action.refine)
         )
         if len(usable) < len(proposals):
             warnings.append(
-                "反射光学系のヒストグラムが混ざるので、吸収の解放 (全ヒストグラム共通の段) は"
-                "提案していません"
+                f"吸収の解放 (全ヒストグラム共通の段) は提案していません — {blocked}"
             )
         proposals = usable
     for f in diverged:
@@ -1293,6 +1314,7 @@ def refine_with_revisions(
         gpx_dir, save_gpx = gpx_args(gpx_dir, save_gpx)
         inp = _build_input(histograms, phases, background_coeffs, stages)
         notes: list[str] = []
+        absorption_modes: set[bool] = set()
         for a in actions:
             if isinstance(a, Mapping) and a.get("type") == "ReleaseParams":
                 # `ReleaseParams` の flags は段フラグそのもの — `stages` と同じ検証 (語彙・値) を
@@ -1305,6 +1327,22 @@ def refine_with_revisions(
                 if ignored:
                     notes.append(
                         f"RestrictUiso の labels {ignored} は解放集合に無いので使っていません"
+                    )
+            if isinstance(action, SetAbsorption):
+                absorption_modes.add(action.refine)
+                if len(absorption_modes) > 1:
+                    raise ValueError(
+                        "SetAbsorption の解放 (refine=true) と固定 (false) は 1 回に混ぜられません — "
+                        "解放段は全ヒストグラム共通なので、後の手が前の手を打ち消します"
+                    )
+                if (
+                    not action.refine
+                    and len(inp.histograms) > 1
+                    and releases_absorption(inp.extra_stages)
+                ):
+                    notes.append(
+                        f"SetAbsorption(hist_id={action.hist_id}) の固定で吸収の解放段を外しました — "
+                        "段は全ヒストグラム共通なので、他のヒストグラムの吸収も精密化されません"
                     )
             inp = action.apply(inp)
             if isinstance(action, SetAbsorption):

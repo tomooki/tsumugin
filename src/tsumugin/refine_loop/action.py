@@ -121,17 +121,17 @@ class RestrictUiso(SafeAction):
         targets = [p for p in inp.phases if self.phase is None or p.phase_name == self.phase]
         if self.phase is not None and not targets:
             raise KeyError(f"相 {self.phase!r} が存在しません")
-        # 残すと言ったラベルが対象のどの相の解放集合にも無い = 綴り違い。積が空になって
-        # 「相ごと凍結」に化けるので断る (凍結したいなら labels=() と書く)。
-        current = [p.free_uiso_labels for p in targets]
+        # 残すと言ったラベルがどの相でも解放されない = 綴り違いか、凍結済みの原子。積が空になって
+        # 「相ごと凍結」に化けるので断る (凍結したいなら labels=() と書く)。元から凍結した相だけが
+        # 対象なら何も変わらないので通す。
         if (
             self.labels
-            and any(current)
-            and all(c is not None and not self._narrow(c) for c in current)
+            and any(p.free_uiso_labels != () for p in targets)
+            and not any(self.kept_in(p) for p in targets)
         ):
             raise ValueError(
-                f"RestrictUiso の labels {list(self.labels)} は対象の相の解放集合 "
-                f"{[list(c or ()) for c in current]} に 1 つもありません "
+                f"RestrictUiso の labels {list(self.labels)} は対象の相 "
+                f"{[p.phase_name for p in targets]} で 1 つも解放されていません "
                 "(相ごと凍結するなら labels を空にする)"
             )
         phases = tuple(
@@ -142,6 +142,11 @@ class RestrictUiso(SafeAction):
         )
         return dataclasses.replace(inp, phases=phases)
 
+    def kept_in(self, phase: PhaseSpec) -> tuple[str, ...]:
+        """この相で実際に解放されたまま残るラベル (``frozen_uiso_labels`` は解放指定に勝つ)。"""
+        frozen = set(phase.frozen_uiso_labels)
+        return tuple(x for x in self._narrow(phase.free_uiso_labels) if x not in frozen)
+
     def _narrow(self, current: tuple[str, ...] | None) -> tuple[str, ...]:
         """**限定は解放集合を広げない**。明示の解放集合 (凍結 ``()`` を含む) とは積を取る —
         凍結した相を解除したり、解放されていない原子を足したりしない。未指定 (None = 全原子)
@@ -150,6 +155,11 @@ class RestrictUiso(SafeAction):
             return tuple(self.labels)
         allowed = set(current)
         return tuple(lab for lab in self.labels if lab in allowed)
+
+
+def releases_absorption(stages: tuple[RefinementStage, ...]) -> bool:
+    """追加段階のどれかが吸収を解放するか (キーがあれば解放 — エンジンと同じ読み方)。"""
+    return any("absorption" in stage.flags for stage in stages)
 
 
 def _without_absorption(stages: tuple[RefinementStage, ...]) -> tuple[RefinementStage, ...]:
@@ -190,9 +200,9 @@ class SetAbsorption(SafeAction):
         hists = list(inp.histograms)
         hists[self.hist_id] = dataclasses.replace(hists[self.hist_id], absorption=self.value)
         extra = inp.extra_stages
-        if self.refine:
+        if self.refine and not releases_absorption(extra):
             extra = (*extra, RefinementStage("abs", {"absorption": True}, note="SetAbsorption"))
-        else:
+        elif not self.refine:
             extra = _without_absorption(extra)
         return dataclasses.replace(inp, histograms=tuple(hists), extra_stages=extra)
 
