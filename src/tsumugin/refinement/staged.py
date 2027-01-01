@@ -141,13 +141,13 @@ class StagedRefinementEngine:
             stage_params = self._expand(stage.param_keys, n_phases)
             trial_free = free | stage_params
             if self.background_terms:
-                # 消えた相の格子は決められず、暴走してガードが全相の格子を戻してしまう。前の段で解放した
-                # 分も外す (格子の段の途中で消えることがある)
+                # 消えた相は、格子が決まらず暴走し、GSAS-II ではスケールの解放だけでも発散して、ガードが
+                # 全相の変数を戻してしまう。前の段で解放した分も含めて外す
                 gone = {f"phase{i}" for i in vanished_phases(self.backend, current)}
                 trial_free = frozenset(
                     name
                     for name in trial_free
-                    if not (name.partition(".")[0] in gone and ".lattice." in name)
+                    if name.partition(".")[0] not in gone
                 )
             snap = self.store.save(current, label=stage.name)
 

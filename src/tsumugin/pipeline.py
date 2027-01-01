@@ -33,6 +33,9 @@ from .store.ledger import Ledger
 from .store.snapshot import SnapshotStore
 
 
+_MAX_PHASE_PARAMS = 7
+
+
 def _aligned_start(
     phases: tuple[PhaseInstance, ...],
     two_theta: np.ndarray,
@@ -51,8 +54,8 @@ def _aligned_start(
     受け渡すのは格子だけ。スケールは渡された値から始める (0 に張り付いたスケールを解放し直すと GSAS-II が
     発散し、全相のスケールが固定に戻る)。消えた相の格子は決まらないので、渡された値のままにする。
 
-    2 つ目の返り値は、スケール・格子・背景をすべて合わせたときの母数。合わせるのに失敗したら、対称性を
-    考えない上限 (1 相 4 個) を返す。
+    2 つ目の返り値は、スケール・格子・背景をすべて合わせたときの母数。消えた相と、合わせるのに失敗した
+    ときは、対称性を考えない上限 (1 相あたりスケール 1 と格子 6) で数える。
     """
     window = snip_window(two_theta)
     peaks = intensity - estimate_snip_background(intensity, max_window=window)
@@ -66,17 +69,20 @@ def _aligned_start(
         return collector.collect(backend.refine(model))
 
     scaled = refine(phases, scale, peaks, 0)
-    moved = refine(scaled.phases, scale | cell, peaks, 0)
-    if not math.isfinite(moved.chi2):
-        return phases, 4 * n + background_terms
-    n_params = moved.n_params + background_terms
+    absent = set(vanished_phases(backend, scaled.phases))
+    present = {f"phase{i}" for i in range(n)} - {f"phase{i}" for i in absent}
+    free = frozenset(name for name in scale | cell if name.partition(".")[0] in present)
+    moved = refine(scaled.phases, free, peaks, 0)
+    if not present or not math.isfinite(moved.chi2):
+        return phases, _MAX_PHASE_PARAMS * n + 1 + background_terms  # 1 はヒストグラムのスケール
+    n_params = moved.n_params + _MAX_PHASE_PARAMS * len(absent) + background_terms
     if check_guards(scaled, moved):
         return phases, n_params
     as_given = refine(phases, scale, intensity, background_terms)
     aligned = refine(moved.phases, scale, intensity, background_terms)
     if not aligned.chi2 < as_given.chi2:
         return phases, n_params
-    gone = {*vanished_phases(backend, moved.phases), *vanished_phases(backend, aligned.phases)}
+    gone = {*absent, *vanished_phases(backend, moved.phases), *vanished_phases(backend, aligned.phases)}
     start = tuple(
         given if i in gone else given.with_updates(lattice=found.lattice)
         for i, (given, found) in enumerate(zip(phases, moved.phases))

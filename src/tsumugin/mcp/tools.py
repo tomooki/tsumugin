@@ -421,7 +421,7 @@ def _submit(
             f"次の仮説は、括弧内の相のスケールが 0 まで下がりました: {listed}。その相がデータに"
             "無いか、初期の格子が実際と離れすぎています。その相の格子の値は"
             "使わないでください。"
-            + ("スケールが 0 の相の格子は lattice_zero の段で解放していません。" if n_background else "")
+            + ("スケールが 0 の相は、その後の段 (lattice_zero など) で何も解放していません。" if n_background else "")
         )
     held = {hid: stages for hid, stages in held.items() if stages and hid not in failed}
     if held:

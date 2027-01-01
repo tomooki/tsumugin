@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import tempfile
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -34,7 +35,7 @@ from .._json import finite_or_none
 from ..errors import GSASUnavailableError
 from ..model import LatticeParams, PhaseInstance, SigmaSource
 from ..model import strip_lattice_sigma as _strip_sigma
-from .base import RefinementModel, RefinementResult, parse_param
+from .base import RefinementModel, RefinementResult, parse_param, vanished_phases
 
 _DEFAULT_WAVELENGTH = 1.5406  # Cu Kα1 (Å)
 _MAX_SIMULATED_POINTS = 24_000  # GSAS-II は 25000 点を超える計算パターンを断る
@@ -243,10 +244,9 @@ class GSASIIBackend:
                         }
                     }
                 )
-                if not (scale_free or cell_free):
-                    # GSAS-II はヒストグラムのスケールを既定で解放している。相を何も解放しない評価で
-                    # 動くと、次の段の相スケールが効かないように見えて取り消される
-                    hist.data["Sample Parameters"]["Scale"][1] = False
+                # GSAS-II はヒストグラムのスケールを既定で解放している。相スケールと完全に縮退し、相を何も
+                # 解放しない評価で動くと、次の段の相スケールが効かないように見えて取り消される
+                hist.data["Sample Parameters"]["Scale"][1] = False
 
             for i, g2ph in enumerate(g2phases):
                 if i in cell_free:
@@ -286,6 +286,25 @@ class GSASIIBackend:
             converged = bool(rvals.get("converged", True)) if any_free else True
 
             new_phases = self._read_back(g2phases, hist, model.phases, cell_free)
+
+        gone = scale_free & set(vanished_phases(self, new_phases))
+        if model.background_terms and gone:
+            # 背景と一緒に合わせた相スケールが負へ向かうと、GSAS-II は下限に置き換えたまま発散する
+            # (chi2 が 1e20 になる)。その相を下限に固定し、残りだけでやり直す
+            held = {f"phase{i}" for i in gone}
+            return self.refine(
+                replace(
+                    model,
+                    phases=tuple(
+                        p.with_updates(scale=self.scale_floor) if i in gone else p
+                        for i, p in enumerate(model.phases)
+                    ),
+                    free_params=frozenset(
+                        n for n in model.free_params if n.partition(".")[0] not in held
+                    ),
+                ),
+                max_cycles=max_cycles,
+            )
 
         return RefinementResult(
             phases=new_phases,

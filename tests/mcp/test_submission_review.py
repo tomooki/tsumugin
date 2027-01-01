@@ -194,17 +194,46 @@ def test_an_extra_phase_whose_cell_cannot_be_refined_is_not_cheaper():
     assert any("lattice_zero" in w and "渡した値と違う" in w for w in out["warnings"])
 
 
+def test_an_absent_phase_does_not_cancel_the_alignment_of_the_others():
+    freed = []
+
+    def drops_b(model, result):
+        if not model.background_terms and "phase0.lattice.a" in model.free_params:
+            freed.append(model.free_params)
+        if "phase1.scale" not in model.free_params:
+            return result
+        a, b = result.phases
+        return dataclasses.replace(result, phases=(a, b.with_updates(scale=1e-8)))
+
+    analysis = analyze_single_pattern(
+        GRID, _counts(4.0), [[_inst(4.05), _inst(4.8, "B")]],
+        backend=_Scripted(drops_b), background_terms=6,
+    )
+    assert freed and not any("phase1" in name for name in freed[0])
+    report = analysis.reports["hyp-0000"]
+    assert report.final_phases[0].lattice.a == pytest.approx(4.0, abs=2e-3)
+    assert not any(name.startswith("phase1.lattice") for name in report.free_params)
+
+
 def test_a_phase_that_vanishes_midway_does_not_stop_the_later_stages():
     def vanishes_when_its_cell_moves(model, result):
         if "phase1.lattice.a" not in model.free_params or not model.background_terms:
             return result
-        a, b = result.phases
         runaway = model.phases[1].scale <= 1e-8
         cell = LatticeParams(9.0, 9.0, 9.0) if runaway else model.phases[1].lattice
-        return dataclasses.replace(result, phases=(a, b.with_updates(scale=1e-8, lattice=cell)))
+        absent = model.phases[1].with_updates(scale=1e-8, lattice=cell)
+        alone = SimulatedBackend().refine(
+            dataclasses.replace(
+                model,
+                phases=(model.phases[0], absent),
+                free_params=frozenset(n for n in model.free_params if n.startswith("phase0")),
+            )
+        )
+        # 段が採用されるように、少しだけ良くなったことにする
+        return dataclasses.replace(alone, chi2=alone.chi2 * 0.8, rwp=alone.rwp * 0.9)
 
     analysis = analyze_single_pattern(
-        GRID, _counts(4.0, 5.3), [[_inst(4.0), _inst(5.3, "B")]],
+        GRID, _counts(4.0), [[_inst(4.0), _inst(4.8, "B")]],
         backend=_Scripted(vanishes_when_its_cell_moves), background_terms=6,
     )
     report = analysis.reports["hyp-0000"]
@@ -375,3 +404,16 @@ def test_real_engine_moves_only_the_background_when_no_phase_parameter_is_free()
     assert start.n_params == 6
     scaled = engine.refine(dataclasses.replace(model, free_params=frozenset({"phase0.scale"})))
     assert scaled.rwp < 1.0 < start.rwp
+
+
+@pytest.mark.gsas
+def test_real_engine_refines_the_present_phase_next_to_an_absent_one():
+    pytest.importorskip("GSASII")
+    session = build_session("gsasii")
+    clean = session.backend.simulate([_inst(4.0)], GRID)
+    y = np.random.default_rng(0).poisson(clean / clean.max() * 3000 + 300).astype(float)
+    out, after = _submit(session, y, [[_p(4.03, "A"), _p(4.6, "B")], [_p(4.03, "A")]])
+    pair, single = (after.search_result.hypotheses[f"hyp-000{i}"] for i in (0, 1))
+    assert pair.phases[0].lattice.a == pytest.approx(4.0, abs=1e-3)
+    assert pair.metrics.rwp == pytest.approx(single.metrics.rwp, rel=0.02)
+    assert out["ranked"][0]["id"] == "hyp-0001" and out["escalations"] == []
