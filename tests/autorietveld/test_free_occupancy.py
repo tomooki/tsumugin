@@ -234,9 +234,12 @@ def test_preferred_orientation_stage_sets_and_refines():
     from tsumugin.autorietveld.model import RefinementStage
 
     class _FakePhase:
+        name = "P"
+
         def __init__(self):
             self.po_order = None
             self.hap = []
+            self.data = {"Histograms": {"h": {"Pref.Ori.": ["SH", 1.0, False, [0, 0, 1], 4, {"C(4,1)": 0.0}]}}}
 
         def HAPvalue(self, param, value):
             self.po_order = (param, value)
@@ -247,12 +250,87 @@ def test_preferred_orientation_stage_sets_and_refines():
     ph = _FakePhase()
     # 既定 (True) は SH order 4。
     _apply_stage(None, [], [ph], [], [], [], RefinementStage("po", {"preferred_orientation": True}))
-    assert ph.po_order == ("Pref.Ori.", 4)
+    assert ph.po_order == ("PO", 4)  # GSAS の引数名 (#188)
     assert {"Pref.Ori.": True} in ph.hap
     # 明示次数 (6) も反映。
     ph2 = _FakePhase()
     _apply_stage(None, [], [ph2], [], [], [], RefinementStage("po6", {"preferred_orientation": 6}))
-    assert ph2.po_order == ("Pref.Ori.", 6)
+    assert ph2.po_order == ("PO", 6)
+
+
+class _PoPhase:
+    """`HAPvalue` の約束 (``PO`` だけを受け、次数に応じた係数を並べる) だけを写した相。"""
+
+    def __init__(self, name: str, harmonics: dict):
+        self.name = name
+        self.harmonics = harmonics  # 次数 → 係数名
+        self.released = False
+        self.data = {"Histograms": {"h": {"Pref.Ori.": ["MD", 1.0, False, [0, 0, 1], 0, {}]}}}
+
+    def HAPvalue(self, param, value):
+        if param != "PO":
+            raise TypeError("can only concatenate tuple (not \"list\") to tuple")
+        if value != 1:
+            self.data["Histograms"]["h"]["Pref.Ori."][5] = dict.fromkeys(self.harmonics[value], 0.0)
+
+    def set_HAP_refinements(self, refs, histograms=None):
+        self.released = True
+
+
+def _apply_po(phases, flags):
+    from tsumugin.autorietveld.engine import _apply_stage
+    from tsumugin.autorietveld.model import RefinementStage
+
+    _apply_stage(None, [], phases, [], [], [], RefinementStage("po", flags))
+
+
+def test_a_refused_orientation_model_is_not_swallowed():
+    """モデルを設定できなかったのに March–Dollase のまま解放しない (#188)。"""
+    import pytest
+
+    class _Refusing(_PoPhase):
+        def HAPvalue(self, param, value):
+            raise RuntimeError("refused")
+
+    ph = _Refusing("A", {})
+    with pytest.raises(RuntimeError, match="refused"):
+        _apply_po([ph], {"preferred_orientation": 4})
+    assert not ph.released
+
+
+def test_a_phase_without_harmonics_at_that_order_is_named():
+    """立方晶 + 正方晶に 2 次: 立方晶には係数が無い。どの相が原因かを名指し、絞れば通る。"""
+    import pytest
+
+    def phases():
+        return [_PoPhase("cubic", {2: []}), _PoPhase("tetra", {2: ["C(2,0)"]})]
+
+    with pytest.raises(ValueError, match="cubic.*preferred_orientation_phases"):
+        _apply_po(phases(), {"preferred_orientation": 2})
+    cubic, tetra = phases()
+    _apply_po([cubic, tetra], {"preferred_orientation": 2, "preferred_orientation_phases": ["tetra"]})
+    assert tetra.released and not cubic.released
+
+
+def test_march_dollase_needs_no_harmonics():
+    ph = _PoPhase("A", {})
+    _apply_po([ph], {"preferred_orientation": 1})
+    assert ph.released
+
+
+def test_unreadable_orientation_values_are_refused_before_gsas():
+    import pytest
+
+    from tsumugin.autorietveld.engine import run_auto_rietveld
+    from tsumugin.autorietveld.model import Geometry, HistogramSpec, PhaseSpec, RefinementStage
+    from tsumugin.errors import InvalidPhaseSpecError
+
+    h = HistogramSpec(data_path="d.xye", instrument_path="i.instprm",
+                      radiation=Radiation.XRAY_LAB, geometry=Geometry.BRAGG_BRENTANO)
+    p = PhaseSpec(structure_path="a.cif", phase_name="A")
+    for bad in (0, 3, -2, 4.0, "4", None):
+        with pytest.raises(InvalidPhaseSpecError, match="preferred_orientation"):
+            run_auto_rietveld([h], [p], recipe=(RefinementStage("po", {"preferred_orientation": bad}),))
 
 
 def test_equiv_groups_from_sites_groups_by_parent():

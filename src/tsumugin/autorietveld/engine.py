@@ -86,6 +86,7 @@ from .blas import blas_thread_report, with_blas_threads
 from .recipe import (
     build_recipe,
     check_flag_false_values,
+    check_preferred_orientation_values,
     refuse_topas_only_flag_values,
     check_phase_scoped_flags,
     validate_correlation_groups,
@@ -1328,6 +1329,22 @@ def _should_refine_cell(info: dict, fraction: float | None, threshold: float | N
     return should_refine_cell(bool(info.get("refine_cell", True)), fraction, threshold)
 
 
+def _require_harmonics(ph, order: int) -> None:
+    """球面調和の ``order`` 次までに、この相で解く係数があることを確かめる (#188)。
+
+    対称性によっては項が無い (立方晶の 2 次)。そのまま精密化すると変数が 1 つも増えないのに段は
+    通り、「配向を入れたが効かなかった」と読める。
+
+    :raises ValueError: 係数が 1 つも無いとき (呼び出し元が段の失敗に変換する)
+    """
+    if all(hap["Pref.Ori."][5] for hap in ph.data["Histograms"].values()):
+        return
+    raise ValueError(
+        f"相 {ph.name!r} の対称性には球面調和 {order} 次までに解く係数がありません。次数を上げるか、"
+        "preferred_orientation_phases でこの相を外してください"
+    )
+
+
 def _apply_stage(
     gpx, hists, phases, phase_infos, atom_flag_maps, radiations, stage, fixed_profile=None,
     auto_freeze_minor_cells: float | None = None,
@@ -1458,10 +1475,12 @@ def _apply_stage(
         for ph in phases:
             if po_scope is not None and ph.name not in po_scope:
                 continue
-            try:
-                ph.HAPvalue("Pref.Ori.", order)
-            except Exception:
-                pass
+            # 【引数名は ``PO``】 (#188): ``Pref.Ori.`` は `set_HAP_refinements` 側の名前で、ここへ渡すと
+            #   例外になる。以前はそれを握り潰し、何次を指定しても March–Dollase で走っていた。例外は
+            #   段の失敗 (revert + ``m7_stage_error``) として表に出す。
+            ph.HAPvalue("PO", order)
+            if order != 1:
+                _require_harmonics(ph, order)
             ph.set_HAP_refinements({"Pref.Ori.": True}, histograms=list(hists))
     if flags.get("profile_lorentzian"):
         # Lorentzian (X,Y) + Zero を X 線に追加解放する (別段階, revert ガード)。実験室/放射光 X 線は
@@ -3353,6 +3372,7 @@ def run_auto_rietveld(
     refuse_polar_origin_with_ranked_coords(phases, stages)
     check_phase_scoped_flags(stages, phases)
     check_flag_false_values(stages)
+    check_preferred_orientation_values(stages)
     refuse_topas_only_flag_values(stages)
     refused = [
         st.label for st in stages

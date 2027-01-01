@@ -334,6 +334,28 @@ def check_flag_false_values(stages: Sequence[RefinementStage]) -> None:
             raise InvalidPhaseSpecError(f"段 {st.label!r} のフラグ値: " + " / ".join(problems))
 
 
+def check_preferred_orientation_values(stages: Sequence[RefinementStage]) -> None:
+    """GSAS が読めない ``preferred_orientation`` の値を精密化の前に止める (#188)。
+
+    読めるのは ``true`` (球面調和 4 次)・``1`` (March–Dollase)・2 以上の偶数 (球面調和の次数) だけ。
+    ``0`` は GSAS では「0 次の球面調和」= 解く係数が無く、精密化フラグだけが立つ。
+
+    :raises InvalidPhaseSpecError: 上記以外の値を含む段があるとき
+    """
+    for st in stages:
+        if "preferred_orientation" not in st.flags:
+            continue
+        value = st.flags["preferred_orientation"]
+        if value is True:
+            continue
+        if isinstance(value, int) and (value == 1 or (value >= 2 and value % 2 == 0)):
+            continue
+        raise InvalidPhaseSpecError(
+            f"段 {st.label!r} の preferred_orientation={value!r} は読めません。true (球面調和 4 次)・"
+            "1 (March–Dollase)・2 以上の偶数 (球面調和の次数) のいずれかを指定してください"
+        )
+
+
 def refuse_topas_only_flag_values(stages: Sequence[RefinementStage]) -> None:
     """TOPAS 経路だけが読む段フラグの値を、GSAS の精密化の前に止める。
 
