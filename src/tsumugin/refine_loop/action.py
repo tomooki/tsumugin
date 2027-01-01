@@ -118,6 +118,18 @@ class RestrictUiso(SafeAction):
     phase: str | None = None
 
     def apply(self, inp: AnalysisInput) -> AnalysisInput:
+        targets = [p for p in inp.phases if self.phase is None or p.phase_name == self.phase]
+        if self.phase is not None and not targets:
+            raise KeyError(f"相 {self.phase!r} が存在しません")
+        # 相が 1 つに決まっているのに、残すと言ったラベルが 1 つも解放集合に無い = 綴り違い。
+        # 積が空になって「相ごと凍結」に化けるので断る (凍結したいなら labels=() と書く)。
+        if self.labels and len(targets) == 1 and targets[0].free_uiso_labels:
+            if not self._narrow(targets[0].free_uiso_labels):
+                raise ValueError(
+                    f"RestrictUiso の labels {list(self.labels)} は相 {targets[0].phase_name!r} の "
+                    f"解放集合 {list(targets[0].free_uiso_labels)} に 1 つもありません "
+                    "(相ごと凍結するなら labels を空にする)"
+                )
         phases = tuple(
             dataclasses.replace(p, free_uiso_labels=self._narrow(p.free_uiso_labels))
             if (self.phase is None or p.phase_name == self.phase)
@@ -136,6 +148,19 @@ class RestrictUiso(SafeAction):
         return tuple(lab for lab in self.labels if lab in allowed)
 
 
+def _without_absorption(stages: tuple[RefinementStage, ...]) -> tuple[RefinementStage, ...]:
+    """追加段階から吸収の解放を外す (他に何も解放しない段は段ごと落とす)。"""
+    kept = []
+    for stage in stages:
+        if "absorption" in stage.flags:
+            flags = {k: v for k, v in stage.flags.items() if k != "absorption"}
+            if not flags:
+                continue
+            stage = dataclasses.replace(stage, flags=flags)
+        kept.append(stage)
+    return tuple(kept)
+
+
 @dataclass(frozen=True)
 class SetAbsorption(SafeAction):
     """ヒストグラムの吸収を値固定 or 解放する (free/物理/0 の三択トライ, REQ-106)。
@@ -145,7 +170,10 @@ class SetAbsorption(SafeAction):
 
     :param hist_id: 対象ヒストグラム索引 (0 始まり)
     :param value: 設定する吸収初期値 (物理値/0 等)
-    :param refine: True なら "absorption" 解放段を extra_stages に追加、False なら固定
+    :param refine: True なら "absorption" 解放段を extra_stages に追加、False なら固定。
+        固定は extra_stages に既にある "absorption" の解放も外す (残すと値は初期値にしかならず、
+        固定したつもりで精密化が続く)。⚠ 解放段は**全ヒストグラム共通**なので、追加も除去も
+        ``hist_id`` 以外のヒストグラムに及ぶ
     """
 
     hist_id: int
@@ -160,6 +188,8 @@ class SetAbsorption(SafeAction):
         extra = inp.extra_stages
         if self.refine:
             extra = (*extra, RefinementStage("abs", {"absorption": True}, note="SetAbsorption"))
+        else:
+            extra = _without_absorption(extra)
         return dataclasses.replace(inp, histograms=tuple(hists), extra_stages=extra)
 
 

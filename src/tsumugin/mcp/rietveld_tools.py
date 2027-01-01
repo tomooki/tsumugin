@@ -25,12 +25,13 @@ import。runner は注入可能 (既定 GSAS 駆動; テストは決定論スタ
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Mapping, Sequence
 
 from .._json import finite_or_none
 from ..autorietveld import (
     AutoRietveldResult,
+    Geometry,
     HistogramSpec,
     PhaseSpec,
     StabilityOptions,
@@ -49,13 +50,15 @@ from ..gpxstore import fallback_warning, is_fallback_warning
 from ._degrade import degrade_oserror
 from ._gpx_spec import gpx_args
 from ._recipe_spec import stage_from_dict, stage_to_dict, stages_from_dicts
-from ..refine_loop.action import AnalysisInput
+from ..refine_loop.action import AnalysisInput, SetAbsorption
+from ..refine_loop.diagnostics import ActionProposal, ResidualFeatures
 from ..refine_loop.diagnostics import propose_next_actions as _propose
 from ..refine_loop.orchestrator import _default_gsas_runner
 from ..refine_loop.serialization import (
     action_from_dict,
     features_from_dicts,
-    proposal_to_dict,
+    proposals_payload,
+    unknown_feature_keys,
 )
 #: 反射位置を自前で立てるときの既定波長 (Cu Kα1 = 実験室 X 線であるという**主張**)。
 #: `identify_and_add_phase` と**同じ定数を共有する** — 値を 2 系統持つと片方だけが古くなる。
@@ -1056,23 +1059,119 @@ def auto_rietveld(
     return _run_degrading_domain_errors(run, inp, probe)
 
 
+def _specs_of_result(result: Mapping[str, object]) -> Mapping[str, object]:
+    """結果の ``specs`` ハンドル (それを出した入力)。無ければ空。"""
+    specs = result.get("specs")
+    return specs if isinstance(specs, Mapping) else {}
+
+
+def _phases_of_result(result: Mapping[str, object]) -> "tuple[tuple[PhaseSpec, ...] | None, str]":
+    """結果の ``specs`` から相の指定を読む → ``(相, 読めない理由)``。"""
+    raw = _specs_of_result(result).get("phases")
+    if not raw:
+        return None, "結果に specs.phases がありません"
+    try:
+        return tuple(PhaseSpec.from_dict(p) for p in raw), ""  # type: ignore[attr-defined]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        return None, f"specs.phases を読めません ({type(exc).__name__}: {exc})"
+
+
+def _is_reflection(histogram: object) -> bool:
+    """反射光学系か。円筒の吸収補正が効かない (GSAS は読まず、TOPAS は断る)。"""
+    return (
+        isinstance(histogram, Mapping)
+        and histogram.get("geometry") == Geometry.BRAGG_BRENTANO.value
+    )
+
+
+def _features_with_specs(
+    result: Mapping[str, object], features: Sequence[Mapping[str, object]]
+) -> "tuple[tuple[ResidualFeatures, ...], list[str]]":
+    """features を読み、結果の ``specs`` と突き合わせる → ``(features, 使えなかった入力)``。
+
+    :raises ValueError: 無いヒストグラムを指すとき (適用できない提案を作らない)
+    """
+    specs = _specs_of_result(result)
+    n_bg = specs.get("background_coeffs")
+    if n_bg is not None:
+        # 省略した背景項数は実際の値にする — 既定の 6 で補うと、12 項の解に「6→9 へ増項」と言う。
+        features = [{"n_background_coeffs": n_bg, **f} for f in features]
+    feats = list(features_from_dicts(features))
+    warnings: list[str] = []
+    unknown = unknown_feature_keys(features)
+    if unknown:
+        warnings.append(f"features の知らないキーを使っていません: {list(unknown)}")
+    histograms = specs.get("histograms")
+    if not isinstance(histograms, (list, tuple)):
+        return tuple(feats), warnings
+    for i, f in enumerate(feats):
+        if f.hist_id >= len(histograms):
+            raise ValueError(
+                f"features の hist_id={f.hist_id} が範囲外です (ヒストグラムは {len(histograms)} 本)"
+            )
+        if f.absorption_uncertain and _is_reflection(histograms[f.hist_id]):
+            feats[i] = replace(f, absorption_uncertain=False)
+            warnings.append(
+                f"hist{f.hist_id}: 反射光学系には円筒の吸収補正が効かないので、"
+                "absorption_uncertain への提案はしていません"
+            )
+    return tuple(feats), warnings
+
+
+def _unanswered_divergence(
+    f: ResidualFeatures, proposals: "Sequence[ActionProposal]"
+) -> "list[str]":
+    """Uiso 発散の指定のうち、どの限定の提案にも入らなかった原子。"""
+    answered = {
+        (str(p.evidence["phase"]), lab)
+        for p in proposals
+        if p.evidence.get("signal") == "uiso_diverged" and p.evidence["hist_id"] == f.hist_id
+        for lab in p.evidence["diverged"]  # type: ignore[attr-defined]
+    }
+    if f.diverged_uiso_atoms:
+        return [f"{ph}/{lab}" for ph, lab in f.diverged_uiso_atoms if (ph, lab) not in answered]
+    return [lab for lab in f.diverged_uiso_labels if lab not in {x for _, x in answered}]
+
+
 def propose_next_actions(
     result: Mapping[str, object], features: Sequence[Mapping[str, object]]
 ) -> dict:
     """直前結果 + 残差シグネチャから次手候補を返す (計器・提案のみ)。
 
-    :param result: auto_rietveld / refine_with_revisions の出力
-    :param features: ResidualFeatures 相当の dict 列 (③ or 別ツールが供給)
+    :param result: auto_rietveld / refine_with_revisions の出力。**``specs`` ごと渡す** —
+        Uiso の解放の限定 (`RestrictUiso`) は相の指定 (凍結など) の内側に組むので、
+        ``specs.phases`` が無いと提案できない (そのときは ``warnings`` に出る)
+    :param features: `ResidualFeatures` と同じキーの dict 列 (③ or 別ツールが供給)。
+        ``hist_id`` だけ必須。``n_background_coeffs`` は省略すると ``specs`` の値。
+        知らないキーは使わず ``warnings`` に出す
 
+    返り値は ``{"proposals": [...]}``。使えなかった入力があれば ``warnings``、JSON へ写せなかった
+    提案があれば ``failed_proposals`` が加わる。
     ``result`` / ``features`` の形が壊れていれば ``{"error", "error_type"}`` を返す。
     """
     try:
         reconstructed = _result_from_dict(result)
-        feats = features_from_dicts(features)
+        feats, warnings = _features_with_specs(result, features)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}
-    proposals = _propose(reconstructed, feats)
-    return {"proposals": [proposal_to_dict(p) for p in proposals]}
+    diverged = [f for f in feats if f.diverged_uiso_labels]
+    # 相の指定を読むのは要るときだけ — 読めない specs が無関係な提案を巻き添えにしない。
+    phases, why = _phases_of_result(result) if diverged else (None, "")
+    proposals = _propose(reconstructed, feats, phases=phases)
+    for f in diverged:
+        rest = _unanswered_divergence(f, proposals)
+        if rest:
+            reason = why or (
+                "specs の相で解放されていないか、相名・ラベルが specs / 結果の atom_uiso に"
+                "見つかりません"
+            )
+            warnings.append(
+                f"hist{f.hist_id}: Uiso の発散 {rest} に対する解放の限定を提案していません — {reason}"
+            )
+    payload = proposals_payload(proposals)
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 @degrade_oserror
@@ -1133,7 +1232,14 @@ def refine_with_revisions(
                 #   通す。通さないと `freeze_others: ["zero"]` のような綴りが黙って Zero を凍らせる。
                 stage_from_dict({"label": str(a.get("label", "release")),
                                  "flags": a.get("flags", {})})
-            inp = action_from_dict(a).apply(inp)
+            action = action_from_dict(a)
+            inp = action.apply(inp)
+            if isinstance(action, SetAbsorption) and (action.refine or action.value != 0.0):
+                if inp.histograms[action.hist_id].geometry is Geometry.BRAGG_BRENTANO:
+                    raise ValueError(
+                        f"SetAbsorption: ヒストグラム {action.hist_id} は反射光学系で、円筒の吸収補正は"
+                        "効きません (GSAS は値を読まず、TOPAS は段を断る)"
+                    )
         opts = StabilityOptions.from_dict(stability)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         return {"error": str(exc), "error_type": type(exc).__name__}

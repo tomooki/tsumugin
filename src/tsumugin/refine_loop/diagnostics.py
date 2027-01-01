@@ -18,6 +18,7 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from tsumugin.autorietveld import AutoRietveldResult, PhaseSpec
+from tsumugin.autorietveld.constraint_groups import merge_equiv_groups
 from tsumugin.autorietveld.model import resolve_uiso_targets
 from .action import (
     AddPhase,
@@ -389,7 +390,12 @@ def _restrict_uiso_proposals(
         hit = tuple(sorted(diverged & released))
         if not hit:
             continue
-        keep = tuple(sorted(released - set(hit)))
+        # Uiso を等値で結んだ組は全員解放か全員凍結 — 1 原子だけ外すと両エンジンが断る。
+        drop = set(hit)
+        for group in merge_equiv_groups(spec.mixed_occupancy_groups, spec.uiso_equiv_groups):
+            if drop & set(group):
+                drop |= set(group)
+        keep = tuple(sorted(released - drop))
         then = f"解放を {keep} に限定" if keep else "相の Uiso を凍結"
         proposals.append(
             ActionProposal(

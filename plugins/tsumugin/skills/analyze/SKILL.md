@@ -453,8 +453,21 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
    振って同じ解へ戻るかを見る。`convergence.structure_is_corroborated` が true なら解を採用してよい。
    割れたクラスの値 (`undetermined_by_initial_values`) は**報告するが出版しない**。
 4. **`propose_next_actions` を呼ぶ** (残差シグネチャは結果と観測から見積もる)。各提案の `safe` を見る。
+   - `result` は **`specs` ごと**渡す。`features` は `[{"hist_id": 0, ...}]` で、当てはまるものだけ入れる:
+     `low_freq_bg_residual` / `n_background_coeffs` / `bg_extrema_count` (背景)、`fwhm_ratio` (幅)、
+     `asymmetry_residual` (非対称)、`intensity_bias` (選択配向)、`unindexed_peak_frac` (相不足)、
+     `edge_low_snr` (端の低 S/N)。`n_background_coeffs` は省くと `specs` の値になる。中性子は `radiation_is_neutron`、TOF は `radiation_is_tof` も true にする。
+   - **Uiso が負・0.5 Å² 超・null の原子があるとき** (`atom_uiso` を見る): `diverged_uiso_atoms: [["相名", "ラベル"]]`
+     → その原子を解放から外す `RestrictUiso` が返る。
+   - **吸収が負に振れた・決まらないとき**: `absorption_uncertain: true` → 解放と 0 固定の `SetAbsorption` が
+     別々に返る。1 つずつ試して比べる。物理値が分かるなら `value` に入れて `refine: false` で固定する
+     (0 以外の値は GSAS だけ。TOPAS は拒否する)。反射光学系 (Bragg-Brentano) には効かないので提案も
+     適用もされない。吸収の解放段は全ヒストグラム共通で、固定に戻すと段ごと外れる。⚠ 吸収の精密化値は結果に出ないので、負かどうかは
+     この経路では読めない — 値を見たいときは `gpx_path` を開く。
+   - `warnings` は使われなかった入力、`failed_proposals` は返せなかった提案。**提案が空でも、まずここを見る**。
 5. **次手を判断する** (権限境界):
-   - **`safe=True` (SafeAction)** — 背景増項 `AdjustBackground` / 母数追加解放 `ReleaseParams` は
+   - **`safe=True` (SafeAction)** — 背景増項 `AdjustBackground` / 母数追加解放 `ReleaseParams` /
+     Uiso 解放の限定 `RestrictUiso` / 吸収の固定・解放 `SetAbsorption` は
      採用してよい。適用後 Rwp が改善せず・validity を壊すなら**戻す** (過剰適合ガード)。
    - **`safe=False` (ModelAction)** — 下表の判断を要する手。**あなたが結晶学・化学の文脈で決め**、
      **構造改訂 (`ReviseStructure`)・相追加 (`AddPhase`) は必ずユーザー承認を挟む**。

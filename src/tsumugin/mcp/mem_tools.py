@@ -121,7 +121,7 @@ def propose_structure_revisions(
     from ..mem.base import MEMDensityMap  # numpy-only
     from ..mem.gsas import DensityPeak, MEMDensityResult
     from ..refine_loop.mem_diagnostics import propose_structure_revisions_from_mem
-    from ..refine_loop.serialization import proposal_to_dict
+    from ..refine_loop.serialization import proposals_payload
 
     dpeaks = tuple(
         DensityPeak(
@@ -143,7 +143,7 @@ def propose_structure_revisions(
     props = propose_structure_revisions_from_mem(
         mem, phase=phase, unmodeled_distance=unmodeled_distance, max_proposals=max_proposals
     )
-    return {"proposals": [proposal_to_dict(p) for p in props]}
+    return proposals_payload(props)
 
 
 def edit_cif(
