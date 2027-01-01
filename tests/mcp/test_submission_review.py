@@ -194,6 +194,46 @@ def test_an_extra_phase_whose_cell_cannot_be_refined_is_not_cheaper():
     assert any("lattice_zero" in w and "渡した値と違う" in w for w in out["warnings"])
 
 
+def test_parameters_are_counted_when_the_cell_fit_returns_nothing():
+    def singular(model, result):  # GSAS-II は格子が決まらないと母数 0、Rwp 100 で返すことがある
+        if "phase1.lattice.a" in model.free_params and model.background_terms:
+            return dataclasses.replace(
+                result, phases=model.phases, chi2=result.chi2 * 50, rwp=100.0, n_params=0
+            )
+        return result
+
+    analysis = analyze_single_pattern(
+        GRID, _counts(4.0), [[_inst(4.0), _inst(4.6, "B")], [_inst(4.0)]],
+        backend=_Scripted(singular), background_terms=6,
+    )
+    pair, single = (analysis.reports[f"hyp-000{i}"].metrics for i in (0, 1))
+    assert pair.n_params == 14 and single.n_params == 10
+    assert analysis.ranked[0].hypothesis.id == "hyp-0001"
+
+
+def test_failed_alignment_does_not_charge_for_parameters_nobody_fitted():
+    def fails_only_in_the_alignment(model, result):
+        if "phase0.lattice.a" in model.free_params and not model.background_terms:
+            return dataclasses.replace(result, chi2=float("inf"), rwp=float("inf"))
+        return result
+
+    analysis = analyze_single_pattern(
+        GRID, _counts(4.0), [[_inst(4.01)]],
+        backend=_Scripted(fails_only_in_the_alignment), background_terms=6,
+    )
+    assert analysis.ranked[0].hypothesis.metrics.n_params == 10
+
+
+def test_a_phase_submitted_at_the_scale_floor_is_still_refined():
+    y = _counts(4.0)
+    floor, usual = (
+        analyze_single_pattern(GRID, y, [[_inst(4.01, scale=s)]], background_terms=6)
+        .ranked[0].hypothesis.metrics.rwp
+        for s in (1e-8, 1.0)
+    )
+    assert floor == pytest.approx(usual, rel=1e-3)
+
+
 def test_an_absent_phase_does_not_cancel_the_alignment_of_the_others():
     freed = []
 
@@ -417,3 +457,28 @@ def test_real_engine_refines_the_present_phase_next_to_an_absent_one():
     assert pair.phases[0].lattice.a == pytest.approx(4.0, abs=1e-3)
     assert pair.metrics.rwp == pytest.approx(single.metrics.rwp, rel=0.02)
     assert out["ranked"][0]["id"] == "hyp-0001" and out["escalations"] == []
+
+
+@pytest.mark.gsas
+@pytest.mark.parametrize("real", [0, 1])
+def test_real_engine_keeps_the_present_phase_when_both_scales_collapse(real):
+    pytest.importorskip("GSASII")
+    from tsumugin.backends.gsasii import GSASIIBackend
+
+    class _BothCollapse(GSASIIBackend):
+        def refine(self, model, *, max_cycles: int = 20):
+            self._both = {"phase0.scale", "phase1.scale"} <= model.free_params
+            return super().refine(model, max_cycles=max_cycles)
+
+        def _read_back(self, *args):
+            phases = super()._read_back(*args)
+            return tuple(p.with_updates(scale=1e-12) for p in phases) if self._both else phases
+
+    engine = _BothCollapse()
+    y = engine.simulate([_inst(4.0, scale=50.0)], GRID) + 100.0
+    phases = [_inst(4.6, "B"), _inst(4.6, "B")]
+    phases[real] = _inst(4.0)
+    free = frozenset({"phase0.scale", "phase1.scale"})
+    out = engine.refine(RefinementModel(tuple(phases), free, GRID, y, background_terms=6))
+    assert out.phases[real].scale > 1.0 and out.phases[1 - real].scale == 1e-12
+    assert out.rwp < 1.0

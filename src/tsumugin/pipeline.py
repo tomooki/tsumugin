@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -33,7 +33,13 @@ from .store.ledger import Ledger
 from .store.snapshot import SnapshotStore
 
 
-_MAX_PHASE_PARAMS = 7
+_MAX_PHASE_PARAMS = 7  # 対称性を考えない上限 (スケール 1 と格子 6)
+
+
+def _scale_and_cell(indices: Iterable[int]) -> frozenset[str]:
+    return frozenset(
+        param_name(i, key) for i in indices for key in ("scale", "lattice.a", "lattice.b", "lattice.c")
+    )
 
 
 def _aligned_start(
@@ -51,18 +57,17 @@ def _aligned_start(
     引いた強度なら線の裾の重なりでスケールが残り、格子が寄る。推定した背景は正確でないので格子を寄せる
     ためだけに使い、どちらから始めるかは元の強度と背景つきの計算で決める。
 
-    受け渡すのは格子だけ。スケールは渡された値から始める (0 に張り付いたスケールを解放し直すと GSAS-II が
-    発散し、全相のスケールが固定に戻る)。消えた相の格子は決まらないので、渡された値のままにする。
+    受け渡すのは格子だけで、スケールは渡された値から始める。消えた相の格子は決まらないので、渡された値の
+    ままにする。
 
-    2 つ目の返り値は、スケール・格子・背景をすべて合わせたときの母数。消えた相と、合わせるのに失敗した
-    ときは、対称性を考えない上限 (1 相あたりスケール 1 と格子 6) で数える。
+    2 つ目の返り値は、格子を寄せたときの母数に背景の項数を足したもの (``_fitted_params`` の予備)。消えた相と、
+    合わせるのに失敗したときは上限で数える。
     """
     window = snip_window(two_theta)
     peaks = intensity - estimate_snip_background(intensity, max_window=window)
     raw_weights = default_weights(intensity) if weights is None else weights
     n = len(phases)
     scale = frozenset(param_name(i, "scale") for i in range(n))
-    cell = frozenset(param_name(i, f"lattice.{axis}") for i in range(n) for axis in "abc")
 
     def refine(start, free, y, terms):
         model = RefinementModel(start, free, two_theta, y, raw_weights, terms)
@@ -70,11 +75,9 @@ def _aligned_start(
 
     scaled = refine(phases, scale, peaks, 0)
     absent = set(vanished_phases(backend, scaled.phases))
-    present = {f"phase{i}" for i in range(n)} - {f"phase{i}" for i in absent}
-    free = frozenset(name for name in scale | cell if name.partition(".")[0] in present)
-    moved = refine(scaled.phases, free, peaks, 0)
-    if not present or not math.isfinite(moved.chi2):
-        return phases, _MAX_PHASE_PARAMS * n + 1 + background_terms  # 1 はヒストグラムのスケール
+    moved = refine(scaled.phases, _scale_and_cell(set(range(n)) - absent), peaks, 0)
+    if len(absent) == n or not math.isfinite(moved.chi2):
+        return phases, _MAX_PHASE_PARAMS * n + background_terms
     n_params = moved.n_params + _MAX_PHASE_PARAMS * len(absent) + background_terms
     if check_guards(scaled, moved):
         return phases, n_params
@@ -88,6 +91,40 @@ def _aligned_start(
         for i, (given, found) in enumerate(zip(phases, moved.phases))
     )
     return start, n_params
+
+
+def _fitted_params(
+    report: RefinementReport,
+    n_aligned: int,
+    two_theta: np.ndarray,
+    intensity: np.ndarray,
+    weights: np.ndarray | None,
+    backend: RefinementBackend,
+    background_terms: int,
+    collector: WarningCollector,
+) -> int:
+    """スケール・格子・背景をすべて合わせた仮説としての母数。
+
+    格子の段が取り消された仮説も、格子はデータに合わせてある (``_aligned_start``)。数えないと、余分な相を足して
+    段を取り消された仮説や、相が消えた仮説が、母数の差だけで正しい仮説に BIC で勝つ。消えた相は上限で数える。
+    """
+    n = len(report.final_phases)
+    absent = set(vanished_phases(backend, report.final_phases))
+    wanted = _scale_and_cell(set(range(n)) - absent)
+    if not absent and wanted <= report.free_params:
+        return report.metrics.n_params
+    full = collector.collect(
+        backend.refine(
+            RefinementModel(
+                report.final_phases, wanted, two_theta, intensity, weights, background_terms
+            )
+        )
+    )
+    absent |= set(vanished_phases(backend, full.phases))
+    n_full = full.n_params + _MAX_PHASE_PARAMS * len(absent)
+    # GSAS-II は格子が決まらないと、例外を出さずに母数 0 で返すことがある
+    failed = not math.isfinite(full.chi2) or n_full <= report.metrics.n_params
+    return max(report.metrics.n_params, n_aligned if failed else n_full)
 
 
 @dataclass(frozen=True)
@@ -132,16 +169,19 @@ def analyze_single_pattern(
         engine = StagedRefinementEngine(
             backend, store, ledger, background_terms=background_terms
         )
-        start, n_fitted = tuple(phase_set), 0
+        start = tuple(phase_set)
+        fit = (two_theta, intensity, weights, backend, background_terms, warnings)
         if background_terms and start:
-            start, n_fitted = _aligned_start(
-                start, two_theta, intensity, weights, backend, background_terms, warnings
+            # 下限のスケールで渡された相 (前の結果の使い回しなど) を、消えた相と取り違えない
+            floored = set(vanished_phases(backend, start))
+            start = tuple(
+                p.with_updates(scale=1.0) if j in floored else p for j, p in enumerate(start)
             )
+            start, n_aligned = _aligned_start(start, *fit)
         report = engine.run(start, two_theta, intensity, weights=weights)
-        if report.metrics.n_params < n_fitted:
-            # 格子の段が取り消された仮説も、格子はデータに合わせてある。数えないと、余分な相を足して段を
-            # 取り消された仮説や、相が消えた仮説が、母数の差だけで正しい仮説に BIC で勝つ
-            report = replace(report, metrics=replace(report.metrics, n_params=n_fitted))
+        if background_terms and start:
+            n_params = _fitted_params(report, n_aligned, *fit)
+            report = replace(report, metrics=replace(report.metrics, n_params=n_params))
         reports[hid] = report
 
         ev = evidence.score(report.metrics)

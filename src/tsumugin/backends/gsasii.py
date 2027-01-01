@@ -290,20 +290,11 @@ class GSASIIBackend:
         gone = scale_free & set(vanished_phases(self, new_phases))
         if model.background_terms and gone:
             # 背景と一緒に合わせた相スケールが負へ向かうと、GSAS-II は下限に置き換えたまま発散する
-            # (chi2 が 1e20 になる)。その相を下限に固定し、残りだけでやり直す
-            held = {f"phase{i}" for i in gone}
-            return self.refine(
-                replace(
-                    model,
-                    phases=tuple(
-                        p.with_updates(scale=self.scale_floor) if i in gone else p
-                        for i, p in enumerate(model.phases)
-                    ),
-                    free_params=frozenset(
-                        n for n in model.free_params if n.partition(".")[0] not in held
-                    ),
-                ),
-                max_cycles=max_cycles,
+            # (chi2 が 1e20 になる)。その相を下限に固定し、残りだけでやり直す。発散した計算では実在する相も
+            # 一緒に落ちうるので、1 相ずつ固定して最も良く合うものを採る
+            return min(
+                (self.refine(self._without(model, i), max_cycles=max_cycles) for i in sorted(gone)),
+                key=lambda r: r.chi2,
             )
 
         return RefinementResult(
@@ -319,6 +310,18 @@ class GSASIIBackend:
         )
 
     # ---- 内部ヘルパ -----------------------------------------------------
+
+    def _without(self, model: RefinementModel, index: int) -> RefinementModel:
+        """``index`` の相をスケールの下限に置き、その相のパラメータを解放しない模型。"""
+        phases = list(model.phases)
+        phases[index] = phases[index].with_updates(scale=self.scale_floor)
+        return replace(
+            model,
+            phases=tuple(phases),
+            free_params=frozenset(
+                n for n in model.free_params if n.partition(".")[0] != f"phase{index}"
+            ),
+        )
 
     def _build_project(
         self,
