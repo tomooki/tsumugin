@@ -261,7 +261,7 @@ def _angles_overridden_by_cif(phase: PhaseInstance) -> bool:
 
 
 def with_cif_angles(hypothesis: Hypothesis) -> tuple[Hypothesis, tuple[str, ...]]:
-    """CIF の角度で計算したのに、渡された角度のまま返すエンジン (TOPAS) の相の角度を揃える。
+    """渡された角度を計算に使わず、そのまま返すエンジン (TOPAS) の相の角度を、計算に使った値に揃える。
 
     CIF を読めない相は角度を NaN (応答では null) にし、その ``phase_ref`` を 2 つ目に返す。
     """
@@ -269,6 +269,7 @@ def with_cif_angles(hypothesis: Hypothesis) -> tuple[Hypothesis, tuple[str, ...]
 
     phases, unknown = [], []
     for phase in hypothesis.phases:
+        angles = (90.0, 90.0, 90.0)  # CIF の無い相は直方晶の仮の構造で計算する
         if phase.structure_ref is not None:
             try:
                 cell = read_structure_cif(phase.structure_ref)
@@ -276,11 +277,9 @@ def with_cif_angles(hypothesis: Hypothesis) -> tuple[Hypothesis, tuple[str, ...]
             except Exception:  # 読み手が投げる例外の型は CIF の壊れ方で違う
                 angles = (math.nan,) * 3
                 unknown.append(phase.phase_ref)
-            alpha, beta, gamma = angles
-            phase = phase.with_updates(
-                lattice=replace(phase.lattice, alpha=alpha, beta=beta, gamma=gamma)
-            )
-        phases.append(phase)
+        alpha, beta, gamma = angles
+        lattice = replace(phase.lattice, alpha=alpha, beta=beta, gamma=gamma)
+        phases.append(phase.with_updates(lattice=lattice))
     return replace(hypothesis, phases=tuple(phases)), tuple(unknown)
 
 

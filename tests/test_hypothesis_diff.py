@@ -122,7 +122,30 @@ def test_slightly_drifted_histogram_scale_does_not_make_regions():
     drifted = dataclasses.replace(good, id="hyp-0009", phases=(
         good.phases[0].with_updates(scale=1.01 * good.phases[0].scale),))
     diff = _diff(y, good, drifted, terms=0)
-    assert diff.residual_note is None and diff.regions == ()
+    assert diff.regions == () and "実質同じ" in diff.residual_note
+
+
+def test_convergence_differences_on_noisy_data_are_not_residual_regions():
+    y = np.random.default_rng(0).poisson(_observed(_phase("A", 4.0), _phase("B", 5.3))).astype(float)
+    x = _fit(y, [_phase("A", 4.0), _phase("B", 5.3)])[0]
+    z = dataclasses.replace(x, id="hyp-0009", phases=(
+        x.phases[0].with_updates(scale=(1 + 1e-5) * x.phases[0].scale), x.phases[1]))
+    diff = _diff(y, x, z)
+    assert diff.same_basin is True and diff.regions == () and "実質同じ" in diff.residual_note
+
+
+def test_recalculation_error_larger_than_the_gap_is_not_shown_as_a_gap():
+    y = np.random.default_rng(0).poisson(_observed(_phase("A", 4.0), _phase("B", 5.3))).astype(float)
+    good = _fit(y, [_phase("A", 4.0), _phase("B", 5.3)])[0]
+    near = dataclasses.replace(
+        good,
+        id="hyp-0009",
+        phases=(good.phases[0].with_updates(scale=1.01 * good.phases[0].scale), good.phases[1]),
+        # 記録では near の方が良いのに、計算し直すと悪い
+        metrics=dataclasses.replace(good.metrics, chi2=good.metrics.chi2 - 8),
+    )
+    diff = _diff(y, good, near)
+    assert diff.regions == () and "食い違い" in diff.residual_note
 
 
 def test_repeated_names_are_paired_by_structure_first():
@@ -329,6 +352,15 @@ def test_tool_reports_the_cif_angles_topas_used():
     assert any("CIF を読めない" in w for w in out["warnings"])
     json.dumps(out, allow_nan=False)
 
+    # CIF の無い相は、渡された角度によらず 90 度の仮の構造で計算される
+    bare = {
+        k: dataclasses.replace(h, phases=(h.phases[0].with_updates(
+            phase_ref="A", lattice=LatticeParams(4.0, 4.0, 4.0, gamma=g)),))
+        for (k, h), g in zip(result.hypotheses.items(), (90.0, 120.0))
+    }
+    row = diff_tool(with_hypotheses(bare), "hyp-0000", "hyp-0001")["phases"]["common"][0]
+    assert row["delta"]["gamma_deg"] == 0 and row["delta"]["volume_pct"] == 0
+
     session = with_hypotheses(hyps)
     cell = diff_tool(session, "hyp-0000", "hyp-0001")["phases"]["only_in_a"][0]["lattice"]
     assert [cell[k] for k in ("alpha", "beta", "gamma")] == [
@@ -366,4 +398,4 @@ def test_gsas_same_fit_from_another_start_is_one_basin():
     x, z = _fit(y, [_phase("A", 4.0)], [_phase("A", 4.0, 20.0)], terms=0, backend=backend)
     assert abs(x.phases[0].scale / z.phases[0].scale - 1) > 0.02  # 倍率はヒストグラムへ逃げている
     diff = _diff(y, x, z, terms=0, backend=backend)
-    assert diff.same_basin is True and diff.residual_note is None
+    assert diff.same_basin is True and "実質同じ" in diff.residual_note

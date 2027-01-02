@@ -27,6 +27,8 @@ _MAX_REGIONS = 8
 # 背景の高いデータでは Rwp の全体が 1 % に満たないので、χ² でも見る (雑音の水準より良い一致は求めない)
 _RWP_TOLERANCE = 0.5  # ポイント
 _CHI2_TOLERANCE = 0.05
+# 2 仮説の χ² の差 (点ごとの絶対値の和) が χ² のこの割合以下なら、収束の仕方の違いとみなす
+_SAME_PATTERN = 1e-3
 # 同じ解とみなす幅。格子 0.1 % のずれは線幅より小さい
 _SAME_LENGTH = 1e-3
 _SAME_ANGLE_DEG = 0.1
@@ -341,6 +343,17 @@ def _residual(
                 " と合わないため、残差を比べていません。"
             )
         calculated.append(calc)
+    chi_a, chi_b = (weights * (y - calc) ** 2 for calc in calculated)
+    gap = float(np.abs(chi_b - chi_a).sum())
+    fits = (float(chi_a.sum()), float(chi_b.sum()))
+    if gap <= max(1e-9 * float(np.sum(weights * y**2)), _SAME_PATTERN * min(fits)):
+        return (), None, "2 つの仮説の計算パターンは実質同じで、残差に意味のある差はありません。"
+    missed = abs((fits[1] - fits[0]) - (b.metrics.chi2 - a.metrics.chi2))
+    if missed > 0.1 * gap:
+        return (), None, (
+            f"計算し直した χ² の差が精密化の記録と {missed:.3g} 食い違い、2 仮説の差 (点ごとの和で {gap:.3g}) に"
+            "比べて小さくないため、残差を比べていません。"
+        )
     return (*_regions(x, y, weights, *calculated), None)
 
 
@@ -397,12 +410,12 @@ def _regions(
     """χ² の差が最も大きい点から順に取った、重ならない区間 (差の大きい順) と、それらが占める差の割合。
 
     差が広い範囲に散らばっていると、どの区間も小さい。区間の一覧だけでは「差が無い」と区別できないので、
-    割合も返す。2 仮説の計算が丸めの差しか無いときは空と None。
+    割合も返す。
     """
     chi_a, chi_b = weights * (y - calc_a) ** 2, weights * (y - calc_b) ** 2
     gap = np.abs(chi_b - chi_a)
     total = float(gap.sum())
-    if total <= 1e-9 * float(np.sum(weights * y**2)):
+    if not total > 0:
         return (), None
     free = np.ones(x.size, dtype=bool)
     found: list[ResidualRegion] = []
