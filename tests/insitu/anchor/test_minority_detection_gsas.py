@@ -225,10 +225,18 @@ def test_injected_phase_takes_the_given_cell_and_width(detection_spec, tmp_path)
     def peak(a, h, k, l_):
         return 2 * np.degrees(np.arcsin(1.540598 / (2 * a / np.sqrt(h * h + k * k + l_ * l_))))
 
+    def assert_lines_at(d, a):
+        # (111) と (220) は高さがほぼ同じで、どちらが最大かは主相の fit の線幅しだい。両方の位置を見る
+        for hkl in ((1, 1, 1), (2, 2, 0)):
+            near = np.abs(x - peak(a, *hkl)) < 0.5
+            top = d[near].argmax()
+            assert d[near][top] > 0.5 * d.max(), f"{hkl} の線が a = {a} の位置に無い"
+            assert x[near][top] == pytest.approx(peak(a, *hkl), abs=0.05)
+
     x, plain = added("plain")
-    assert x[plain.argmax()] == pytest.approx(peak(5.463, 1, 1, 1), abs=0.05)
+    assert_lines_at(plain, 5.463)
     _, moved = added("cell", injected_cell=(5.6, 5.6, 5.6, 90, 90, 90))
-    assert x[moved.argmax()] == pytest.approx(peak(5.6, 2, 2, 0), abs=0.05)
+    assert_lines_at(moved, 5.6)
     _, broad = added("size", crystallite_size_um=0.01)
     assert broad.max() < 0.5 * plain.max()
     assert broad.sum() == pytest.approx(plain.sum(), rel=0.1), "線幅だけが変わり、量は変わらない"
