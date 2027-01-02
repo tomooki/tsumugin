@@ -87,7 +87,8 @@ def test_the_best_rejected_candidate_keeps_its_seed_as_the_fallback():
 
 def test_both_sides_of_the_charge_comparison_start_from_the_seed():
     """A/B (組成の制約あり・なし) の差は制約だけの差でなければならない。"""
-    from tsumugin.insitu.model import ChargeConstraintConfig, MobileSiteSpec, TargetComposition
+    from tsumugin.insitu.model import ChargeConstraintConfig, TargetComposition
+    from tsumugin.operando.coulometry import MobileSiteSpec
 
     runner = _Runner()
     frame = FrameSpec("f0.xye", axis_value=0.0, target_composition=TargetComposition(total=1.8))
