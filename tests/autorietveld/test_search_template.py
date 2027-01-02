@@ -90,7 +90,8 @@ def test_the_template_is_not_a_default_candidate_and_build_candidates_skips_it()
 def test_existing_candidates_serialize_exactly_as_before():
     cand = build_candidates([_hist()], [A], names=["default"])[0]
     assert set(cand.to_dict()) == {
-        "name", "origin", "n_stages", "background_coeffs", "two_theta_limits", "note"
+        "name", "origin", "n_stages", "background_coeffs", "two_theta_limits", "note",
+        "stages_digest", "stability",  # #191: 候補どうしが本当に別物かを表から読む
     }
     assert cand.phases is None and cand.derivation is None and cand.blas_threads is None
 
