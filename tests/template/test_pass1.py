@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -133,6 +135,24 @@ def test_the_violation_is_attributed_by_leaving_one_lattice_out():
     assert [t["stage1_accepted"] for t in trials] == [False, True]
     redo = next(c for c in runner.calls if c[0] == "A-refrozen")
     assert redo[2][1]["cell_phases"] == ["A"]
+
+
+def test_a_lattice_the_engine_had_to_hold_counts_as_not_solved():
+    """#190: engine は発散した格子を止めて段 1 を通す。受理されたことだけを見て「解けた」としない。"""
+    class Holding(FakeRunner):
+        def __call__(self, trial, histograms, phases, stages):
+            res = super().__call__(trial, histograms, phases, stages)
+            free = stages[1].flags.get("cell_phases", ["A", "B"]) if "cell" in stages[1].flags else []
+            held = ("B",) if "B" in free else ()
+            rows = tuple(
+                replace(r, cells_held=held) if r.label.startswith("T1") else r
+                for r in res.stage_results
+            )
+            return replace(res, stage_results=rows)
+
+    out, _ = _run(phases=(A, B), runner=Holding())
+    assert out.decisions.frozen_cell_phases == ("B",)
+    assert [t["stage1_accepted"] for t in out.evidence["cell"]["trials"]] == [False, True]
 
 
 def test_decisions_after_refreezing_come_from_the_refrozen_fit():

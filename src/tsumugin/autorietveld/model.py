@@ -1226,6 +1226,9 @@ class StageResult:
         ``m7_stage_noop`` と同じ判定を結果にも載せる)。``None`` = **検査していない**
         (`StabilityOptions.detect_noop_stages` が無効、または検出しないバックエンド) — 検査して
         いないのに ``False`` (= 動いた) と答えない。**観測のみ**。
+    :param cells_held: 格子が発散したため、格子を止めて受理した相の名前 (#190, GSAS)。段は受理されて
+        いても、これらの相の格子はこの段で解けていない — 「段が通ったか」で格子の可否を決める側は
+        ``reverted`` と併せて読む。
     """
 
     label: str
@@ -1238,6 +1241,7 @@ class StageResult:
     rwp_penalized: "float | None" = None
     revert_reason: "str | None" = None
     is_noop: "bool | None" = None
+    cells_held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

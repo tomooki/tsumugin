@@ -46,6 +46,7 @@ def test_a_phase_that_is_not_there_does_not_cost_the_main_phase_its_cell(tmp_pat
     )
     stage = result.stage_results[-1]
     assert not stage.reverted and "cell_held=delta" in stage.note, stage
+    assert stage.cells_held == ("delta",)
     assert result.final_rwp < 20.0
     assert result.failed_stages == ()
     # 主相の格子は精密化され、止めた相は「決まっていない」と答える (0.0 = 対称で固定、とは違う)。

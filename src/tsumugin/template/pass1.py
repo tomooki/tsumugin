@@ -105,6 +105,15 @@ def _stage(result: AutoRietveldResult, prefix: str) -> "StageResult | None":
     return None
 
 
+def _cells_solved(st: StageResult) -> bool:
+    """段が、解放した格子を**全部**解いて受理されたか。
+
+    engine は発散した相の格子を止めて段を通す (#190, ``cells_held``)。``reverted`` だけを見ると、解けない
+    格子を「解けた」と判断して pass 2 で再び解放してしまう。
+    """
+    return not st.reverted and not st.cells_held
+
+
 def _chi2(st: StageResult, n_obs: int) -> "float | None":
     return chi2_from_stage(gof=st.gof, n_obs=n_obs, n_params=st.n_params)
 
@@ -305,7 +314,7 @@ def run_template_pass1(
     frozen: list[str] = []
     cell_ev: dict[str, object] = {"status": "pass", "trials": []}
     s1 = _stage(base, "T1")
-    if s1 is not None and s1.reverted:
+    if s1 is not None and not _cells_solved(s1):
         if len(names) == 1:
             frozen = list(names)
             cell_ev["basis"] = "single_phase_stage1_reverted"
@@ -315,7 +324,7 @@ def run_template_pass1(
                 others = [n for n in names if n != p]
                 res = trial(f"A-cell-without-{p}", head(others))
                 st = _stage(res, "T1") if res is not None else None
-                accepted = st is not None and not st.reverted
+                accepted = st is not None and _cells_solved(st)
                 rwp = finite_or_none(res.final_rwp) if res is not None else None
                 cell_ev["trials"].append(  # type: ignore[union-attr]
                     {"without": p, "stage1_accepted": accepted, "final_rwp": rwp}

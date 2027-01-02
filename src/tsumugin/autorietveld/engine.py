@@ -4153,11 +4153,12 @@ def run_auto_rietveld(
                 _record_cell_restart(ledger, stage.label, False, cells_restarted, freed_cells)
             if not may_restart:
                 note_extras.append("cell_restart_reverted")
+            held_names: tuple[str, ...] = ()
             if first_failure is not None:
                 if reverted:
                     note_extras.append("cell_hold_reverted")
                 else:
-                    held_names = [ph.name for ph in g2phases if ph.id in cell_hold]
+                    held_names = tuple(ph.name for ph in g2phases if ph.id in cell_hold)
                     note_extras.append(f"cell_held={','.join(held_names)}")
             if not reverted:
                 for pid in free_cells:
@@ -4199,6 +4200,7 @@ def run_auto_rietveld(
                     revert_reason=revert_reason(decision, cause=inf_cause),
                     # 検査していない (detect_noop_stages 無効) のに False と答えない
                     is_noop=decision.is_noop if stab.detect_noop_stages else None,
+                    cells_held=held_names,
                 )
             )
             # 【penalty 分離の記録】: 拘束を χ² に入れた段だけ、分離の**材料ごと**残す。
