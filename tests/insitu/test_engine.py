@@ -1797,3 +1797,22 @@ def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
             PhaseSpec(structure_path="Al.cif", phase_name="Al")], None)
     assert captured["histograms"][0].geometry is Geometry.DEBYE_SCHERRER
     assert captured["histograms"][0].radiation is Radiation.XRAY_LAB
+
+
+def test_a_new_phase_whose_cell_diverged_is_not_accepted():
+    """#190: 格子が発散して固定された新相は、分率と Rwp が良くても受理しない。
+
+    engine は発散した相の格子だけを止めて残りを解くので、余分な相を足しても Rwp が良くなる
+    (実測 CaTeO3 frame180 に CuCr2O4: 35.3 → 32.0%・分率 0.09)。その改善は新相の証拠にならない。
+    """
+    from dataclasses import replace
+
+    from tsumugin.insitu.engine import _accept_new_phase
+
+    fine = _result(32.0, {"alpha": (8.0,) * 3 + (90.0,) * 3, "new": (6.0,) * 3 + (90.0,) * 3},
+                   {"alpha": 0.9, "new": 0.1})
+    pid = PhaseIdConfig(elements=("Ca",))
+    assert _accept_new_phase(fine, "new", 35.0, 32.0, 0.1, pid) is True
+    assert _accept_new_phase(replace(fine, held_cells=("new",)), "new", 35.0, 32.0, 0.1, pid) is False
+    # 既知相の格子が止まったことは、新相の是非とは別
+    assert _accept_new_phase(replace(fine, held_cells=("alpha",)), "new", 35.0, 32.0, 0.1, pid) is True

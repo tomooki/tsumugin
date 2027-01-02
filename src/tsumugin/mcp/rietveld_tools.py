@@ -215,6 +215,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         ],
         # 計算が成り立たずに revert された段 (#190)。「改善しなかった」段 (worse) は含まない。
         "failed_stages": list(result.failed_stages),
+        # 格子が発散したので固定したまま終わった相 (#190)。``refined_cells`` の値は出発値で、結果ではない。
+        "held_cells": list(result.held_cells),
         # 【ε は出版値】: 温度差をどれだけ吸収したかは ``refined_cells`` からは読めない
         #   (あちらは構造としての 1 本のセル)。空 dict = 張っていない/未対応経路。
         "cell_strain": {

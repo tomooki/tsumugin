@@ -1652,6 +1652,10 @@ class AutoRietveldResult:
     #   相のもの。上の ``phase_n_params`` には入らない)。止まった値もデータが選んだものなので、相を足した
     #   罰に数える — 数えないと、余分な相ほど変数が端で止まりやすい分だけ採られやすくなる。
     phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
+    # 【格子を止めたまま終わった相 (#190)】: 格子が発散したので、出発値 (または発散する前の値) で固定した
+    #   相の名前。``refined_cells`` の値はデータが決めたものではない。相を足すかどうかの判定はこれを見る —
+    #   見ないと、格子の決まらない余分な相でも他の相が普通に解けた分だけ Rwp が良くなり、採られてしまう。
+    held_cells: tuple[str, ...] = ()
 
     @property
     def failed_stages(self) -> tuple[str, ...]:

@@ -4459,6 +4459,7 @@ def run_auto_rietveld(
         clamped_parameters=tuple(sorted(clamped_vars)),
         phase_n_params=phase_n_params,
         phase_n_clamped=phase_n_clamped,
+        held_cells=tuple(ph.name for ph in g2phases if ph.id in cells_held),
         final_polish=final_polish,
         atom_coords=atom_maps.coords,
         atom_coord_esd=atom_maps.coord_esd,
