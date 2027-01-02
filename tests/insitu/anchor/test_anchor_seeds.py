@@ -103,7 +103,7 @@ def test_both_sides_of_the_charge_comparison_start_from_the_seed():
 
 @pytest.mark.parametrize(
     ("seeds", "match"),
-    [({1: AnchorSeed(cells={"A": _TRUE})}, r"\[1\]"), ({0: AnchorSeed(cells={"Z": _TRUE})}, "'Z'")],
+    [({0: AnchorSeed(fractions={"A": 0.4})}, r"\['B'\]"), ({1: AnchorSeed(cells={"A": _TRUE})}, r"\[1\]"), ({0: AnchorSeed(cells={"Z": _TRUE})}, "'Z'")],
 )
 def test_a_seed_that_would_be_ignored_is_an_error(seeds, match):
     with pytest.raises(ValueError, match=match):
@@ -115,7 +115,7 @@ def test_a_seed_that_would_be_ignored_is_an_error(seeds, match):
     [
         {}, {"cells": {"A": [1, 2, 3]}}, {"cells": {"A": [10, 10, -1, 90, 90, 90]}},
         {"cells": {"A": [10, 10, 10, 90, 90, 190]}}, {"cells": {"A": [10, 10, math.nan, 90, 90, 90]}},
-        {"fractions": {"A": -0.1}}, {"fractions": {"A": 0.0}}, {"cell": {"A": list(_TRUE)}},
+        {"fractions": {"A": -0.1}}, {"fractions": {"A": 0.0}}, {"fractions": {"A": 0.0, "B": 0.0}}, {"cell": {"A": list(_TRUE)}},
         {"cells": {"A": "10.3"}}, {"fractions": {"A": True}},
     ],
 )
@@ -145,6 +145,12 @@ def test_seeds_reach_the_runner_from_json_and_anchors_say_so():
 def test_bad_seeds_are_an_error_dict(seeds):
     out = anchored_sequential(**_spec(runner=_Runner(), anchor_seeds=seeds))
     assert "error" in out and out["error_type"] in ("ValueError", "TypeError", "AttributeError")
+
+
+def test_the_values_of_a_single_phase_frame_can_be_copied_as_they_are():
+    """単相のフレームの相分率は {相: 0.0} で出る。警告の言うとおり写しても error にならないこと。"""
+    seed = {"cells": {"A": list(_TRUE)}, "fractions": {"A": 0.0}}
+    assert AnchorSeed.from_dict(seed) == AnchorSeed(cells={"A": _TRUE})
 
 
 def test_an_anchor_worse_than_the_frame_next_to_it_is_pointed_out():

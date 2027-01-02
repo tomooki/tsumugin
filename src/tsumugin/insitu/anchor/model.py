@@ -184,6 +184,8 @@ class AnchorSeed:
                 raise ValueError(f"anchor_seeds の格子が成り立ちません: {name}={cell!r}")
             cells[str(name)] = six  # type: ignore[assignment]
         fractions = {str(k): number(f"相分率 {k}", v) for k, v in dict(self.fractions).items()}
+        if len(fractions) == 1 and not any(fractions.values()):
+            fractions = {}  # 単相のフレームの phase_fractions は {相: 0.0} で出る (比が無い) — 写しても種なしと同じ
         if any(v < 0 for v in fractions.values()) or (fractions and not any(fractions.values())):
             raise ValueError(f"anchor_seeds の相分率は 0 以上で、全部 0 にはできません: {fractions}")
         if not cells and not fractions:
@@ -229,6 +231,12 @@ def check_anchor_seeds(
             raise ValueError(
                 f"anchor_seeds のフレーム {index} の相 {unknown} は、そのアンカーの相集合"
                 f" {sorted(phase_sets[index])} にありません"
+            )
+        missing = sorted(set(phase_sets[index]) - set(seed.fractions)) if seed.fractions else []
+        if missing:  # 書かなかった相は既定の Scale から始まり、書いた値が意図した比にならない
+            raise ValueError(
+                f"anchor_seeds のフレーム {index} の相分率に {missing} がありません"
+                " (相分率を渡すなら、そのアンカーの全相に書いてください)"
             )
 
 

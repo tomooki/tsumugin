@@ -221,7 +221,7 @@ def anchored_sequential(
     :param anchor_confidence: anchor_table のフレームに与える段階 A 信頼度 (既定 1.0)。
         ``anchor_config.anchor_confidence_min`` 以上であること (既定 0.5 なので 1.0 で通る)
     :param anchor_seeds: **アンカーの精密化を始める値** (#195)。``{"124": {"cells": {"cubic": [a,b,c,α,β,γ]},
-        "fractions": {"cubic": 0.4, "tetra": 0.6}}}`` (``cells`` / ``fractions`` は片方だけでもよい)。値は
+        "fractions": {"cubic": 0.4, "tetra": 0.6}}}`` (片方だけでもよい。``fractions`` はそのアンカーの全相に書く)。値は
         ``auto_rietveld`` や前の系列の ``frames[]`` の ``refined_cells`` / ``phase_fractions`` (**Scale 基準、
         wt% ではない**) をそのまま渡す。省略するとアンカーは構造ファイルの格子から始まり、格子が系列の中で大きく
         動く系ではアンカーだけ別の解に落ちることがある (区間全体がそれを引き継ぐ)。その疑いは ``warnings`` に出る。
