@@ -80,8 +80,10 @@ WS-1 実測) — 片側にしか効かない量の閾値をこちらで動かし
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
 from .._config_spec import check_bool, check_float, spec_value
@@ -245,6 +247,38 @@ class SearchConfig:
 # ===========================================================================
 
 
+def _stages_digest(stages: Sequence[RefinementStage]) -> str:
+    """段列が解放するものの指紋 (ラベルと説明文は入れない — 計算に効かない)。"""
+    text = json.dumps([dict(s.flags) for s in stages], sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def _changed_stability(options: "StabilityOptions | None") -> dict[str, object]:
+    """既定値から変えた実行設定だけを返す (``None`` と既定値は空)。"""
+    if options is None:
+        return {}
+    default = StabilityOptions().to_dict()
+    return {k: v for k, v in options.to_dict().items() if v != default[k]}
+
+
+def merge_stability(
+    caller: "StabilityOptions | None", own: "StabilityOptions | None"
+) -> "StabilityOptions | None":
+    """呼び手の実行設定に、候補が自分の定義として変えた項目だけを重ねる (#191)。
+
+    以前は候補の設定で丸ごと置き換えていたので、自分の設定を持つ候補 (``polish`` / ``template``) でだけ
+    呼び手の拘束や収束ゲートが黙って外れ、**候補ごとに条件の違う比較**になっていた。
+    """
+    if caller is None or own is None:
+        return own if caller is None else caller
+    default = StabilityOptions()
+    changed = {
+        f.name: getattr(own, f.name) for f in fields(StabilityOptions)
+        if getattr(own, f.name) != getattr(default, f.name)
+    }
+    return replace(caller, **changed)
+
+
 @dataclass(frozen=True)
 class RecipeCandidate:
     """探索する候補 1 つ (レシピ + その候補が使う入力)。
@@ -269,7 +303,9 @@ class RecipeCandidate:
     note: str = ""
     # 【末尾追加・既定 None で後方互換】: 候補は**段列だけでは表せない** — 最終研磨のような
     #   「手順」は `StabilityOptions` 側にあるため、候補が自分の実行設定を持つ必要がある。
-    #   None は「既定の実行設定 (= 呼び出し側の `run_kwargs` のまま)」を意味する。
+    #   None は「既定の実行設定 (= 呼び出し側の `run_kwargs` のまま)」を意味する。候補が変えた項目
+    #   だけが効き、ほかは呼び手の設定が残る (`merge_stability`)。`run_recipe_search` が回した候補は
+    #   **重ねた後の値**を持つので、収束確認 (Phase B) と探索の表はこれをそのまま使える。
     stability: "StabilityOptions | None" = None
     # 【末尾追加・既定 None で後方互換 (fit-then-judge P1-1B)】: テンプレートは段列だけでなく
     #   **相の指定** (非対象相の構造凍結・Uiso の組・極性原点) もコンパイルする。None は「呼び出し側の
@@ -291,6 +327,10 @@ class RecipeCandidate:
                 for h in self.histograms
             ],
             "note": self.note,
+            # 【候補どうしが本当に別物か (#191)】: 段列の指紋と、既定から変えた実行設定。表の Rwp の差が
+            #   手順の差なのか条件の差なのかを、結果だけから言えるようにする。
+            "stages_digest": _stages_digest(self.stages),
+            "stability": _changed_stability(self.stability),
         }
         # 既存候補の ② 出力を変えない — テンプレート由来のときだけキーを足す。
         if self.derivation is not None:
@@ -897,6 +937,24 @@ def _adaptive_inputs(
     return tuple(out), bg, tuple(notes)
 
 
+def _same_computation(a: RecipeCandidate, b: RecipeCandidate) -> bool:
+    """回せば同じ計算になる候補か (名前・説明・段のラベルの違いは計算に効かない)。"""
+    return (
+        _stages_digest(a.stages), a.histograms, a.stability, a.phases, a.blas_threads
+    ) == (_stages_digest(b.stages), b.histograms, b.stability, b.phases, b.blas_threads)
+
+
+def _twin_of(
+    name: str, others: Sequence[RecipeCandidate], histograms: Sequence[HistogramSpec],
+    phases: Sequence[PhaseSpec], background_coeffs: int,
+) -> "str | None":
+    """固定候補 ``name`` が、すでに立っている候補のどれかと同じ計算になるなら、その名前。"""
+    if name in ("adaptive", "template"):
+        return None
+    mine = _fixed_candidate(name, histograms, phases, background_coeffs)
+    return next((o.name for o in others if _same_computation(mine, o)), None)
+
+
 def build_candidates(
     histograms: Sequence[HistogramSpec],
     phases: Sequence[PhaseSpec],
@@ -920,6 +978,10 @@ def build_candidates(
     ない — 後者は「選べる名前」の集合で、測定で支配された ``serious`` (2 周) も後方互換の
     ために残してある。
 
+    **先に立った候補と同じ計算になる固定候補は立てない** (#191): 多相の既定の段列はもともとサイズ/歪みを
+    最後に置くので、``sizestrain_last`` は ``default`` と同じになる。2 度回しても時間が増えるだけで、
+    探索の幅は広がらない。`run_recipe_search` が何と同じだったかを警告する。
+
     **適応層を固定層と別候補にする**のが要点である。自動判定を既定へ埋め込むと、外したときの
     逃げ道が無い。別候補なら固定層が保険になる。
 
@@ -941,7 +1003,8 @@ def build_candidates(
         if name == "template":
             continue  # pass 1 (GSAS) を回して組むので `run_recipe_search` が作る
         if name != "adaptive":
-            out.append(_fixed_candidate(name, histograms, phases, background_coeffs))
+            if _twin_of(name, out, histograms, phases, background_coeffs) is None:
+                out.append(_fixed_candidate(name, histograms, phases, background_coeffs))
             continue
         adapted = _adaptive_inputs(histograms, background_coeffs)
         if adapted is None:
@@ -978,8 +1041,7 @@ def _default_candidate_runner(
 
         kwargs = dict(run_kwargs)
         if candidate.stability is not None:
-            # 候補が自分の実行設定を持つときはそれを使う (呼び出し側指定より候補が優先 —
-            # 候補の定義そのものだから)。持たない候補は run_kwargs のまま。
+            # 呼び手の設定に候補の項目を重ねた値 (`run_recipe_search` が回す前に決める)。
             kwargs["stability"] = candidate.stability
         if candidate.blas_threads is not None:
             kwargs["blas_threads"] = candidate.blas_threads
@@ -1032,9 +1094,12 @@ def _template_candidate(
 
         # 【pass 2 と同じ受理規則で回す (セルフレビュー H2)】: pass 1 は「pass 2 と同じ段 0–4」を回して判断を
         #   決める (REQ-FTJ-1B-301)。受理規則 (収束判定) が違うと、pass 1 で受理された段 1 が pass 2 で
-        #   棄却され、格子の再試行が要るかの判断が別の軌跡の上で下されたことになる。
+        #   棄却され、格子の再試行が要るかの判断が別の軌跡の上で下されたことになる。呼び手の実行設定も
+        #   pass 2 と同じく重ねる (#191)。
         kwargs = dict(run_kwargs)
-        kwargs["stability"] = _TEMPLATE_STABILITY
+        kwargs["stability"] = merge_stability(
+            run_kwargs.get("stability"), _TEMPLATE_STABILITY  # type: ignore[arg-type]
+        )
         kwargs["blas_threads"] = 1
         with gpx_context(group.child(role="template_pass1", label=trial)):  # type: ignore[attr-defined]
             return run_auto_rietveld(
@@ -1098,7 +1163,8 @@ def run_recipe_search(
     :param histograms: 観測ヒストグラム仕様
     :param phases: 相仕様
     :param candidates: 候補を直接与える (None なら `build_candidates` が組む)
-    :param names: `build_candidates` に渡す候補名 (``candidates`` 指定時は無視)
+    :param names: `build_candidates` に渡す候補名。``candidates`` と一緒に渡すと、要求したのに
+        立たなかった候補の警告にだけ使う
     :param background_coeffs: 固定層のレシピ生成に使う背景項数
     :param config: 判定閾値 (None で既定)
     :param runner: 候補 1 つの実行関数 (None なら GSAS 駆動)。**注入はテスト/並列化のシーム**
@@ -1165,6 +1231,10 @@ def run_recipe_search(
         )
         if template_cand is not None:
             cands = cands + (template_cand,)
+    caller_stability: "StabilityOptions | None" = run_kwargs.get("stability")  # type: ignore[assignment]
+    cands = tuple(
+        replace(c, stability=merge_stability(caller_stability, c.stability)) for c in cands
+    )
 
     outcomes: list[CandidateOutcome] = []
     for i, cand in enumerate(cands):
@@ -1191,8 +1261,13 @@ def run_recipe_search(
         )
 
     summary = summarize_search(outcomes, config)
-    if candidates is None:
+    if candidates is None or names is not None:
         missing = [n for n in requested if n not in {c.name for c in cands}]
+        fixed = build_candidates(
+            histograms, phases, background_coeffs=background_coeffs,
+            names=[n for n in requested if n not in ("adaptive", "template")],
+        ) if missing else ()
+        twins = {n: _twin_of(n, fixed, histograms, phases, background_coeffs) for n in missing}
         if missing:
             summary = replace(
                 summary,
@@ -1200,6 +1275,7 @@ def run_recipe_search(
                 + tuple(
                     f"候補 {n!r} は立ちませんでした "
                     + (
+                        f"(候補 {twins[n]!r} と同じ計算になるため、1 度だけ回しました)" if twins[n] else
                         f"({template_warning})" if n == "template" and template_warning
                         else "(観測パターンを読めない/自動判定が固定候補と同一)"
                     )

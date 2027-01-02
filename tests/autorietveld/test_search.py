@@ -19,6 +19,7 @@ from tsumugin.autorietveld.model import (
     PhaseSpec,
     Radiation,
     RefinementStage,
+    StabilityOptions,
     StageResult,
     ValidityReport,
 )
@@ -27,6 +28,7 @@ from tsumugin.autorietveld.search import (
     DEFAULT_CANDIDATES,
     CandidateOutcome,
     RecipeCandidate,
+    RecipeSearchResult,
     SearchConfig,
     build_candidates,
     candidate_bic,
@@ -786,3 +788,80 @@ def test_failed_stages_reach_the_table_and_warn_for_the_selected_candidate():
     assert any("broken" in w and "S2 coords" in w for w in summary.warnings)
     clean = summarize_search(_outcomes(("clean", _result(9.0)), ("broken", broken)))
     assert not any("失敗して revert" in w for w in clean.warnings)
+
+
+# ---------------------------------------------------------------------------
+# #191: 指定したのに効かない — 候補固有の設定が呼び手の設定を消す / 同じ段列を 2 度回す
+# ---------------------------------------------------------------------------
+
+_P2 = PhaseSpec(structure_path="b.cif", phase_name="ph2")
+
+
+def _ran(**kw) -> tuple[dict[str, RecipeCandidate], RecipeSearchResult]:
+    seen: dict[str, RecipeCandidate] = {}
+
+    def runner(cand: RecipeCandidate) -> AutoRietveldResult:
+        seen[cand.name] = cand
+        return _result(10.0)
+
+    phases = kw.pop("phases", [_P])
+    return seen, run_recipe_search([_H], phases, runner=runner, **kw)
+
+
+def test_the_callers_stability_reaches_every_candidate_including_polish():
+    caller = StabilityOptions(bound_cell=0.01, require_convergence=True, extra_cycles=3)
+    seen, _ = _ran(names=("default", "polish", "serious1"), stability=caller)
+    assert seen["default"].stability == seen["serious1"].stability == caller
+    polish = seen["polish"].stability
+    assert polish.polish_frozen_undetermined and polish.report_undetermined  # 候補の定義は残る
+    assert (polish.bound_cell, polish.require_convergence, polish.extra_cycles) == (0.01, True, 3)
+
+
+def test_without_a_callers_stability_candidates_keep_their_own():
+    for kw in ({}, {"stability": None}):
+        seen, _ = _ran(names=("default", "polish"), **kw)
+        assert seen["default"].stability is None
+        assert seen["polish"].stability == StabilityOptions(
+            report_undetermined=True, polish_frozen_undetermined=True
+        )
+
+
+def test_the_table_shows_the_conditions_each_candidate_really_ran_under():
+    _, summary = _ran(names=("default", "polish"), stability=StabilityOptions(bound_cell=0.01))
+    rows = {c["candidate"]["name"]: c["candidate"] for c in summary.to_dict()["candidates"]}
+    assert rows["default"]["stability"] == {"bound_cell": 0.01}
+    assert rows["polish"]["stability"] == {
+        "bound_cell": 0.01, "report_undetermined": True, "polish_frozen_undetermined": True,
+    }
+    # 段列は同じで、違うのは実行設定だけだと表から分かる
+    assert rows["default"]["stages_digest"] == rows["polish"]["stages_digest"]
+    _, other = _ran(names=("default", "serious1"))
+    a, b = (c["candidate"] for c in other.to_dict()["candidates"])
+    assert a["stages_digest"] != b["stages_digest"] and a["stability"] == {}
+
+
+def test_a_candidate_identical_to_an_earlier_one_is_not_run_twice_and_is_named():
+    """多相の既定の段列は、もともとサイズ/歪みを最後に置くので sizestrain_last と同じになる。"""
+    seen, summary = _ran(names=("default", "sizestrain_last", "polish"), phases=[_P, _P2])
+    assert list(seen) == ["default", "polish"]
+    (text,) = [w for w in summary.warnings if "sizestrain_last" in w]
+    assert "'default'" in text and "同じ" in text
+    # 単相では別の手順なので両方回る
+    single, quiet = _ran(names=("default", "sizestrain_last"))
+    assert list(single) == ["default", "sizestrain_last"]
+    assert not [w for w in quiet.warnings if "sizestrain_last" in w]
+
+
+def test_a_duplicate_asked_for_alone_still_runs():
+    seen, summary = _ran(names=("sizestrain_last",), phases=[_P, _P2])
+    assert list(seen) == ["sizestrain_last"] and summary.selected.candidate.name == "sizestrain_last"
+
+
+def test_missing_names_are_reported_for_prebuilt_candidates_too():
+    """② は追加段階があると候補を先に組んで渡す。その経路でも、立たなかった候補を黙らない。"""
+    names = ("default", "sizestrain_last")
+    cands = build_candidates([_H], [_P, _P2], names=names)
+    _, summary = _ran(candidates=cands, names=names, phases=[_P, _P2])
+    assert [w for w in summary.warnings if "sizestrain_last" in w and "'default'" in w]
+    _, quiet = _ran(candidates=cands, phases=[_P, _P2])
+    assert not [w for w in quiet.warnings if "立ちませんでした" in w]
