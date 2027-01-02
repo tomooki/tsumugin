@@ -193,6 +193,18 @@ def test_nearby_cell_that_misses_the_peaks_is_another_solution():
     assert _diff(y, good, stuck).same_basin is False
 
 
+def test_same_cell_with_a_decisively_different_fit_is_not_called_the_same():
+    y = _observed(_phase("A", 4.0)) * (1 + 0.5 * np.sin(40 * GRID))
+    one = _fit(y, [_phase("A", 4.0)])[0]
+    other = dataclasses.replace(
+        one, id="hyp-0009", metrics=dataclasses.replace(one.metrics, chi2=one.metrics.chi2 + 60)
+    )
+    diff = _diff(y, one, other)
+    assert diff.same_basin is None and "収束" in diff.basin_note
+    # 計算し直すと同じパターンでも、記録の χ² が違うなら「実質同じ」とは言わない
+    assert diff.regions == () and "食い違い" in diff.residual_note
+
+
 def test_common_scale_factor_does_not_split_a_basin():
     """背景を合わせない GSAS-II では、全体の倍率が相の外 (ヒストグラム) へ逃げる。"""
     y = _observed(_phase("A", 4.0), _phase("B", 5.3))
@@ -418,3 +430,22 @@ def test_gsas_same_fit_from_another_start_is_one_basin():
     assert abs(x.phases[0].scale / z.phases[0].scale - 1) > 0.02  # 倍率はヒストグラムへ逃げている
     diff = _diff(y, x, z, terms=0, backend=backend)
     assert diff.same_basin is True and "実質同じ" in diff.residual_note
+
+
+@pytest.mark.gsas
+@pytest.mark.skipif(not gsasii_available(), reason="GSAS-II 未導入")
+def test_gsas_residual_uses_the_refined_angle_of_a_monoclinic_phase():
+    backend = GSASIIBackend()
+    cif = "docs/benchmark/testdata/m9/cucr2o4/CuO.cif"  # β = 99.83
+    def cuo(beta):
+        cell = LatticeParams(4.683, 3.4226, 5.1288, beta=beta)
+        return PhaseInstance("CuO", cell, structure_ref=cif)
+
+    y = backend.simulate_refined([cuo(100.1)], GRID)
+    assert not np.allclose(y, backend.simulate([cuo(100.1)], GRID))  # simulate は CIF の角度のまま
+    y = y * (5000.0 / y.max()) + 100 + GRID
+    one, two = _fit(y, [cuo(99.83)], [_phase("A", 4.0)], backend=backend)
+    assert one.phases[0].lattice.beta == pytest.approx(100.1, abs=0.05)
+    diff = _diff(y, one, two, backend=backend)
+    assert diff.residual_note is None and diff.regions
+    assert all(r.chi2_a < r.chi2_b for r in diff.regions)

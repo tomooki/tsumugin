@@ -23,7 +23,7 @@ __all__ = ["HypothesisDiff", "PhasePair", "ResidualRegion", "diff_hypotheses"]
 
 _HALF_WIDTH_DEG = 0.5  # 1 つの区間の半幅。実験室データの線 1 本と、格子のずれで割れた対が収まる
 _MAX_REGIONS = 8
-# 計算し直したパターンの当てはまりが記録と食い違ってよい幅。超えたら別のパターンを見ているので使わない。
+# 計算し直したパターンの当てはまりが記録より悪くてよい幅。超えたら別のパターンを見ているので使わない。
 # 背景の高いデータでは Rwp の全体が 1 % に満たないので、χ² でも見る (雑音の水準より良い一致は求めない)
 _RWP_TOLERANCE = 0.5  # ポイント
 _CHI2_TOLERANCE = 0.05
@@ -330,8 +330,12 @@ def _basin(
         )
         and max(ratios) <= (1.0 + _SAME_SCALE_RATIO) * min(ratios)
         and abs(mb.rwp - ma.rwp) <= _SAME_RWP
-        and abs(mb.chi2 - ma.chi2) <= max(10.0, 0.01 * min(ma.chi2, mb.chi2))
     )
+    if same and abs(mb.chi2 - ma.chi2) > _SAME_PATTERN_CHI2:
+        return None, (
+            f"格子とスケールの比はほぼ同じですが、χ² が {abs(mb.chi2 - ma.chi2):.3g} 違います。"
+            "片方が収束しきっていない可能性があり、同じ解とは言えません。"
+        )
     return same, None
 
 
@@ -361,22 +365,29 @@ def _residual(
     chi_a, chi_b = (weights * (y - calc) ** 2 for calc in calculated)
     gap = float(np.abs(chi_b - chi_a).sum())
     fits = (float(chi_a.sum()), float(chi_b.sum()))
-    same = min(_SAME_PATTERN_CHI2, _SAME_PATTERN * min(fits))
-    if gap <= max(1e-9 * float(np.sum(weights * y**2)), same):
-        return (), None, "2 つの仮説の計算パターンは実質同じで、残差に意味のある差はありません。"
+    limit = max(
+        1e-9 * float(np.sum(weights * y**2)), min(_SAME_PATTERN_CHI2, _SAME_PATTERN * min(fits))
+    )
     missed = abs((fits[1] - fits[0]) - (b.metrics.chi2 - a.metrics.chi2))
-    if missed > 0.1 * gap:
+    if missed > max(limit, 0.1 * gap):
         return (), None, (
             f"計算し直した χ² の差が精密化の記録と {missed:.3g} 食い違い、2 仮説の差 (点ごとの和で {gap:.3g}) に"
             "比べて小さくないため、残差を比べていません。"
         )
+    if gap <= limit:
+        return (), None, "2 つの仮説の計算パターンは実質同じで、残差に意味のある差はありません。"
     return (*_regions(x, y, weights, *calculated), None)
 
 
 def _reproduced(rwp: float, h: Hypothesis, weights: np.ndarray, y: np.ndarray) -> bool:
+    """計算し直したパターンが、記録より悪くないか。
+
+    GSAS-II の記録は最後のシフトを当てる前の計算なので、計算し直した方が良いことはある。別のパターンを見ている
+    なら必ず悪くなるので、悪い側だけを見る。
+    """
     chi2 = (rwp / 100.0) ** 2 * float(np.sum(weights * y**2))
     allowed = _CHI2_TOLERANCE * max(h.metrics.chi2, float(y.size))
-    return abs(rwp - h.metrics.rwp) <= _RWP_TOLERANCE and abs(chi2 - h.metrics.chi2) <= allowed
+    return rwp - h.metrics.rwp <= _RWP_TOLERANCE and chi2 - h.metrics.chi2 <= allowed
 
 
 def _recalculated(
@@ -405,7 +416,9 @@ def _recalculated(
         total = float(np.sum(weights * y**2))
         return 100.0 * math.sqrt(float(np.sum(weights * (y - calc) ** 2)) / total) if total > 0 else 0.0
 
-    pattern = np.asarray(backend.simulate(h.phases, x), dtype=float)
+    # GSAS-II の simulate は CIF の角度で計算する。精密化で動いた角度を使う入口があればそちらを使う
+    simulate = getattr(backend, "simulate_refined", backend.simulate)
+    pattern = np.asarray(simulate(h.phases, x), dtype=float)
     calc = pattern + solve(basis, y - pattern)
     if terms:
         return calc, rwp(calc)
@@ -413,7 +426,7 @@ def _recalculated(
     # 全体のスケールを合わせ直したものと、記録の Rwp に近い方を採る。エンジンが足す定数の背景は、スケールを
     # 2 倍にした計算との差で分ける
     doubled = [p.with_updates(scale=2.0 * p.scale) for p in h.phases]
-    peaks = np.asarray(backend.simulate(doubled, x), dtype=float) - pattern
+    peaks = np.asarray(simulate(doubled, x), dtype=float) - pattern
     fixed = pattern - peaks
     rescaled = fixed + solve(peaks[:, None], y - fixed)
     best = min((calc, rescaled), key=lambda c: abs(rwp(c) - h.metrics.rwp))
