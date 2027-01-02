@@ -689,11 +689,14 @@ def _consolidate_phase_cells(
                 (res.final_rwp < float("inf"))
                 and new_frac > pid.frac_min
                 and float(res.final_rwp) < base_rwp - 1e-9
+                # 格子が発散して固定された相は、そこに有ると言えない (`_accept_new_phase` と同じ, #190)
+                and ap.phase_name not in res.held_cells
             )
             ledger.append(
                 "m9_backward_trial",
                 {"frame": j, "phase": ap.phase_name, "rwp_before": base_rwp,
-                 "rwp_after": float(res.final_rwp), "fraction": new_frac, "accepted": bool(accepted)},
+                 "rwp_after": float(res.final_rwp), "fraction": new_frac, "accepted": bool(accepted),
+                 "cell_held": ap.phase_name in res.held_cells},
             )
             if not accepted:
                 break  # onset 発見 (これ以上前に P はない)
