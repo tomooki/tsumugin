@@ -500,7 +500,7 @@ def test_structure_ref_cif_is_snapped_before_gsas_reads_it(monkeypatch, tmp_path
     from tsumugin.autorietveld.cif_normalize import read_structure_cif
 
 
-    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice: None)
+    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice, **_: None)
     cif = _zno_cif(tmp_path)
     phase = PhaseInstance(
         phase_ref="zno", lattice=LatticeParams(3.2495, 3.2495, 5.2069, gamma=120.0),
@@ -523,7 +523,7 @@ def test_structure_ref_cif_is_snapped_before_gsas_reads_it(monkeypatch, tmp_path
 def test_structure_ref_cif_needing_no_snap_adds_no_note(monkeypatch, tmp_path):
     """動かす原子が無い相は元の CIF をそのまま渡し、``warnings`` に何も足さない。"""
 
-    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice: None)
+    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice, **_: None)
     cif = _zno_cif(tmp_path, zn=("0.333333333333", "0.666666666667", "0"),
                    o=("0.333333333333", "0.666666666667", "0.3817"))
     phase = PhaseInstance(phase_ref="zno", lattice=LatticeParams(3.25, 3.25, 5.21),
@@ -538,7 +538,7 @@ def test_structure_ref_cif_needing_no_snap_adds_no_note(monkeypatch, tmp_path):
 def test_structure_ref_cif_that_cannot_be_snapped_is_reported(monkeypatch, tmp_path):
     """射影できなかった相は**黙って素通しにしない** — 理由を ``warnings`` に残す。"""
 
-    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice: None)
+    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice, **_: None)
     cif = _zno_cif(tmp_path, with_symops=False)
     text = cif.read_text(encoding="utf-8").replace("_symmetry_space_group_name_H-M 'P 63 m c'\n", "")
     cif.write_text(text, encoding="utf-8")
@@ -586,7 +586,7 @@ def test_refine_reports_snapped_atoms_and_gsas_sees_multiplicity_two(tmp_path):
 
 def test_phases_sharing_one_cif_add_one_note(monkeypatch, tmp_path):
     """二相仮説の端成分 2 相は同じ CIF を指す — 同じ吸着の文を 1 回の結果に 2 回載せない。"""
-    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice: None)
+    monkeypatch.setattr("tsumugin.backends.gsasii._apply_cell", lambda g2ph, lattice, **_: None)
     cif = _zno_cif(tmp_path)
     pair = tuple(
         PhaseInstance(phase_ref="zno", lattice=LatticeParams(a, a, 5.21), structure_ref=str(cif))
