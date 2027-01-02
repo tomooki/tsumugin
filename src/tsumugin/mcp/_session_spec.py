@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 import numpy as np
 
 from ..joint.model import JointHistogram
-from ..model import PhaseInstance
+from ..model import Hypothesis, PhaseInstance
 from ..reference.kalpha import KAlpha2
 from ..search.matcher import UnmatchedPeakReport, explained_by_kalpha2
 from ..search.peaks import looks_smoothed
@@ -33,6 +34,7 @@ __all__ = [
     "smoothed_note",
     "uncounted_note",
     "uneven_step_note",
+    "with_cif_angles",
 ]
 
 _LATTICE_KEYS = frozenset({"a", "b", "c", "alpha", "beta", "gamma"})
@@ -256,6 +258,29 @@ def _angles_overridden_by_cif(phase: PhaseInstance) -> bool:
     except Exception:  # CIF を読めないことはエンジンの側が報告する
         return False
     return any(abs(g - float(c)) > 0.01 for g, c in zip(given, tuple(cell)[3:]))
+
+
+def with_cif_angles(hypothesis: Hypothesis) -> tuple[Hypothesis, tuple[str, ...]]:
+    """渡された角度を計算に使わず、そのまま返すエンジン (TOPAS) の相の角度を、計算に使った値に揃える。
+
+    CIF を読めない相は角度を NaN (応答では null) にし、その ``phase_ref`` を 2 つ目に返す。
+    """
+    from ..autorietveld.cif_normalize import read_structure_cif
+
+    phases, unknown = [], []
+    for phase in hypothesis.phases:
+        angles = (90.0, 90.0, 90.0)  # CIF の無い相は直方晶の仮の構造で計算する
+        if phase.structure_ref is not None:
+            try:
+                cell = read_structure_cif(phase.structure_ref)
+                angles = (cell.alpha, cell.beta, cell.gamma)
+            except Exception:  # 読み手が投げる例外の型は CIF の壊れ方で違う
+                angles = (math.nan,) * 3
+                unknown.append(phase.phase_ref)
+        alpha, beta, gamma = angles
+        lattice = replace(phase.lattice, alpha=alpha, beta=beta, gamma=gamma)
+        phases.append(phase.with_updates(lattice=lattice))
+    return replace(hypothesis, phases=tuple(phases)), tuple(unknown)
 
 
 def pattern_from_spec(

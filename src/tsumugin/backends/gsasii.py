@@ -105,7 +105,7 @@ def _write_xye(
     path.write_text(rows + "\n", encoding="utf-8")
 
 
-def _apply_cell(g2ph, lattice: LatticeParams) -> None:
+def _apply_cell(g2ph, lattice: LatticeParams, *, angles: bool = False) -> None:
     """実 CIF から読んだ相の単位胞長 (a/b/c) を warm-start 格子へ上書きする (Issue #130)。
 
     ``add_phase`` が実構造 (原子/空間群) を保持したまま、``General.Cell`` の**長さ 3 成分と
@@ -116,13 +116,17 @@ def _apply_cell(g2ph, lattice: LatticeParams) -> None:
     ⚠ これは CIF 読込後の**事後変異**であり、GSAS-II の ``add_phase(cell=...)`` (phasefile が
     None のスクラッチ構築時のみ有効な引数) とは別物。CIF-backed 相の格子を差し替える正規 API が
     scriptable に無いため、``General.Cell`` を直接書く (体積は ``calc_V(cell2A(...))`` で再計算)。
+
+    ``angles=True`` は ``lattice`` の角度も使う。精密化の結果 (GSAS-II は格子を解放すると角度も動かす) を
+    計算し直すとき専用。
     """
     from GSASII import GSASIIlattice as G2lat  # noqa: PLC0415 (遅延 import)
 
     # 【角度は CIF 由来を保持】: discrimination は a/b/c のみ解放するので角度上書きは不要かつ危険
     #   (単斜/三斜 CIF で JSON 未指定角の既定 90° が正しい角を潰す, レビュー指摘)。
     existing = g2ph.data["General"]["Cell"]
-    cell = [lattice.a, lattice.b, lattice.c, existing[4], existing[5], existing[6]]
+    kept = (lattice.alpha, lattice.beta, lattice.gamma) if angles else existing[4:7]
+    cell = [lattice.a, lattice.b, lattice.c, *kept]
     g2ph.data["General"]["Cell"][1:7] = cell
     g2ph.data["General"]["Cell"][7] = G2lat.calc_V(G2lat.cell2A(cell))
 
@@ -180,6 +184,17 @@ class GSASIIBackend:
         self, phases: Sequence[PhaseInstance], two_theta: np.ndarray
     ) -> np.ndarray:
         """GSAS-II のパターン計算で強度を生成する (noise-free の Ycalc)。"""
+        return self._simulate(phases, two_theta, angles=False)
+
+    def simulate_refined(
+        self, phases: Sequence[PhaseInstance], two_theta: np.ndarray
+    ) -> np.ndarray:
+        """``refine`` が返した相の計算パターン。``simulate`` と違い、精密化で動いた角度も使う。"""
+        return self._simulate(phases, two_theta, angles=True)
+
+    def _simulate(
+        self, phases: Sequence[PhaseInstance], two_theta: np.ndarray, *, angles: bool
+    ) -> np.ndarray:
         G2sc = _g2sc()
         two_theta = np.asarray(two_theta, dtype=float)
         # 計算の格子は等間隔。不等間隔の観測では最も細かい間隔を使う (先頭の間隔だと、後ろの細かい
@@ -201,7 +216,7 @@ class GSASIIBackend:
                 float(two_theta[-1]),
                 Tstep=tstep,
             )
-            self._add_phases(gpx, hist, phases, tmp_path)
+            self._add_phases(gpx, hist, phases, tmp_path, angles=angles)
             gpx.data["Controls"]["data"]["max cyc"] = 0
             gpx.do_refinements([{}])
             x = np.asarray(hist.getdata("X"), dtype=float)
@@ -387,6 +402,7 @@ class GSASIIBackend:
         tmp_path: Path,
         *,
         notes: list[str] | None = None,
+        angles: bool = False,
     ):
         """相を gpx へ足す。``notes`` には特殊位置の吸着/見送りを 1 相 1 文で追記する。
 
@@ -415,7 +431,7 @@ class GSASIIBackend:
                     histograms=[hist],
                     fmthint="CIF",
                 )
-                _apply_cell(g2ph, phase.lattice)
+                _apply_cell(g2ph, phase.lattice, angles=angles)
             else:
                 # 【従来フォールバック】: structure_ref なしはプレースホルダ CIF (格子/scale 判別)。
                 cif = tmp_path / f"phase{i}.cif"

@@ -14,6 +14,7 @@ argument-hint: <pattern.xy | 2theta,intensity> --elements <K,Mn,Fe,C,N> [--phase
 3. `compare_hypotheses` で evidence/確率を読む。**化学的に非物理な相 (例 大気合成の単体アルカリ金属)
    は `chem_context` で降格する** — 相の組成 (formula/element_system) を同定結果から
    `phase_compositions` に供給する。**降格は除外ではない** (低スコア相も残す)。
+   続けて `diff_hypotheses` で 1 位と 2 位の違い (残差の区間・相・格子) を確かめ、ユーザーに示す。
 4. 僅差競合 (`close_competitor=True` が複数) で決着しないときは
    `propose_discriminating_measurements` で判別測定を情報利得順に提案する
    (**提案のみ・非破壊**、どれを実施するかはユーザーに諮る)。
