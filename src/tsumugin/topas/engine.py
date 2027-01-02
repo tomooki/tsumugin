@@ -1029,7 +1029,11 @@ def run_topas_rietveld(
                 weight_fractions=weight_fractions,
                 converged=math.isfinite(final_rwp),
                 extra_warnings=(
-                    *unsupported_warnings, *final_warnings, *coord_warnings, *failed_stage_warnings(stage_results)
+                    *unsupported_warnings, *final_warnings, *coord_warnings, *failed_stage_warnings(stage_results),
+                    *_contact_warnings(
+                        phases, refined_cells=refined_cells, atom_coords=atom_coords,
+                        atom_occupancy=atom_occupancy,
+                    ),
                 ),
                 extra_checks=_gaussian_width_checks(doc),
             ),
@@ -1823,6 +1827,41 @@ def _cell_esd_map(
         if per_axis:
             out[name] = tuple(per_axis.get(a) for a in _CELL_ORDER)
     return out
+
+
+def _contact_warnings(
+    specs: "Sequence[PhaseSpec]",
+    *,
+    refined_cells: "Mapping[str, tuple[float, ...]]",
+    atom_coords: "Mapping[str, Mapping[str, Sequence[float]]]",
+    atom_occupancy: "Mapping[str, Mapping[str, float]]",
+) -> tuple[str, ...]:
+    """精密化後の座標で近すぎる原子の対を警告する (GSAS 経路と同じ検査, #198)。
+
+    対称操作は精密化に使ったもの (`result_export.source_symops`) をそのまま使う。
+    """
+    from ..autorietveld.cif_normalize import read_structure_cif
+    from ..autorietveld.contacts import SiteAtom, short_contact_warnings
+    from ..site_symmetry import parse_symop
+
+    out: list[str] = []
+    for spec in specs:
+        name = spec.phase_name
+        try:
+            structure = read_structure_cif(spec.structure_path)
+            coords, occ = atom_coords.get(name, {}), atom_occupancy.get(name, {})
+            atoms = [
+                SiteAtom(at.label, at.type_symbol, tuple(float(v) for v in coords[at.label]),
+                         float(occ.get(at.label, at.occ)))
+                for at in structure.atoms if at.label in coords
+            ]
+            _, symops = source_symops(structure)
+            out.extend(short_contact_warnings(
+                name, atoms, [parse_symop(op) for op in symops], refined_cells[name]
+            ))
+        except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない。黙りもしない
+            out.append(f"相 {name!r}: 原子間距離を検査できませんでした ({type(exc).__name__}: {exc})")
+    return tuple(out)
 
 
 def _validity(

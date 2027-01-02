@@ -92,6 +92,7 @@ from .recipe import (
     validate_correlation_groups,
 )
 from .restraint_dlg import RefineProgressStub
+from .contacts import SiteAtom, short_contact_warnings
 from .constraint_groups import (
     AtomSite,
     merge_equiv_groups,
@@ -2627,6 +2628,33 @@ def _extract_state(phases):
     return refined_cells, uiso, occ
 
 
+def _space_group_operators(sgdata) -> "list[tuple[np.ndarray, np.ndarray]]":
+    """GSAS の ``SGData`` から一般位置の対称操作を全部作る (``SGOps`` × 反転 × 格子心)。"""
+    signs = (1.0, -1.0) if sgdata["SGInv"] else (1.0,)
+    return [
+        (sign * np.asarray(m, dtype=float), sign * np.asarray(t, dtype=float) + np.asarray(c, dtype=float))
+        for c in sgdata["SGCen"] for sign in signs for m, t in sgdata["SGOps"]
+    ]
+
+
+def _contact_warnings(g2phases) -> tuple[str, ...]:
+    """精密化後の座標で近すぎる原子の対を警告する (#198)。受理判定には使わない。"""
+    out: list[str] = []
+    for ph in g2phases:
+        try:
+            general = ph.data["General"]
+            rows = [atom_row(row, general["AtomPtrs"]) for row in ph.data["Atoms"]]
+            out.extend(short_contact_warnings(
+                ph.name,
+                [SiteAtom(r.label, r.element, r.coords, r.occupancy) for r in rows],
+                _space_group_operators(general["SGData"]),
+                general["Cell"][1:7],
+            ))
+        except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない。黙りもしない
+            out.append(f"相 {ph.name!r}: 原子間距離を検査できませんでした ({type(exc).__name__}: {exc})")
+    return tuple(out)
+
+
 def _phase_fraction_map(g2phases, g2hists) -> dict[str, float]:
     """相名→相分率 (先頭ヒストグラムの HAP Scale, 和=1 正規化) を返す (M9 逐次解析用)。
 
@@ -4369,6 +4397,7 @@ def run_auto_rietveld(
             checks=validity.checks + prof_report.checks,
             warnings=validity.warnings + prof_report.warnings + mustrain_warnings
             + clamp_warnings + failed_stage_warnings(stage_results) + held_cell_warnings
+            + _contact_warnings(g2phases)
             + pre_warnings,
         )
         hist_profile = tuple({k: v for k, (v, _) in d.items()} for d in prof_full)

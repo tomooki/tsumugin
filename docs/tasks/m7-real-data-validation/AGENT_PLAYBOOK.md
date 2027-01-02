@@ -202,7 +202,8 @@ result = run_auto_rietveld([hx, ht1, ht2], phases)
 - `result.final_rwp` / `result.final_gof`: 最終フィット品質。目標はチュートリアル値 ±マージン。
 - `result.validity.passed`: 物理的妥当性 (格子 参照±0.5%、Uiso∈(0,0.1]、占有率∈[0,1]、
   制約和=1、収束) を全て満たすか。⚠ **原子間距離は見ない** — 座標を解放して C–N が 1 Å を切るような
-  あり得ない結合になっても通る。結合距離・結合原子価和・電荷中性は ② の返り値の `claims`
+  あり得ない結合になっても通る。極端に近い対だけは `validity.warnings` に「原子どうしが近すぎます」と
+  出るので、出た相の座標・Uiso・占有率は報告しない (#198)。結合距離・結合原子価和・電荷中性は ② の返り値の `claims`
   (`checks.crystal_chemistry`) が検査する。構造を報告する前に必ずそちらを見る。
 - `result.validity.checks`: 項目別 (項目名, 合否, 詳細) — 不合格項目の特定に使う。
 - `result.refined_cells`: 相ごとの精密化格子。文献値との照合に使う。

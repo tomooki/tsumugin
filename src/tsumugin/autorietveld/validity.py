@@ -39,7 +39,8 @@ def check_validity(
     出版させない。ここへ入れないのは、結晶化学が pymatgen と入力 CIF の対称操作を要し、
     このゲートを受理判定に使う M9/M10 (逐次・アンカー) をそれに依存させないため
     (`docs/design/fit-then-judge/p1-1a-architecture.md`)。距離をゲートしたい呼び手は
-    `check_bond_validity` を別に呼ぶ。
+    `check_bond_validity` を別に呼ぶ。ただしどんな化学でもあり得ない近さの対は、両エンジンが精密化後の
+    座標で調べて ``warnings`` に出す (`contacts.short_contact_warnings`, #198)。
 
     :param refined_cells: 相名 → 精密化後の格子 (a,b,c,α,β,γ)
     :param reference_cells: 相名 → 参照格子 (CIF 初期値/文献)
