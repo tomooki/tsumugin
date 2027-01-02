@@ -37,6 +37,7 @@ from .parametric import (
 from .phaseid import IdentifiedPhase, identify_new_phases, phasespec_to_reference
 from .anchor import (
     AnchorConfig,
+    AnchorSeed,
     DetectionConfig,
     DetectionLimitResult,
     measure_detection_limit,
@@ -67,6 +68,7 @@ from .phaseset import (
 
 __all__ = [
     "AnchorConfig",
+    "AnchorSeed",
     "CONSTRAINT_MODES",
     "Cell",
     "ChargeConstraintConfig",

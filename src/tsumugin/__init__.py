@@ -309,6 +309,7 @@ from .autorietveld import (
 )
 from .insitu import (
     AnchorConfig,
+    AnchorSeed,
     ChargeConstraintConfig,
     DetectionConfig,
     DetectionLimitResult,
@@ -403,6 +404,7 @@ __all__ = [
     "AnalysisState",
     "AnalysisStep",
     "AnchorConfig",
+    "AnchorSeed",
     "ArbitratedHypothesis",
     "ArbitrationConfig",
     "ArbitrationResult",
