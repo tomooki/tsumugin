@@ -501,6 +501,10 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "(拘束の重みに依存する目的関数の値) が、③ が「拘束がどれだけ引いているか」を "
         "final_rwp との差で読む唯一の窓",
     ),
+    "rwp_included": (
+        "rwp_included",
+        "除外窓の外だけで測り直した Rwp (#192)。GSAS の報告値は除外窓に強いピークがあるほど小さく出る",
+    ),
     "final_restraint_penalty": (
         "final_restraint_penalty",
         "拘束の χ² 寄与 (RestraintSum = pSum) の絶対量。重みが過大かを ③ が判断する材料",
@@ -911,6 +915,10 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "inadmissible",
         "M10 admissibility (#290) で満たさなかった条件。**非空 = 「収束せず」** — ③ はそのフレームの "
         "相集合・相分率を結論に使わない (既定 OFF と M9 逐次では常に空)",
+    ),
+    "rwp_included": (
+        "rwp_included",
+        "除外窓の外だけで測り直した Rwp (#192)。受理基準と、除外窓の違うフレームどうしの比較に使う",
     ),
     "validity_failures": (
         "validity_failures",
