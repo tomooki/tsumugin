@@ -226,7 +226,7 @@ def test_injected_phase_takes_the_given_cell_and_width(detection_spec, tmp_path)
         return 2 * np.degrees(np.arcsin(1.540598 / (2 * a / np.sqrt(h * h + k * k + l_ * l_))))
 
     def assert_lines_at(d, a):
-        # (111) と (220) は高さがほぼ同じで、どちらが最大かは主相の fit の線幅しだい。両方の位置を見る
+        # (111) と (220) は高さがほぼ同じで、どちらが最大かは主相の fit (ゼロ点など) しだい。両方を見る
         for hkl in ((1, 1, 1), (2, 2, 0)):
             near = np.abs(x - peak(a, *hkl)) < 0.5
             top = d[near].argmax()
