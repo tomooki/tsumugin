@@ -127,7 +127,7 @@ def test_anchored_sequential_forwards_and_returns_gpx(monkeypatch):
     captured: dict[str, object] = {}
 
     def fake_run(frames, base, *, runner=None, identifier=None, cfg=None, ledger=None,
-                 charge_constraint=None, gpx_dir=None, save_gpx=True):
+                 charge_constraint=None, gpx_dir=None, save_gpx=True, anchor_seeds=None):
         captured["gpx_dir"] = gpx_dir
         captured["save_gpx"] = save_gpx
         return _seq_result("/anchored/run-1")

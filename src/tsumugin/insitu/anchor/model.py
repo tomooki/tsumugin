@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Iterable, Mapping
 
 from ...autorietveld.model import CellEsd, PhaseSpec
 from ..model import Cell, FrameRietveldResult
@@ -155,6 +155,84 @@ class AnchorConfig:
 
 
 @dataclass(frozen=True)
+class AnchorSeed:
+    """アンカー 1 枚の精密化を始める値 (#195)。
+
+    アンカーは「隣のフレームの**結果**を使わずに決める」ことに意味があり、出発点を構造ファイルの格子に固定する
+    必要は無い。格子が系列の中で数 % 動く系では、構造ファイルの格子から始めるとアンカーだけ別の解に落ち、
+    そこから伸ばす区間が全部それを引き継ぐ。
+
+    :param cells: 相名 → (a,b,c,α,β,γ)。書かない相は構造ファイルの格子から始める
+    :param fractions: 相名 → 相分率 (**Scale 基準** = ``phase_fractions``。wt% ではない)。空なら等分から始める
+    """
+
+    cells: Mapping[str, Cell] = field(default_factory=dict, hash=False)
+    fractions: Mapping[str, float] = field(default_factory=dict, hash=False)
+
+    def __post_init__(self) -> None:
+        def number(what: str, v: object) -> float:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError(f"anchor_seeds の {what} は有限の数である必要があります: {v!r}")
+            return float(v)
+
+        cells: dict[str, Cell] = {}
+        for name, cell in dict(self.cells).items():
+            if isinstance(cell, (str, bytes)) or len(cell) != 6:
+                raise ValueError(f"anchor_seeds の格子は [a,b,c,α,β,γ] の 6 つの数です: {name}={cell!r}")
+            six = tuple(number(f"格子 {name}", v) for v in cell)
+            if min(six[:3]) <= 0 or not all(0.0 < v < 180.0 for v in six[3:]):
+                raise ValueError(f"anchor_seeds の格子が成り立ちません: {name}={cell!r}")
+            cells[str(name)] = six  # type: ignore[assignment]
+        fractions = {str(k): number(f"相分率 {k}", v) for k, v in dict(self.fractions).items()}
+        if any(v < 0 for v in fractions.values()) or (fractions and not any(fractions.values())):
+            raise ValueError(f"anchor_seeds の相分率は 0 以上で、全部 0 にはできません: {fractions}")
+        if not cells and not fractions:
+            raise ValueError("anchor_seeds の行が空です (cells か fractions を書いてください)")
+        object.__setattr__(self, "cells", cells)
+        object.__setattr__(self, "fractions", fractions)
+
+    @property
+    def phases(self) -> frozenset[str]:
+        return frozenset(self.cells) | frozenset(self.fractions)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> "AnchorSeed":
+        """JSON の行 ``{"cells": {...}, "fractions": {...}}`` から作る。未知キーは ValueError。"""
+        if not isinstance(data, Mapping):
+            raise ValueError(f"anchor_seeds の行は辞書です: {data!r}")
+        unknown = sorted(set(data) - {"cells", "fractions"})
+        if unknown:
+            raise ValueError(f"anchor_seeds に未知のキー {unknown} があります (使えるのは cells / fractions)")
+        parts = {k: data.get(k) or {} for k in ("cells", "fractions")}
+        for k, v in parts.items():
+            if not isinstance(v, Mapping):
+                raise ValueError(f"anchor_seeds の {k} は相名をキーにした辞書です: {v!r}")
+        return cls(**parts)  # type: ignore[arg-type]
+
+
+def check_anchor_seeds(
+    seeds: "Mapping[int, AnchorSeed] | None", phase_sets: "Mapping[int, Iterable[str]]"
+) -> None:
+    """使われない種を拒む (綴り違いやフレーム番号の誤りで、黙って構造ファイルの格子から始めない)。
+
+    :param phase_sets: アンカー候補のフレーム番号 → 相名
+    :raises ValueError: アンカーでないフレーム・そのアンカーに無い相を指す種があるとき
+    """
+    stray = sorted(set(seeds or {}) - set(phase_sets))
+    if stray:
+        raise ValueError(
+            f"anchor_seeds のフレーム {stray} はアンカーではありません (アンカー: {sorted(phase_sets)})"
+        )
+    for index, seed in (seeds or {}).items():
+        unknown = sorted(seed.phases - set(phase_sets[index]))
+        if unknown:
+            raise ValueError(
+                f"anchor_seeds のフレーム {index} の相 {unknown} は、そのアンカーの相集合"
+                f" {sorted(phase_sets[index])} にありません"
+            )
+
+
+@dataclass(frozen=True)
 class Anchor:
     """確定アンカー — 双方向区間解析のウォームスタート種。
 
@@ -237,6 +315,7 @@ class Anchor:
     clamped_atom_params: tuple[str, ...] | None = None
     validity_failures: tuple[str, ...] = ()
     rwp_included: "float | None" = None
+    seeded: bool = False  # 出発値を指定されたか (#195; `AnchorSeed`)
 
     @property
     def phase_names(self) -> tuple[str, ...]:

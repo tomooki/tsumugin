@@ -32,7 +32,7 @@ from .._json import finite_or_none
 from ..autorietveld import PhaseSpec
 from .._config_spec import check_int, check_str, check_str_tuple
 from ..insitu.anchor.detection import DetectionConfig
-from ..insitu.anchor.model import AnchorConfig
+from ..insitu.anchor.model import AnchorConfig, AnchorSeed, check_anchor_seeds
 from ..insitu.model import FrameSpec
 from ._degrade import degrade_domain_errors, degrade_oserror
 from ._gpx_spec import gpx_args
@@ -108,6 +108,21 @@ def _json_alkali(alkali: Mapping[str, object]) -> dict:
     return out
 
 
+def _anchor_seeds(spec: "Mapping[str, object] | None") -> "dict[int, AnchorSeed] | None":
+    """② の ``anchor_seeds`` (JSON; フレーム番号は文字列) を `AnchorSeed` の表にする (#195)。"""
+    if spec is None:
+        return None
+    if not isinstance(spec, Mapping):
+        raise ValueError(f"anchor_seeds はフレーム番号をキーにした辞書です: {spec!r}")
+    seeds: dict[int, AnchorSeed] = {}
+    for key, row in spec.items():
+        index = int(key)
+        if index in seeds:
+            raise ValueError(f"anchor_seeds にフレーム {index} が 2 回あります")
+        seeds[index] = AnchorSeed.from_dict(row)  # type: ignore[arg-type]
+    return seeds
+
+
 def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
     """ledger の m10 エントリからアンカー/crossover 要約を抽出する (非有限は None 化)。
 
@@ -126,6 +141,8 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                 "rwp": finite_or_none(p["rwp"]),
                 "confidence": finite_or_none(p["confidence"]),
                 "fallback": bool(p["fallback"]),
+                # #195: 出発値を anchor_seeds で受けたか (false = 構造ファイルの格子から始めた)
+                "seeded": bool(p.get("seeded", False)),
                 # FR-318 (F1): 単相アンカーの alkali_x_xrd / alkali_per_phase が
                 # `charge_constraint.per_phase_content` の出所 (§4.5 到達可能性)。
                 "alkali": _json_alkali(p.get("alkali") or {}),
@@ -179,6 +196,7 @@ def anchored_sequential(
     base_phases: Sequence[Mapping[str, object]] | None = None,
     anchor_confidence: float = 1.0,
     anchor_config: Mapping[str, object] | None = None,
+    anchor_seeds: Mapping[str, object] | None = None,
     two_theta_limits: Sequence[float] | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
@@ -202,6 +220,12 @@ def anchored_sequential(
     :param base_phases: 既定相集合 (アンカーが無い区間の warm-start 起点)。None なら phases 全体
     :param anchor_confidence: anchor_table のフレームに与える段階 A 信頼度 (既定 1.0)。
         ``anchor_config.anchor_confidence_min`` 以上であること (既定 0.5 なので 1.0 で通る)
+    :param anchor_seeds: **アンカーの精密化を始める値** (#195)。``{"124": {"cells": {"cubic": [a,b,c,α,β,γ]},
+        "fractions": {"cubic": 0.4, "tetra": 0.6}}}`` (``cells`` / ``fractions`` は片方だけでもよい)。値は
+        ``auto_rietveld`` や前の系列の ``frames[]`` の ``refined_cells`` / ``phase_fractions`` (**Scale 基準、
+        wt% ではない**) をそのまま渡す。省略するとアンカーは構造ファイルの格子から始まり、格子が系列の中で大きく
+        動く系ではアンカーだけ別の解に落ちることがある (区間全体がそれを引き継ぐ)。その疑いは ``warnings`` に出る。
+        アンカーでないフレームや、そのアンカーに無い相を書くと error dict
     :param anchor_config: AnchorConfig のフィールド dict (JSON)。``anchor_rwp_max`` /
         ``anchor_confidence_min`` 等。
         **相集合の比較 (#262)**: ``bic_params`` (既定 ``"refined"``) は bic の母数を実際に精密化した変数の
@@ -273,6 +297,7 @@ def anchored_sequential(
             else tuple(catalog.values())
         )
         cfg = AnchorConfig.from_dict(anchor_config or {})
+        seeds = _anchor_seeds(anchor_seeds)
         cc_cfg = None
         if charge_constraint is not None:
             cc_cfg, frame_specs = _apply_charge_constraint_spec(charge_constraint, frame_specs)
@@ -284,6 +309,10 @@ def anchored_sequential(
             if anchor_table is not None
             else None
         )
+        # 精密化を始める前に種の書き間違いを返す (範囲外フレームの行はアンカーにならない)
+        check_anchor_seeds(seeds, {0: [p.phase_name for p in base]} if anchor_table is None else {
+            int(k): row for k, row in anchor_table.items() if 0 <= int(k) < len(frame_specs)
+        })
         if runner is None and instrument is not None:
             names = sorted(set(catalog) | {p.phase_name for p in base})
             # 層に必須の相 = 実際に精密化されうる相 (anchor_table が参照する相 + base_phases)。catalog の
@@ -323,7 +352,7 @@ def anchored_sequential(
     ledger = Ledger()
     result = run_anchored_sequential(
         frame_specs, base, runner=runner, identifier=identifier, cfg=cfg, ledger=ledger,
-        charge_constraint=cc_cfg, gpx_dir=gpx_dir, save_gpx=save_gpx,
+        charge_constraint=cc_cfg, gpx_dir=gpx_dir, save_gpx=save_gpx, anchor_seeds=seeds,
     )
     out = seq_result_to_dict(result)
     anchors, crossovers = _anchor_summary(ledger)
@@ -377,6 +406,7 @@ def measure_detection_limit(
     *,
     anchor_table: Mapping[str, Sequence[str]] | None = None,
     anchor_config: Mapping[str, object] | None = None,
+    anchor_seeds: Mapping[str, object] | None = None,
     detection: Mapping[str, object] | None = None,
     two_theta_limits: Sequence[float] | None = None,
     instrument: Mapping[str, object] | None = None,
@@ -390,7 +420,7 @@ def measure_detection_limit(
     と同じ手順に相を選ばせて、常に採用される最小の量を返す。
 
     「少数相は無い」と報告する前に呼ぶ。``anchored_sequential`` に渡したのと**同じ** ``frames`` /
-    ``phases`` / ``anchor_table`` / ``anchor_config`` / ``two_theta_limits`` / ``instrument`` を渡すこと —
+    ``phases`` / ``anchor_table`` / ``anchor_seeds`` / ``anchor_config`` / ``two_theta_limits`` / ``instrument`` を渡すこと —
     設定が違えば検出限界も違う。``charge_constraint`` には未対応 (相分率を拘束した本番の限界は測れない)。
 
     :param minority_phase: 検出限界を測る相の名前 (``phases`` に在ること)
@@ -436,6 +466,7 @@ def measure_detection_limit(
                 int(k): check_str_tuple(f"anchor_table[{k!r}]", row, item="相名") for k, row in anchor_table.items()
             }
         cfg = AnchorConfig.from_dict(anchor_config or {})
+        seeds = _anchor_seeds(anchor_seeds)
         det = DetectionConfig.from_dict(detection if detection is not None else {})
         limits = _parse_two_theta_limits(two_theta_limits)
         if runner is None:
@@ -458,7 +489,7 @@ def measure_detection_limit(
     try:
         result = measure(
             frame_specs, phase_specs, minority_phase, targets, runner=runner, anchor_table=table, cfg=cfg,
-            detection=det, injector=injector, gpx_dir=gpx_dir, save_gpx=save_gpx,
+            detection=det, injector=injector, gpx_dir=gpx_dir, save_gpx=save_gpx, anchor_seeds=seeds,
         )
     except ValueError as exc:  # 組み合わせの誤り (対象がアンカー等)。それ以外の型は論理バグなので隠さない
         return {"error": str(exc), "error_type": type(exc).__name__}

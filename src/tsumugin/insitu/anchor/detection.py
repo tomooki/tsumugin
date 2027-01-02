@@ -33,7 +33,7 @@ from ..model import Cell, FrameSpec
 from .engine import run_anchored_sequential
 from .extract import AnchorRunner
 from .injection import Injector, dose_label, gsas_injector
-from .model import AnchorConfig
+from .model import AnchorConfig, AnchorSeed, check_anchor_seeds
 
 __all__ = [
     "DetectionConfig",
@@ -269,6 +269,7 @@ def measure_detection_limit(
     ledger: Ledger | None = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
+    anchor_seeds: "Mapping[int, AnchorSeed] | None" = None,
 ) -> DetectionLimitResult:
     """既知量の少数相を足し、`run_anchored_sequential` が採用する最小の量を測る。
 
@@ -278,6 +279,7 @@ def measure_detection_limit(
     :param anchor_table: 本番と同じ ``{フレーム: 相名の列}``。None は両側のアンカーを対象フレームから作り、
         主相を ``phases`` から ``minority_phase`` を除いた全部とする
     :param cfg: 本番と同じ `AnchorConfig`
+    :param anchor_seeds: 本番と同じアンカーの出発値 (#195)。実アンカーにだけ使う
     :param injector: 相の足し方 (テスト注入用)。None は GSAS-II (`gsas_injector`)
     :raises InjectionError: 対象フレームで、少数相の有無だけの比較にならない・相を足せない
     """
@@ -297,6 +299,8 @@ def measure_detection_limit(
         raise ValueError(f"anchor_table のフレーム {outside} は frames の範囲 (0..{len(frames) - 1}) の外です")
     if not target_frames:
         raise ValueError("target_frames が空です (量を足すフレームを 1 枚以上指定してください)")
+    seeds = dict(anchor_seeds or {})
+    check_anchor_seeds(seeds, table or {})
     plans = [_plan(t, len(frames), minority_phase, catalog, table) for t in dict.fromkeys(target_frames)]
     if injector is None:
         backend = getattr(runner, "_backend", "gsasii")
@@ -325,7 +329,7 @@ def measure_detection_limit(
             try:
                 outcomes.extend(_measure_target(
                     plan, frames, catalog[minority_phase], runner, cfg, detection, injector,
-                    ctx.run_dir if ctx.enabled else tmp, ctx.enabled, cells,
+                    ctx.run_dir if ctx.enabled else tmp, ctx.enabled, cells, seeds,
                 ))
             except (InjectionError, OSError) as exc:  # 1 枚の失敗で、測り終えた他のフレームを捨てない
                 refused.append(exc)
@@ -379,14 +383,20 @@ def _limit_warnings(outcomes: Sequence[DoseOutcome]) -> "list[str]":
 def _measure_target(
     plan: _Plan, frames: Sequence[FrameSpec], minority: PhaseSpec, runner: AnchorRunner,
     cfg: AnchorConfig, detection: DetectionConfig, injector: Injector, root: str, keep: bool,
-    cells: "dict[int, Cell | None]",
+    cells: "dict[int, Cell | None]", seeds: "Mapping[int, AnchorSeed]",
 ) -> "list[DoseOutcome]":
     target = frames[plan.target]
     doses = detection.doses
+
+    def _start(index: int) -> "tuple[dict[str, Cell] | None, dict[str, float] | None]":
+        """実アンカーの出発値 (#195)。本番と同じ種から始める (無ければ構造ファイルの値)。"""
+        seed = seeds.get(index)
+        return (None, None) if seed is None else (dict(seed.cells) or None, dict(seed.fractions) or None)
+
     cells_, fractions = None, None
     if plan.without is not None:  # 本番の前方パスと同じく、隣のアンカーの解から出発する (`_memoized` で 1 回)
         with gpx_context(GpxContext(run_dir=root, role="anchor", index=plan.without)):
-            start = call_runner(runner, frames[plan.without], plan.base, None)
+            start = call_runner(runner, frames[plan.without], plan.base, *_start(plan.without))
         if math.isfinite(start.final_rwp):
             cells_ = dict(start.refined_cells)
             fractions = seed_fractions(start.phase_fractions, [p.phase_name for p in plan.base])
@@ -403,7 +413,8 @@ def _measure_target(
         # 本番の後方パスはこのアンカーの格子から出発する。構造ファイルの格子で足すと、格子の違う相を探させること
         # になる。アンカー確定と同じ呼び出しなので、精密化は増えない (`_memoized`)
         with gpx_context(GpxContext(run_dir=root, role="anchor", index=plan.with_)):
-            anchor = call_runner(runner, frames[plan.with_], (*plan.base, minority), None)
+            anchor = call_runner(
+                runner, frames[plan.with_], (*plan.base, minority), *_start(plan.with_))
         cell = anchor.refined_cells.get(minority.phase_name)
         if cell is not None and math.isfinite(anchor.final_rwp):
             detection = dataclasses.replace(detection, injected_cell=tuple(cell))
@@ -418,6 +429,8 @@ def _measure_target(
     with_ = frames[plan.with_] if plan.with_ is not None else injected[detection.reference_dose]
     sets = {without: plan.base, with_: (*plan.base, minority)}
     ends = (with_, without) if plan.minority_first else (without, with_)
+    real = (plan.with_, plan.without) if plan.minority_first else (plan.without, plan.with_)
+    end_seeds = {pos: seeds[i] for pos, i in zip((0, 2), real) if i is not None and i in seeds}
 
     out = []
     for dose in doses:
@@ -426,6 +439,7 @@ def _measure_target(
             series, plan.base, runner=runner, cfg=cfg,
             identifier=lambda f: (max(1.0, cfg.anchor_confidence_min), sets[f]) if f in sets else None,
             gpx_dir=os.path.join(root, f"f{plan.target:04d}_{dose_label(dose)}"), save_gpx=keep,
+            anchor_seeds=end_seeds,
         )
         out.append(_outcome(plan, dose, injected[dose], minority.phase_name, result, keep))
     return out

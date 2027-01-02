@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import Mapping, Sequence
 
 from ...autorietveld.model import PhaseSpec
 from ...gpxstore import GpxContext, gpx_context
@@ -27,7 +28,7 @@ from ..model import (
 from .admissibility import diverged_uiso, frame_inadmissibility
 from .equalize import equalize_fewer_phase_side
 from .extract import AnchorRunner, Identifier, extract_anchors
-from .model import Anchor, AnchorConfig
+from .model import Anchor, AnchorConfig, AnchorSeed
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
 from .select import assemble_path, select_crossover
 
@@ -65,6 +66,33 @@ def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResul
         clamped_atom_params=anchor.clamped_atom_params,
         validity_failures=anchor.validity_failures, rwp_included=anchor.rwp_included,
     )
+
+
+#: アンカーの Rwp に対する、隣のフレームの Rwp の比。これより良い隣があれば知らせる (#195)。
+_NEIGHBOUR_RWP_RATIO = 0.9
+
+
+def _anchors_worse_than_neighbours(
+    anchors: "Sequence[Anchor]", frames: "Sequence[FrameRietveldResult]"
+) -> "list[str]":
+    """同じ相集合の隣のフレームより明らかに悪いアンカーを知らせる (#195)。採否には使わない。
+
+    アンカーは区間の基準点なので、隣より悪い解に落ちていれば区間全体がそこへ引かれる。
+    """
+    out: list[str] = []
+    for a in anchors:
+        near = [
+            frames[j] for j in (a.frame_index - 1, a.frame_index + 1)
+            if 0 <= j < len(frames) and set(frames[j].phase_names) == set(a.phase_names)
+        ]
+        best = min(near, key=lambda f: f.rwp, default=None)
+        if best is not None and best.rwp < _NEIGHBOUR_RWP_RATIO * a.rwp:
+            out.append(
+                f"anchor@{a.frame_index}: Rwp {a.rwp:.2f}% が、同じ相集合の隣のフレーム {best.frame_index} の"
+                f" {best.rwp:.2f}% より明らかに悪い (#195) — アンカーが別の解に落ちている疑い。そのフレームの"
+                " refined_cells と phase_fractions を anchor_seeds に渡して回し直してください"
+            )
+    return out
 
 
 def _same_fit(a: FrameRietveldResult, b: "FrameRietveldResult | None") -> bool:
@@ -129,8 +157,12 @@ def run_anchored_sequential(
     charge_constraint: "ChargeConstraintConfig | None" = None,
     gpx_dir: str | None = None,
     save_gpx: bool = True,
+    anchor_seeds: "Mapping[int, AnchorSeed] | None" = None,
 ) -> SequentialRietveldResult:
     """アンカー基準双方向解析 (成果物文脈を張る公開入口)。詳細は `_run_anchored_sequential`。
+
+    ``anchor_seeds`` (#195) はアンカーのフレーム番号 → 出発値 (`AnchorSeed`)。省略すると構造ファイルの格子から
+    始める。格子が系列の中で大きく動く系では、アンカーだけ別の解に落ちることがある。
 
     ここで系列 1 つ分の run ディレクトリを決め、内側の全精密化 (アンカー確定・A/B 検証・
     前方/後方パス) がその下に成果物を残す (2026-08-20 規定「全解析で保存する」)。
@@ -148,6 +180,7 @@ def run_anchored_sequential(
         result = _run_anchored_sequential(
             frames, base_phases, runner=runner, identifier=identifier, cfg=cfg,
             ledger=ledger, charge_constraint=charge_constraint, series_ctx=series_ctx,
+            anchor_seeds=anchor_seeds,
         )
     # 退避理由は台帳 (`m10_gpx_fallback`) だけでなく結果の警告にも載せる — ② は台帳を返さない。
     return _with_series_warnings(result, series_warnings)
@@ -163,6 +196,7 @@ def _run_anchored_sequential(
     ledger: Ledger | None = None,
     charge_constraint: "ChargeConstraintConfig | None" = None,
     series_ctx: GpxContext = GpxContext(enabled=False),
+    anchor_seeds: "Mapping[int, AnchorSeed] | None" = None,
 ) -> SequentialRietveldResult:
     """アンカー基準双方向解析を実行し `SequentialRietveldResult` を返す。
 
@@ -203,11 +237,12 @@ def _run_anchored_sequential(
     anchors = extract_anchors(
         frames, base, runner=runner, identifier=identifier, cfg=cfg,
         charge_constraint=charge_constraint, warn_sink=warnings, max_workers=workers,
+        anchor_seeds=anchor_seeds,
     )
     for a in anchors:
         ledger.append("m10_anchor", {
             "frame": a.frame_index, "phases": list(a.phase_names), "rwp": a.rwp,
-            "confidence": a.confidence, "fallback": a.fallback,
+            "confidence": a.confidence, "fallback": a.fallback, "seeded": a.seeded,
             # FR-318 (最終レビュー F1): alkali 診断をアンカー要約へ貫通させる — ③ の
             # per_phase_content 導出手順 (skills/insitu 3″) が anchors[].alkali を参照するため、
             # ここに載せないと手順書が実行不能になる (②に無い機能を手順書に書かない)。
@@ -396,6 +431,8 @@ def _run_anchored_sequential(
     frame_results = tuple(
         assembled[i] if i in assembled else _failed_frame(frames[i], i) for i in range(n)
     )
+
+    warnings.extend(_anchors_worse_than_neighbours(anchors, frame_results))
 
     # 新相 appearances: 最終経路で非 base 相が初めて現れるフレーム (crossover onset を優先)
     appearances = _collect_appearances(frame_results, anchors, base_names, onsets)
