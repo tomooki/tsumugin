@@ -90,6 +90,7 @@ def _frame_result(
         phase_fractions=fracs, phase_names=tuple(phase_names),
         validity_passed=res.validity.passed,
         validity_failures=_validity_failures_of(res),
+        rwp_included=getattr(res, "rwp_included", None),
         refine_failed=not (float(res.final_rwp) < float("inf")),
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res),
         phase_n_params=dict(getattr(res, "phase_n_params", {})),

@@ -287,6 +287,8 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 "validity_passed": bool(f.validity_passed),
                 # 落ちた検査の名前と値 (#210)。格子が伸びただけか、Uiso が発散したかを分ける。
                 "validity_failures": list(f.validity_failures),
+                # 除外窓の外だけで測り直した Rwp (#192)。null = 補正が要らない (除外窓なし・TOPAS)。
+                "rwp_included": finite_or_none(f.rwp_included),
                 "refine_failed": bool(f.refine_failed),
                 # 【残差レポート同梱】: 残差なし (スタブ runner 等) でもキーは None で存在させ、
                 #   ③ から見たスキーマを安定させる (auto_rietveld 経路と同一規律) 🔵 §4.5

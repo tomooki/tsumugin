@@ -57,6 +57,7 @@ from .diagnostics import (
     RefinementDiagnostics,
     WeakVariable,
     data_term_rwp,
+    included_rwp,
     read_covariance_record,
     read_diagnostics,
     read_variable_esds,
@@ -263,6 +264,28 @@ def _data_rwp(gpx, rwp: float, *, split: bool) -> "tuple[float, float | None, fl
     if data is None or data == rwp:
         return rwp, None, penalty
     return data, rwp, penalty
+
+
+def _included_rwp(g2hists, rwp: float) -> "tuple[float | None, tuple[str, ...]]":
+    """除外窓を使った fit の Rwp を残した点だけで測り直し、警告と組で返す (#192)。"""
+    try:
+        rows = []
+        for hist in g2hists:
+            x, yobs, weight = hist.data["data"][1][:3]
+            factor = float(hist.data["data"][0].get("wtFactor", 1.0))
+            limits = hist.data["Limits"]
+            rows.append((x, yobs, factor * np.ma.getdata(weight), limits[1], limits[2:]))
+        if not any(len(r[4]) for r in rows):
+            return None, ()
+        value = included_rwp(rwp, rows)
+    except Exception as exc:  # noqa: BLE001 — 観測の失敗でフィットを落とさない。黙りもしない
+        return None, (f"除外窓の外だけの Rwp を計算できませんでした ({type(exc).__name__}: {exc})",)
+    if value is None:
+        return None, ("除外窓の外だけの Rwp を計算できません (報告値が有限でないか、残した点が無い)",)
+    return value, (
+        f"除外窓を使っているため、報告 Rwp {rwp:.2f}% は小さく出ています — 残した点だけでは {value:.2f}% "
+        "(rwp_included)。受理基準と、除外窓の違う fit との比較にはこちらを使う",
+    )
 
 
 def _restraint_sum(gpx) -> float:
@@ -4392,12 +4415,15 @@ def run_auto_rietveld(
             "Size と縮退) [参考]"
             for name, value in negative_iso_mustrain(_iso_hap_values(gpx))
         )
+        rwp_included, included_warnings = _included_rwp(
+            g2hists, stage_results[-1].rwp if stage_results else float("inf")
+        )
         validity = ValidityReport(
             passed=validity.passed and prof_report.passed,
             checks=validity.checks + prof_report.checks,
             warnings=validity.warnings + prof_report.warnings + mustrain_warnings
             + clamp_warnings + failed_stage_warnings(stage_results) + held_cell_warnings
-            + _contact_warnings(g2phases)
+            + _contact_warnings(g2phases) + included_warnings
             + pre_warnings,
         )
         hist_profile = tuple({k: v for k, (v, _) in d.items()} for d in prof_full)
@@ -4489,6 +4515,7 @@ def run_auto_rietveld(
         phase_n_params=phase_n_params,
         phase_n_clamped=phase_n_clamped,
         held_cells=tuple(ph.name for ph in g2phases if ph.id in cells_held),
+        rwp_included=rwp_included,
         final_polish=final_polish,
         atom_coords=atom_maps.coords,
         atom_coord_esd=atom_maps.coord_esd,

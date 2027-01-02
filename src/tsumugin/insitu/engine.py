@@ -498,6 +498,7 @@ def _run_sequential_rietveld(
                 changepoint_reasons=signal.reasons,
                 validity_passed=result.validity.passed,
                 validity_failures=_validity_failures_of(result),
+                rwp_included=getattr(result, "rwp_included", None),
                 refine_failed=refine_failed,
                 # 【残差レポート同梱】: 新相追加トライアル後の最終 `result` から畳む (採用時は
                 #   追加後モデルの残差 = 実際に報告する fit と一致させる) 🔵 §4.5
@@ -602,6 +603,7 @@ def _rebuild_frame(
         changepoint=fr.changepoint, changepoint_reasons=fr.changepoint_reasons,
         validity_passed=res.validity.passed, refine_failed=False,
         validity_failures=_validity_failures_of(res),
+        rwp_included=getattr(res, "rwp_included", None),
         # 再精密化結果の残差で**再計算**する (元 fr の古い報告を持ち越すと、③ が差し替え済みの
         # fit に対して陳腐化した未説明ピークを読むことになる)。
         residual_report=_residual_report_of(res),

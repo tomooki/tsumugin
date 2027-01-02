@@ -450,7 +450,8 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
      多相なら複数相)。`accepted[]` の各相の CIF/formula を `PhaseSpec` に配線して精密化へ進む
      (提案のみ・採否は ③)。外部形式の生データは手順 0 で `convert_pattern` して渡す。
 2. **`auto_rietveld` を呼ぶ**。返る `specs` ハンドルを保持する。
-3. **結果を読む**: `final_rwp`/`final_gof`、`validity.passed` と項目別 `checks`、`stages[*].reverted`。
+3. **結果を読む**: `final_rwp`/`final_gof` (`excluded_regions` を使った GSAS の fit では `final_rwp` が小さく出るので、
+   **`rwp_included`** = 残した点だけの Rwp を使う, #192)、`validity.passed` と項目別 `checks`、`stages[*].reverted`。
    目標に届いていれば **3′ の収束確認へ進む** (Rwp が良いことは収束したことではない)。
    ⚠ **`validity.passed` は原子間距離を見ていない** — 見るのは格子の参照からのずれ・Uiso・占有率・
    相分率の和・収束だけ。座標を解放した構造が C–N が 1 Å を切るような**化学的にあり得ない結合**に
@@ -626,6 +627,11 @@ T1 も `sizestrain_last` の 9.73 は**未収束**なので Rwp では上に来�
 `serious` (2 周) は**測定で支配された**ため既定から外してある (回すと時間だけ 1.4 倍かかる)。
 名指し (`"search": ["serious"]`) では今も選べる。
 
+**`stability` は全候補に効く** (#191)。候補が自分の定義として変えた項目 (`polish` の最終研磨など) だけが候補側で、
+ほかは渡した値になる。2027-01-03 より前の探索では `polish` にだけ渡した `stability` が効いていなかったので、
+`stability` を付けて `polish` が勝った古い結果は回し直す。**多相では `sizestrain_last` は立たない**
+(既定の段列が同じになる。`warnings` にそう出る)。
+
 **⛔ operando (`sequential_rietveld` / `anchored_sequential`) では使わない。** フレーム数 ×
 候補数の積は時間予算に収まらない。時間を安定性と引き換えにできるのは単一フレーム解析だけである。
 
@@ -647,6 +653,7 @@ T1 も `sizestrain_last` の 9.73 は**未収束**なので Rwp では上に来�
 | `selected` / `selection_reason` | 採用候補と、`rwp` で勝ったのか `bic` で裁定されたのか |
 | `candidates[].tier_label` | `収束∧妥当` / `収束∧妥当性fail` / `未収束∧…` / `実行失敗` |
 | `convergence_fallback` | **true なら全候補が未収束**でフィルタを外して選んだ = 信頼度が低い |
+| `candidates[].candidate.stability` / `.stages_digest` | その候補が実際に回った条件 (既定から変えた項目だけ) と段列の指紋。指紋が同じなら段列は同じで、Rwp の差は条件の差 |
 | `candidates[].failed_stages` | 計算が成り立たずに捨てられた段。**順位には効かない**ので、採用候補にあれば「打ち切られた fit が勝った」可能性を疑い、失敗の理由 (`stages[].note`) を先に読む |
 | `order_dependent` + `warnings` | **true なら Rwp は僅差なのに格子/相分率が割れている** |
 

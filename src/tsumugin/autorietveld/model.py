@@ -1656,6 +1656,11 @@ class AutoRietveldResult:
     #   相の名前。``refined_cells`` の値はデータが決めたものではない。相を足すかどうかの判定はこれを見る —
     #   見ないと、格子の決まらない余分な相でも他の相が普通に解けた分だけ Rwp が良くなり、採られてしまう。
     held_cells: tuple[str, ...] = ()
+    # 【除外窓の外だけで測り直した Rwp (#192)】: GSAS-II は除外した点を分母から外さないので、``final_rwp`` は
+    #   窓に強いピークがあるほど小さく出る。除外窓を使った fit の受理基準と、窓の違う fit どうしの比較には
+    #   こちらを使う。``None`` = 補正が要らない (除外窓が無い・TOPAS は元から残した点だけで計算する) か、
+    #   測り直せなかった (``validity.warnings`` に出る)。
+    rwp_included: "float | None" = None
 
     @property
     def failed_stages(self) -> tuple[str, ...]:

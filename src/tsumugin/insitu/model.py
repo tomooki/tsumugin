@@ -509,6 +509,8 @@ class FrameRietveldResult:
         **None = 分からない** (TOPAS・スタブ・失敗は止まった変数を記録しない)、空 = 止まったものは無い。
     :param validity_failures: 落ちた妥当性検査 (``"<検査名>: <詳細>"``; #210)。``validity_passed=False`` だけでは、
         格子が正当に伸びただけなのか Uiso が発散したのかを分けられない。空 = 落ちた検査は無い。
+    :param rwp_included: 除外窓の外だけで測り直した Rwp (`AutoRietveldResult.rwp_included`, #192)。``rwp`` は GSAS の
+        報告値で、除外窓に強いピークがあるほど小さく出る。None = 補正が要らない (除外窓なし・TOPAS)。
     """
 
     frame_index: int
@@ -554,6 +556,7 @@ class FrameRietveldResult:
     atom_uiso_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
     clamped_atom_params: tuple[str, ...] | None = None
     validity_failures: tuple[str, ...] = ()
+    rwp_included: "float | None" = None
 
 
 @dataclass(frozen=True)

@@ -35,6 +35,7 @@ __all__ = [
     "data_term_rwp",
     "diagnostics_from_cov_data",
     "esds_from_cov_data",
+    "included_rwp",
     "read_covariance_record",
     "read_diagnostics",
     "read_variable_esds",
@@ -245,6 +246,41 @@ def split_weak_variables(
     for w in weak_vars:
         (exempt if any(tok in w.name for tok in exempt_tokens) else judged).append(w)
     return tuple(judged), tuple(exempt)
+
+
+def included_rwp(
+    rwp: float,
+    histograms: "Sequence[tuple[Any, Any, Any, Sequence[float], Sequence[Sequence[float]]]]",
+) -> "float | None":
+    """除外窓を使った fit の Rwp を、**残した点だけ**で測り直す (#192)。
+
+    GSAS-II は除外した点を分子から外すが、分母 ``sumwYo`` からは外さない (`GSASIIstrMath.errRefine` は
+    ``W`` と ``y`` だけで積み、マスクは x にしか掛からない)。窓に強いピークがあるほど報告 Rwp が小さく出る。
+    足りないのは観測値だけで決まる係数なので、計算し直さずに直せる::
+
+        Rwp(残した点) = Rwp(報告) · √( Σ_全点 w·yo² / Σ_残した点 w·yo² )
+
+    :param rwp: GSAS の報告値 (全ヒストグラム合算)
+    :param histograms: ヒストグラムごとの ``(x, 観測, 重み, 使用域 (下限, 上限), 除外窓の列)``。重みは
+        wtFactor を掛けた値
+    :returns: 測り直した値。除外窓が無い・報告値が有限でない・残した点が無いときは ``None``
+    """
+    if not math.isfinite(rwp) or not any(len(h[4]) for h in histograms):
+        return None
+    total = kept = 0.0
+    for x, yobs, weight, limits, windows in histograms:
+        xs, ys, ws = (np.ma.getdata(np.ma.asarray(a)).astype(float) for a in (x, yobs, weight))
+        # 使用域の切り方は GSAS と同じ (上限の次の 1 点まで入る)
+        start, stop = np.searchsorted(xs, limits[0]), np.searchsorted(xs, limits[1]) + 1
+        xs, terms = xs[start:stop], ws[start:stop] * ys[start:stop] ** 2
+        out = np.zeros(xs.shape, dtype=bool)
+        for a, b in windows:
+            out |= (xs >= min(a, b)) & (xs <= max(a, b))
+        total += float(terms.sum())
+        kept += float(terms[~out].sum())
+    if not (kept > 0.0 and math.isfinite(total)):
+        return None
+    return float(rwp) * math.sqrt(total / kept)
 
 
 def data_term_rwp(

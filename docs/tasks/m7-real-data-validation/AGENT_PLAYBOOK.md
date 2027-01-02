@@ -200,6 +200,8 @@ result = run_auto_rietveld([hx, ht1, ht2], phases)
 ## 5. 結果の読み方と合否判定
 
 - `result.final_rwp` / `result.final_gof`: 最終フィット品質。目標はチュートリアル値 ±マージン。
+- `result.rwp_included`: `excluded_regions` を使った fit の、残した点だけの Rwp (#192)。GSAS-II の `final_rwp` は
+  除外した点を分母に残すので小さく出る。受理基準と、窓の違う fit の比較にはこちらを使う (None なら補正不要)。
 - `result.validity.passed`: 物理的妥当性 (格子 参照±0.5%、Uiso∈(0,0.1]、占有率∈[0,1]、
   制約和=1、収束) を全て満たすか。⚠ **原子間距離は見ない** — 座標を解放して C–N が 1 Å を切るような
   あり得ない結合になっても通る。極端に近い対だけは `validity.warnings` に「原子どうしが近すぎます」と

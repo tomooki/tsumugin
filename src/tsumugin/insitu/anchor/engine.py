@@ -63,7 +63,7 @@ def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResul
         atom_occupancy=anchor.atom_occupancy, atom_occupancy_esd=anchor.atom_occupancy_esd,
         atom_uiso=anchor.atom_uiso, atom_uiso_esd=anchor.atom_uiso_esd,
         clamped_atom_params=anchor.clamped_atom_params,
-        validity_failures=anchor.validity_failures,
+        validity_failures=anchor.validity_failures, rwp_included=anchor.rwp_included,
     )
 
 
