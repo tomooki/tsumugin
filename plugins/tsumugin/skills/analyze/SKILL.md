@@ -304,8 +304,9 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   残差にまだ系統的なピーク強度ズレが残るときだけ `stages` に足す。
   **TOPAS の球面調和は 8 次まで** (#292: tc.exe は 10 次以上で異常終了する — 立方晶に限らない)。
   10 以上を渡すと精密化の前に呼び出し全体が `UnsupportedStageFlagError` の error dict で返る。
-- **失敗 (tc.exe の異常終了・有限でない Rwp) で revert した段は `validity.warnings` に出る**
-  (`段 '…' は失敗 (error) したため revert しました` / `(non_finite)`)。出たらその段の解放は結果に入っていない — 「効かなかった」と
+- **失敗で revert した段は `validity.warnings` と結果の `failed_stages` に出る** (両エンジン。GSAS の
+  計算の失敗・`gate:*`、tc.exe の異常終了、有限でない Rwp。`段 '…' は失敗 (error) したため revert しました`)。
+  「試して悪化した」段 (`worse`) は含まない。出たらその段の解放は結果に入っていない — 「効かなかった」と
   読まない。例外の型 (`TopasRunError` 等) は文の末尾にある。
 - **`validity.checks` の `TCHZ ガウス幅² ≥ 0`** (#291): TOPAS の TCHZ は幅を `Sqrt(Abs(…))` で
   計算するので、幅² が負の U,V,W でも当てはまってしまう。`profile` 段は w に「測定範囲で幅² ≥ 0」
@@ -351,6 +352,15 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
   その後の段のパラメータは**出発値のまま** (Rwp には現れない)。止まった変数は出力の `clamped_parameters` にある。占有率などを結果として報告しない。
 - **段の note `lm_retry=N` (GSAS)**: 1 回目の精密化が失敗し、初期 λ を上げた再試行で通った。失敗の理由は台帳
   `m7_stage_lm_retry` にある。
+- **段の note `cell_held=<相>` (GSAS)**: その相の格子が発散して段が失敗したので、**その相の格子だけ**止めて
+  同じ段をやり直した (#190)。他の相の格子・プロファイル・座標は通常どおり精密化されている。止めた相は
+  `cell_esd` が `null` で、`validity.warnings` に「格子は段 … で発散したため固定したまま」と出る —
+  **その相の格子を結果として報告しない**。まずその相が本当にあるか (相分率・残差) を疑い、あるなら出発格子を
+  見直す。`stability.bound_cell` を狭めても発散は止まらない (箱は精密化の後に丸めるだけ)。
+  `cell_hold_reverted` は、どの相を止めても通らず段ごと捨てたという意味。
+  止めたまま終わった相は結果の `held_cells` に並ぶ。系列の新相追加 (`sequential_rietveld`) は、候補の相が
+  ここに入る試行を受理しない — 余分な相を足しても、他の相が解けた分だけ Rwp は良くなるため。
+  **手で相を足して比べるときも同じ**: 足した相が `held_cells` にあれば、Rwp の改善をその相の証拠にしない。
 - **段の note `size_pinned=N` / `revert_reason: "gate:size_clamp"` (GSAS)**: GSAS は Size を
   `[0.001, 10]` µm へ Rwp を計算した**後で**黙って丸める。engine は丸められた Size を置き直し
   (1/Size が 0 を跨いだ = 分解能に埋もれた大結晶 → 10 µm) て凍結し、同じ段を回し直す。
@@ -634,6 +644,7 @@ T1 も `sizestrain_last` の 9.73 は**未収束**なので Rwp では上に来�
 | `selected` / `selection_reason` | 採用候補と、`rwp` で勝ったのか `bic` で裁定されたのか |
 | `candidates[].tier_label` | `収束∧妥当` / `収束∧妥当性fail` / `未収束∧…` / `実行失敗` |
 | `convergence_fallback` | **true なら全候補が未収束**でフィルタを外して選んだ = 信頼度が低い |
+| `candidates[].failed_stages` | 計算が成り立たずに捨てられた段。**順位には効かない**ので、採用候補にあれば「打ち切られた fit が勝った」可能性を疑い、失敗の理由 (`stages[].note`) を先に読む |
 | `order_dependent` + `warnings` | **true なら Rwp は僅差なのに格子/相分率が割れている** |
 
 `order_dependent` が立ったら、その解は**順序依存**である。Rwp を報告して終わらせず、
@@ -892,7 +903,7 @@ Rwp 差 0.361 なのに格子が 0.161% 違う — 精密化された esd より
 
 | いつ使うか | キー | 効果 |
 |---|---|---|
-| 格子が初期値から大きく離れて発散する | `bound_cell` (相対幅, 例 0.05 = ±5%) | 逆格子成分 `A0,A1,A2` を初期値の ±X% に制限 |
+| 格子が初期値から大きく離れて発散する | `bound_cell` (相対幅, 例 0.05 = ±5%) | 逆格子成分 `A0,A1,A2` を初期値の ±X% に制限 (精密化の**後**に丸める。`Invalid metric tensor` のような計算中の発散は止まらない — そちらは自動のやり直し `cell_held=` を読む) |
 | 試料変位が暴走して格子が変位を肩代わりする | `bound_displacement` (µm) | `Shift` / `DisplaceX,Y` を ±この値に制限 |
 | Size/Mustrain が 0 や負へ抜けてピーク幅が発散する | `bound_size_strain` (+ `max_size`/`max_mustrain`) | 等方 Size/Mustrain に正値下限と**十分緩い**上限 |
 

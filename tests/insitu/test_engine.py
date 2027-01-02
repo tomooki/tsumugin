@@ -155,12 +155,16 @@ def test_refined_cell_flows_into_appearance_evidence():
     assert res.appearances[0].evidence["refined_cell"] == aniso
 
 
-def test_backward_propagation_captures_onset():
+@pytest.mark.parametrize("held_axis, onset", [(None, 1), (320.0, 2)])
+def test_backward_propagation_captures_onset(held_axis, onset):
     """(2) 逆方向伝播: 順方向で支配フレームに採用した新相を、良いセルで前フレームへ逆伝播し onset を捕捉。
 
     delta は frame3 で順方向採用 (支配)。逆伝播で frame2/1 も delta 有意+Rwp改善→採用、frame0 は不在で停止。
-    onset が frame3→frame1 に前進する。
+    onset が frame3→frame1 に前進する。delta の格子が発散して固定されたフレームがあれば、分率と Rwp が
+    良くてもそこで止まる (#190)。
     """
+    from dataclasses import replace
+
     alpha = PhaseSpec(structure_path="alpha.cif", phase_name="alpha")
     delta = PhaseSpec(structure_path="delta.cif", phase_name="new_CaTeO3")
     delta_cell = (13.3, 6.5, 8.1, 90, 90, 90)
@@ -177,8 +181,9 @@ def test_backward_propagation_captures_onset():
                 300.0: (0.00, 9.6),   # frame0 逆伝播 → 不在/改善なし → 停止 (onset=frame1)
             }
             frac, rwp = table.get(frame.axis_value, (0.3, 8.0))
-            return _result(rwp, {"alpha": (14.8, 6.8, 8.0, 90, 90, 90), "new_CaTeO3": delta_cell},
-                           {"alpha": 1 - frac, "new_CaTeO3": frac})
+            out = _result(rwp, {"alpha": (14.8, 6.8, 8.0, 90, 90, 90), "new_CaTeO3": delta_cell},
+                          {"alpha": 1 - frac, "new_CaTeO3": frac})
+            return replace(out, held_cells=("new_CaTeO3",) if frame.axis_value == held_axis else ())
         i = call["n"]
         call["n"] += 1
         return _result(9.0 if i < 3 else 20.0, {"alpha": (14.8, 6.8, 8.0, 90, 90, 90)}, {"alpha": 1.0})
@@ -193,12 +198,12 @@ def test_backward_propagation_captures_onset():
     )
     # delta が frame1/2/3 に存在し、frame0 には無い (onset=frame1)
     by_axis = {f.axis_value: f for f in res.frames}
-    assert "new_CaTeO3" in by_axis[320.0].phase_names  # frame1 逆伝播で捕捉
+    assert ("new_CaTeO3" in by_axis[320.0].phase_names) is (onset == 1)  # frame1 逆伝播で捕捉
     assert "new_CaTeO3" in by_axis[340.0].phase_names  # frame2 逆伝播で捕捉
     assert "new_CaTeO3" not in by_axis[300.0].phase_names  # frame0 不在 (停止)
     # appearance の onset が前進
     ap = next(a for a in res.appearances if a.phase_name == "new_CaTeO3")
-    assert ap.frame_index == 1
+    assert ap.frame_index == onset
     assert ap.evidence.get("backward_onset") is True
 
 
@@ -1797,3 +1802,22 @@ def test_series_runner_normalises_a_string_geometry_once(monkeypatch):
             PhaseSpec(structure_path="Al.cif", phase_name="Al")], None)
     assert captured["histograms"][0].geometry is Geometry.DEBYE_SCHERRER
     assert captured["histograms"][0].radiation is Radiation.XRAY_LAB
+
+
+def test_a_new_phase_whose_cell_diverged_is_not_accepted():
+    """#190: 格子が発散して固定された新相は、分率と Rwp が良くても受理しない。
+
+    engine は発散した相の格子だけを止めて残りを解くので、余分な相を足しても Rwp が良くなる
+    (実測 CaTeO3 frame180 に CuCr2O4: 35.3 → 32.0%・分率 0.09)。その改善は新相の証拠にならない。
+    """
+    from dataclasses import replace
+
+    from tsumugin.insitu.engine import _accept_new_phase
+
+    fine = _result(32.0, {"alpha": (8.0,) * 3 + (90.0,) * 3, "new": (6.0,) * 3 + (90.0,) * 3},
+                   {"alpha": 0.9, "new": 0.1})
+    pid = PhaseIdConfig(elements=("Ca",))
+    assert _accept_new_phase(fine, "new", 35.0, 32.0, 0.1, pid) is True
+    assert _accept_new_phase(replace(fine, held_cells=("new",)), "new", 35.0, 32.0, 0.1, pid) is False
+    # 既知相の格子が止まったことは、新相の是非とは別
+    assert _accept_new_phase(replace(fine, held_cells=("alpha",)), "new", 35.0, 32.0, 0.1, pid) is True

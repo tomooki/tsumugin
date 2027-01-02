@@ -12,7 +12,16 @@ import math
 
 import pytest
 
-from tsumugin.autorietveld.stagepolicy import StageMetrics, decide_stage
+from tsumugin.autorietveld.model import StageResult
+from tsumugin.autorietveld.stagepolicy import (
+    REVERT_CAUSES,
+    StageMetrics,
+    cell_failure_phase,
+    decide_stage,
+    failed_stage_warnings,
+    failed_stages,
+    next_cell_hold,
+)
 
 
 def _m(rwp: float, gof: float = 1.0, n: int = 10) -> StageMetrics:
@@ -220,3 +229,62 @@ def test_freeze_threshold_accepts_numpy_scalars():
     check_freeze_threshold(np.int64(0))
     with pytest.raises(TypeError):
         check_freeze_threshold(np.bool_(True))
+
+
+# ---------------- 失敗した段の報告 / 格子の発散のやり直し (#190) ----------------
+
+
+def _stage(label: str, reason: "str | None") -> StageResult:
+    return StageResult(
+        label=label, rwp=10.0, gof=1.0, n_params=3, converged=True,
+        reverted=reason is not None, note=f"note-{label}", revert_reason=reason,
+    )
+
+
+def test_only_stages_whose_calculation_broke_are_reported_as_failed():
+    """「試して改善しなかった」段まで失敗に数えると、普通の revert に埋もれて読まれなくなる。"""
+    reasons = [None, "worse", "unconverged", "non_finite", *sorted(REVERT_CAUSES)]
+    stages = [_stage(f"S{i}", r) for i, r in enumerate(reasons)]
+    failed = failed_stages(stages)
+    assert [s.revert_reason for s in failed] == ["non_finite", *sorted(REVERT_CAUSES)]
+    warnings = failed_stage_warnings(stages)
+    assert len(warnings) == len(failed)
+    assert all(s.label in w and s.note in w for s, w in zip(failed, warnings))
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Error: Invalid metric tensor for phase #1\n   (delta) See console.", (True, 1)),
+        ("Error: Infinite metric tensor for phase #12\n   (x) See console.", (True, 12)),
+        ("GSAS-II 精密化が失敗を返しました: invalid value encountered in arccos", (True, None)),
+        ("invalid value encountered in sqrt", (False, None)),
+        ("divide by zero encountered in scalar divide", (False, None)),
+    ],
+)
+def test_cell_divergence_is_told_apart_from_other_failures(message, expected):
+    assert cell_failure_phase(message) == expected
+
+
+def _all_holds(free, failed=(), others=True):
+    tried: list[frozenset[int]] = []
+    while (hold := next_cell_hold(free, tried, failed, others_released=others)) is not None:
+        tried.append(hold)
+        assert len(tried) < 20
+    return [set(h) for h in tried]
+
+
+def test_the_named_phase_is_held_first_and_a_second_named_phase_is_added():
+    assert next_cell_hold([0, 1, 2], [], [1], others_released=True) == {1}
+    assert next_cell_hold([0, 1, 2], [{1}], [2], others_released=True) == {1, 2}
+
+
+def test_an_unnamed_divergence_tries_one_phase_at_a_time_before_all():
+    assert _all_holds([1, 0]) == [{1}, {0}, {0, 1}]
+
+
+def test_a_stage_that_only_releases_cells_is_not_retried_with_every_cell_held():
+    assert _all_holds([1, 0], others=False) == [{1}, {0}]
+    assert _all_holds([0], others=False) == []
+    assert _all_holds([0]) == [{0}]
+    assert _all_holds([]) == []

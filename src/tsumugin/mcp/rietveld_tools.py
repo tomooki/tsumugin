@@ -203,6 +203,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
                     else ("unrecorded" if s.reverted else None)
                 ),
                 "noop": s.is_noop,
+                # 格子の発散で格子を止めた相 (#190)。段は受理でも、この相の格子は解けていない。
+                "cells_held": list(s.cells_held),
                 # 【note を落とさない (★ ②到達可能性)】: 段の所見 (``unconverged`` /
                 #   ``noop`` / ``pruned=N`` / ``bound_hits=N`` / ``auto_frozen_cells=…``) は
                 #   **ここにしか出ない**。ledger は ② の戻り値に含まれないので、note を落とすと
@@ -211,6 +213,10 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
             }
             for s in result.stage_results
         ],
+        # 計算が成り立たずに revert された段 (#190)。「改善しなかった」段 (worse) は含まない。
+        "failed_stages": list(result.failed_stages),
+        # 格子が発散したので固定したまま終わった相 (#190)。``refined_cells`` の値は出発値で、結果ではない。
+        "held_cells": list(result.held_cells),
         # 【ε は出版値】: 温度差をどれだけ吸収したかは ``refined_cells`` からは読めない
         #   (あちらは構造としての 1 本のセル)。空 dict = 張っていない/未対応経路。
         "cell_strain": {

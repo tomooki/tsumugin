@@ -737,6 +737,7 @@ AUTORIETVELD_RESULT_FIELDS: dict[str, tuple[str, str]] = {
     "clamped_parameters": ("clamped_parameters", ""),
     "phase_n_params": ("phase_n_params", ""),
     "phase_n_clamped": ("phase_n_clamped", ""),
+    "held_cells": ("held_cells", ""),
     "final_polish": ("final_polish", ""),
     "coord_jitter_moved": (
         UNEXPOSED,

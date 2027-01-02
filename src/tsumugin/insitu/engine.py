@@ -689,11 +689,14 @@ def _consolidate_phase_cells(
                 (res.final_rwp < float("inf"))
                 and new_frac > pid.frac_min
                 and float(res.final_rwp) < base_rwp - 1e-9
+                # 格子が発散して固定された相は、そこに有ると言えない (`_accept_new_phase` と同じ, #190)
+                and ap.phase_name not in res.held_cells
             )
             ledger.append(
                 "m9_backward_trial",
                 {"frame": j, "phase": ap.phase_name, "rwp_before": base_rwp,
-                 "rwp_after": float(res.final_rwp), "fraction": new_frac, "accepted": bool(accepted)},
+                 "rwp_after": float(res.final_rwp), "fraction": new_frac, "accepted": bool(accepted),
+                 "cell_held": ap.phase_name in res.held_cells},
             )
             if not accepted:
                 break  # onset 発見 (これ以上前に P はない)
@@ -730,7 +733,8 @@ def _model_bic(gof: float, n_obs: int, n_phases: int, base_params: int, per_phas
 def _accept_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_result=None) -> bool:
     """新相受理判定 (③ 受理閾値): 分率 ∧ 新相セル健全 ∧ (任意) 妥当性 ∧ スコア改善 (bic or 相対 Rwp)。
 
-    共通ガード: (1) 新相分率 > frac_min、(2) 新相セル非崩壊、(3) require_validity 時のみ全相妥当性。
+    共通ガード: (1) 新相分率 > frac_min、(2) 新相セル非崩壊 (格子が発散して engine が固定した相も
+    不合格 — データがその相の格子を決めていない, #190)、(3) require_validity 時のみ全相妥当性。
     転移域では旧相のセル急変で全相 validity が fail するが新相追加の是非とは独立なので既定では課さない。
 
     スコア基準 (Issue #23 層1): **bic_acceptance (既定)** なら base(N相) vs trial(N+1相) を bic で比較し
@@ -740,7 +744,7 @@ def _accept_new_phase(trial, new_name, base_rwp, trial_rwp, new_frac, pid, base_
     new_cell = trial.refined_cells.get(new_name)
     new_cell_ok = new_cell is not None and min(
         float(new_cell[0]), float(new_cell[1]), float(new_cell[2])
-    ) > 1.0
+    ) > 1.0 and new_name not in trial.held_cells
     validity_ok = trial.validity.passed if pid.require_validity else True
     if not (new_frac > pid.frac_min and new_cell_ok and validity_ok):
         return False
@@ -864,6 +868,8 @@ def _try_add_phase(
                 "phase_id": str(meta.get("phase_id", "")),
                 "rwp_before": base_rwp, "rwp_after": trial_rwp,
                 "fraction": new_frac, "accepted": bool(accepted),
+                # 新相の格子が発散して固定された (#190) — 分率と Rwp が良くても受理しない。
+                "cell_held": cand_spec.phase_name in trial.held_cells,
                 # 【棄却の切り分け (Issue #20 続き)】: 相分率 ~0 で棄却された候補が「残差を説明
                 #   できない相」なのか「セルがずれていて説明**できなかった**相」なのかは、
                 #   rwp/fraction だけでは区別できない。物質化時の等方 strain と異方セル補正の

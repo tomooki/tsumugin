@@ -1226,6 +1226,9 @@ class StageResult:
         ``m7_stage_noop`` と同じ判定を結果にも載せる)。``None`` = **検査していない**
         (`StabilityOptions.detect_noop_stages` が無効、または検出しないバックエンド) — 検査して
         いないのに ``False`` (= 動いた) と答えない。**観測のみ**。
+    :param cells_held: 格子が発散したため、格子を止めて受理した相の名前 (#190, GSAS)。段は受理されて
+        いても、これらの相の格子はこの段で解けていない — 「段が通ったか」で格子の可否を決める側は
+        ``reverted`` と併せて読む。
     """
 
     label: str
@@ -1238,6 +1241,7 @@ class StageResult:
     rwp_penalized: "float | None" = None
     revert_reason: "str | None" = None
     is_noop: "bool | None" = None
+    cells_held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1648,3 +1652,18 @@ class AutoRietveldResult:
     #   相のもの。上の ``phase_n_params`` には入らない)。止まった値もデータが選んだものなので、相を足した
     #   罰に数える — 数えないと、余分な相ほど変数が端で止まりやすい分だけ採られやすくなる。
     phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
+    # 【格子を止めたまま終わった相 (#190)】: 格子が発散したので、出発値 (または発散する前の値) で固定した
+    #   相の名前。``refined_cells`` の値はデータが決めたものではない。相を足すかどうかの判定はこれを見る —
+    #   見ないと、格子の決まらない余分な相でも他の相が普通に解けた分だけ Rwp が良くなり、採られてしまう。
+    held_cells: tuple[str, ...] = ()
+
+    @property
+    def failed_stages(self) -> tuple[str, ...]:
+        """計算が成り立たずに revert された段のラベル (#190)。「改善しなかった」段は含まない。
+
+        これらの段が解放したパラメータは結果に入っていないので、件数の違う結果どうしの Rwp は
+        「同じ手順を最後まで回した」比較ではない。
+        """
+        from .stagepolicy import failed_stages
+
+        return tuple(s.label for s in failed_stages(self.stage_results))
