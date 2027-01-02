@@ -196,8 +196,8 @@ def _background_ladder(
         if st is None or prev is None:
             status = "unevaluated"
             break
-        row: dict[str, object] = {"from": prev_n, "to": n, "reverted": st.reverted}
-        if st.reverted:
+        row: dict[str, object] = {"from": prev_n, "to": n, "reverted": not _cells_solved(st)}
+        if not _cells_solved(st):  # 格子を止めた段は母数も減っていて、前の段と入れ子にならない (#190)
             row["significant"] = False
             tests.append(row)
             break
@@ -231,7 +231,7 @@ def _zero_test(
     prev = next(
         (s for s in reversed(result.stage_results[:i]) if not s.reverted), None
     )
-    if st.reverted:
+    if not _cells_solved(st):  # 格子を止めた段は前の段と入れ子にならない (#190)
         return False, {"status": "pass", "significant": False, "reverted": True}
     if prev is None:
         return None, {"status": "unevaluated", "reason": "基準の段が無い"}
