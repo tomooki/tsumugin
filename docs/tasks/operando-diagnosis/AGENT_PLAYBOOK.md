@@ -258,6 +258,11 @@ anchored_sequential(frames, phases,
   抑制) して根治する。`anchor_table` は信頼フレーム→相集合。`instrument`/`two_theta_limits` は必須
   (省略時は無音の既定に落とさず error dict)。実データで per-frame 3 相固定が Rwp 8% のまま生成した
   「tetra が増減する」偽描像は、当時 M10 が ② 未露出 (Issue #97) で使えなかったことが原因だった。
+- **アンカーだけ隣より明らかに Rwp が悪いなら、別の解に落ちている** (#195; `warnings` に出る)。アンカーは
+  構造ファイルの格子から始まるので、格子が大きく動く系で起きる。隣のフレームの `refined_cells` /
+  `phase_fractions` (Scale 基準) を `anchor_seeds={"124": {"cells": {...}, "fractions": {...}}}` に写して
+  `anchored_sequential` を回し直す (`anchors[].seeded` で使われたか分かる)。`measure_detection_limit` にも
+  同じ `anchor_seeds` を渡す。
 - **M10 でも BIC は物理的にありえない相を採りうる** (#290): 背景の合わせ残しを結晶子 1–3 nm の幅広い
   「相」や格子の暴走した相が吸うと BIC は必ず良くなる (実系列 180 フレーム中 36)。`anchor_config:
   {"admissibility": true}` (既定 OFF) で比較の前に相ごとの admissibility (結晶子 ≥ 5 nm・格子が軸ごとに

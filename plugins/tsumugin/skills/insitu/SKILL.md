@@ -437,6 +437,20 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
   `anchored_sequential` は無音のラボ X 線既定に落とさず error dict を返す (operando は放射光/中性子が
   主戦場なので既定に落とすと系統的に誤る)。
 - `anchor_table` を省略すると M9 単一アンカー fallback = 前方単一パス相当に縮退する。
+- **格子が系列の中で大きく動く系では、アンカーの出発値を `anchor_seeds` で渡す** (#195)。アンカーは隣の結果を
+  使わずに決めるので、省略すると構造ファイルの格子から始まり、**アンカーだけ別の解に落ちる**ことがある
+  (区間はアンカーから伸ばすので全部それを引き継ぐ)。目安は構造ファイルと実際の格子の差が 1% を超えるとき、
+  `warnings` に「アンカーが別の解に落ちている疑い」が出たとき。値は `auto_rietveld` や前の系列の
+  `frames[]` の `refined_cells` / `phase_fractions` (**Scale 基準、wt% ではない**) をそのまま写す:
+
+  ```json
+  {"anchor_seeds": {"124": {"cells": {"cubic": [10.34, 10.34, 10.34, 90, 90, 90]},
+                            "fractions": {"cubic": 0.4, "tetra": 0.6}}}}
+  ```
+
+  `cells` だけでもよい。`fractions` を渡すならそのアンカーの全相に書く。使ったかは `anchors[].seeded`。種はそのアンカーの相集合を変えない。**種を変えて同じ解に着くかを確かめる**と
+  アンカーの裏付けになる (違う解に着いたら Rwp と妥当性を比べ、良い方の種を使う)。アンカーでないフレームや、
+  そのアンカーに無い相を書くと error dict。
 - 出力の `anchors` (確定アンカー) と `crossovers` (区間選定・onset・total_bic) を読み、相の出現/消失
   フレームと相数の変化が物理的に妥当かを確認する。以降の手順 4〜8 は前方パスと同じ結果 dict に適用できる。
 
@@ -485,7 +499,7 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 
 **「少数相は無い」と書く前に検出限界を測る** (#262, `measure_detection_limit`)。相が選ばれなかったことは、
 在れば選べたことを示して初めて結論になる。`anchored_sequential` に渡したのと**同じ** `frames` / `phases` /
-`anchor_table` / `anchor_config` / `two_theta_limits` / `instrument` に、次を足して呼ぶ:
+`anchor_table` / `anchor_seeds` / `anchor_config` / `two_theta_limits` / `instrument` に、次を足して呼ぶ:
 
 ```json
 {"minority_phase": "tetra", "target_frames": [40, 60, 80],

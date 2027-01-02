@@ -10,15 +10,16 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Mapping
 
 from ...autorietveld.model import AutoRietveldResult, PhaseSpec, coerce_cell_esd
 from ...autorietveld.stagepolicy import accepted_n_params
 from ...gpxstore import child_context, gpx_context
+from .._warmstart import call_runner
 from ..model import Cell, ChargeConstraintConfig, FrameSpec
 from ..engine import _artifact_of, _atom_params_of, _exports_of, _validity_failures_of
 from .admissibility import crystallite_sizes_nm
-from .model import Anchor, AnchorConfig
+from .model import Anchor, AnchorConfig, AnchorSeed, check_anchor_seeds
 
 if TYPE_CHECKING:  # 型注釈のみ (実行時 import を避け reference 依存を持たない)
     from ...reference.model import PhaseIdentification
@@ -67,6 +68,7 @@ def _refine_anchor(
     *, confidence: float, fallback: bool = False,
     charge_constraint: "ChargeConstraintConfig | None" = None,
     warn_sink: "list[str] | None" = None,
+    seed: "AnchorSeed | None" = None,
 ) -> Anchor:
     """段階 B: フレーム i を specs で実構造 Rietveld し Anchor 値を組む。
 
@@ -74,7 +76,11 @@ def _refine_anchor(
     **アンカー本体は制約なし (A)** で精密化し (精密化占有率 = x₀ 校正の情報源)、単相アンカーでは
     追加で**占有率を echem 目標に凍結した B** を精密化して ΔRwp を `ab_check` に記録する。
     ΔRwp 大 = クーロメトリー由来組成と回折の不整合 = 不可逆容量/x₀ 誤りの疑い (警告は engine 層)。
+
+    ``seed`` (#195) があれば A も B もその格子・相分率から始める。無ければ構造ファイルの値から。
     """
+    start_cells = dict(seed.cells) or None if seed is not None else None
+    start_fractions = dict(seed.fractions) if seed is not None else None
     tc = frame.target_composition
     use_charge = (
         charge_constraint is not None and charge_constraint.enabled and tc is not None
@@ -84,7 +90,7 @@ def _refine_anchor(
     # 【アンカー確定の fit も残す (規定 2026-08-20)】: アンカーは区間の warm-start 種であり、
     #   ここが間違っていると区間ごと汚染される — 後から開けないと切り分けられない。
     with gpx_context(child_context(role="anchor", index=i)):
-        res = runner(frame_free, specs, None)
+        res = call_runner(runner, frame_free, specs, start_cells, start_fractions)
     cells: dict[str, Cell] = {k: tuple(v) for k, v in res.refined_cells.items()}  # type: ignore[misc]
     fracs = {k: float(v) for k, v in res.phase_fractions.items()}
     # 出版値 (重量分率 + esd) は段階 B の AutoRietveldResult から Anchor へ貫通させる
@@ -123,7 +129,7 @@ def _refine_anchor(
                 # A/B 検証の B (占有率を echem 目標に凍結) も別成果物として残す —
                 # ΔRwp だけでは「どちらの fit がどう違ったか」を後から見られない。
                 with gpx_context(child_context(role="anchor_ab", index=i)):
-                    res_b = runner(frame_fixed, specs, None)
+                    res_b = call_runner(runner, frame_fixed, specs, start_cells, start_fractions)
                 if float(res_b.final_rwp) < float("inf"):
                     ab_check = {
                         "rwp_free": float(res.final_rwp),
@@ -155,7 +161,7 @@ def _refine_anchor(
         refined_cells=cells, rwp=float(res.final_rwp), gof=float(res.final_gof),
         phase_fractions=fracs, confidence=float(confidence), validity_passed=res.validity.passed,
         validity_failures=_validity_failures_of(res),
-        rwp_included=getattr(res, "rwp_included", None),
+        rwp_included=getattr(res, "rwp_included", None), seeded=seed is not None,
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res), fallback=fallback,
         phase_n_params=dict(getattr(res, "phase_n_params", {})),
         phase_n_clamped=dict(getattr(res, "phase_n_clamped", {})),
@@ -177,8 +183,12 @@ def extract_anchors(
     charge_constraint: "ChargeConstraintConfig | None" = None,
     warn_sink: "list[str] | None" = None,
     max_workers: int = 1,
+    anchor_seeds: "Mapping[int, AnchorSeed] | None" = None,
 ) -> tuple[Anchor, ...]:
     """確定アンカー列 (フレーム順) を返す。
+
+    ``anchor_seeds`` (#195) はフレーム番号 → 出発値。アンカーでないフレームやその相集合に無い相を指す種は
+    ValueError。
 
     ``max_workers`` > 1 なら段階 B の候補を並列に精密化する (候補どうしは互いの結果を使わない;
     `insitu._parallel`)。結果と警告の順は逐次と同じ。並列にしてよいかの判定は呼び出し側
@@ -197,16 +207,19 @@ def extract_anchors(
         return ()
 
     # REQ-1004: 相同定無効 → frame 0 単一アンカー (M9 相当)
+    seeds = dict(anchor_seeds or {})
     if identifier is None:
+        check_anchor_seeds(seeds, {0: [p.phase_name for p in base]})
         return (
             _refine_anchor(
                 0, frames[0], base, runner, confidence=0.0, fallback=True,
-                charge_constraint=charge_constraint, warn_sink=warn_sink,
+                charge_constraint=charge_constraint, warn_sink=warn_sink, seed=seeds.get(0),
             ),
         )
 
     # 段階 A: 全フレームの信頼度 + 相集合
     screened: list[tuple[int, float, tuple[PhaseSpec, ...]]] = []
+    named: dict[int, list[str]] = {}  # identifier が相集合を答えたフレーム (種を置ける所)
     for i, frame in enumerate(frames):
         out = identifier(frame)
         if out is None:
@@ -214,7 +227,10 @@ def extract_anchors(
         else:
             conf = float(out[0])
             specs = tuple(out[1]) or base
+            named[i] = [p.phase_name for p in specs]
         screened.append((i, conf, specs))
+
+    check_anchor_seeds(seeds, named)
 
     # 段階 B: 高信頼候補のみ実構造 Rietveld で確認 (候補どうしは独立 → 並列にできる)
     from .._parallel import ordered_map
@@ -230,7 +246,7 @@ def extract_anchors(
         sink: list[str] = []  # タスクごとに集めて入力の順で合流する (警告の順を逐次と同じにする)
         anchor = _refine_anchor(
             i, frames[i], specs, runner, confidence=conf,
-            charge_constraint=charge_constraint, warn_sink=sink,
+            charge_constraint=charge_constraint, warn_sink=sink, seed=seeds.get(i),
         )
         return anchor, sink
 
@@ -250,5 +266,5 @@ def extract_anchors(
     return (
         _refine_anchor(best_i, frames[best_i], best_specs, runner,
                        confidence=best_conf, fallback=True,
-                       charge_constraint=charge_constraint, warn_sink=warn_sink),
+                       charge_constraint=charge_constraint, warn_sink=warn_sink, seed=seeds.get(best_i)),
     )

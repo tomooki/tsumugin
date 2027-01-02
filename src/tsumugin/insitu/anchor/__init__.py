@@ -16,13 +16,14 @@ from .detection import (
 )
 from .engine import run_anchored_sequential
 from .extract import anchor_confidence, extract_anchors
-from .model import Anchor, AnchorConfig, CrossoverChoice, Segment, SegmentPass
+from .model import Anchor, AnchorConfig, AnchorSeed, CrossoverChoice, Segment, SegmentPass
 from .segment import build_segments, refine_segment_backward, refine_segment_forward
 from .select import assemble_path, frame_bic, select_crossover
 
 __all__ = [
     "Anchor",
     "AnchorConfig",
+    "AnchorSeed",
     "CrossoverChoice",
     "DetectionConfig",
     "DetectionLimit",
