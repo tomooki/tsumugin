@@ -150,6 +150,12 @@ def _publication_of(result: AutoRietveldResult) -> dict[str, object]:
     }
 
 
+def _validity_failures_of(result: object) -> tuple[str, ...]:
+    """落ちた妥当性検査を ``"<検査名>: <詳細>"`` で返す (#210)。検査の記録が無いスタブは空。"""
+    checks = getattr(getattr(result, "validity", None), "checks", ())
+    return tuple(f"{name}: {detail}" for name, ok, detail in checks if not ok)
+
+
 def _atom_params_of(result: object) -> dict[str, object]:
     """精密化した占有率・Uiso と esd、上下限で止まったものの名前をフレーム構築 kwargs へ写す (#193)。
 
@@ -491,6 +497,7 @@ def _run_sequential_rietveld(
                 changepoint=signal.triggered,
                 changepoint_reasons=signal.reasons,
                 validity_passed=result.validity.passed,
+                validity_failures=_validity_failures_of(result),
                 refine_failed=refine_failed,
                 # 【残差レポート同梱】: 新相追加トライアル後の最終 `result` から畳む (採用時は
                 #   追加後モデルの残差 = 実際に報告する fit と一致させる) 🔵 §4.5
@@ -594,6 +601,7 @@ def _rebuild_frame(
         phase_fractions=_fractions_of(res, tuple(names)), phase_names=tuple(names),
         changepoint=fr.changepoint, changepoint_reasons=fr.changepoint_reasons,
         validity_passed=res.validity.passed, refine_failed=False,
+        validity_failures=_validity_failures_of(res),
         # 再精密化結果の残差で**再計算**する (元 fr の古い報告を持ち越すと、③ が差し替え済みの
         # fit に対して陳腐化した未説明ピークを読むことになる)。
         residual_report=_residual_report_of(res),

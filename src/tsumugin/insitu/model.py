@@ -507,6 +507,8 @@ class FrameRietveldResult:
         ``"uiso:<相>.<原子>"``; `claim_variables` の鍵)。値は境界値で、精密化結果ではない。止まる前の
         esd が残るので **esd の有無では見分けられない**。鍵へ直せないときは GSAS の変数名のまま載る。
         **None = 分からない** (TOPAS・スタブ・失敗は止まった変数を記録しない)、空 = 止まったものは無い。
+    :param validity_failures: 落ちた妥当性検査 (``"<検査名>: <詳細>"``; #210)。``validity_passed=False`` だけでは、
+        格子が正当に伸びただけなのか Uiso が発散したのかを分けられない。空 = 落ちた検査は無い。
     """
 
     frame_index: int
@@ -551,6 +553,7 @@ class FrameRietveldResult:
     atom_uiso: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     atom_uiso_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
     clamped_atom_params: tuple[str, ...] | None = None
+    validity_failures: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

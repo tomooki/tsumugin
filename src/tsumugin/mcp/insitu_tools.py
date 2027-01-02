@@ -285,6 +285,8 @@ def seq_result_to_dict(result: SequentialRietveldResult) -> dict[str, object]:
                 "changepoint": bool(f.changepoint),
                 "changepoint_reasons": list(f.changepoint_reasons),
                 "validity_passed": bool(f.validity_passed),
+                # 落ちた検査の名前と値 (#210)。格子が伸びただけか、Uiso が発散したかを分ける。
+                "validity_failures": list(f.validity_failures),
                 "refine_failed": bool(f.refine_failed),
                 # 【残差レポート同梱】: 残差なし (スタブ runner 等) でもキーは None で存在させ、
                 #   ③ から見たスキーマを安定させる (auto_rietveld 経路と同一規律) 🔵 §4.5

@@ -24,7 +24,7 @@ from ..model import (
     PhaseAppearance,
     SequentialRietveldResult,
 )
-from .admissibility import frame_inadmissibility
+from .admissibility import diverged_uiso, frame_inadmissibility
 from .equalize import equalize_fewer_phase_side
 from .extract import AnchorRunner, Identifier, extract_anchors
 from .model import Anchor, AnchorConfig
@@ -63,7 +63,42 @@ def _anchor_frame_result(anchor: Anchor, frame: FrameSpec) -> FrameRietveldResul
         atom_occupancy=anchor.atom_occupancy, atom_occupancy_esd=anchor.atom_occupancy_esd,
         atom_uiso=anchor.atom_uiso, atom_uiso_esd=anchor.atom_uiso_esd,
         clamped_atom_params=anchor.clamped_atom_params,
+        validity_failures=anchor.validity_failures,
     )
+
+
+def _same_fit(a: FrameRietveldResult, b: "FrameRietveldResult | None") -> bool:
+    """採用した結果が、その方向のパスの結果か (採用時に印が足されるので、同一の物体とは限らない)。"""
+    return b is not None and (a.phase_names, a.rwp, a.gof) == (b.phase_names, b.rwp, b.gof)
+
+
+def _candidate_validity(
+    seg, fwd, bwd, path: "dict[int, FrameRietveldResult]", max_abs_uiso: float
+) -> "tuple[list[dict[str, object]], list[int], list[str]]":
+    """区間の候補 (前方・後方) が落ちた妥当性検査と、発散した側が健全な側に勝ったフレーム (#210)。
+
+    :returns: (落ちた検査のある候補の記録, 勝ったフレーム, その発散の理由)。採否は変えない
+    """
+    rows: list[dict[str, object]] = []
+    won: list[int] = []
+    reasons: list[str] = []
+    for j in seg.frame_indices:
+        sides = {"forward": fwd.results.get(j), "backward": bwd.results.get(j)}
+        adopted = next((d for d, fr in sides.items() if j in path and _same_fit(path[j], fr)), None)
+        for direction, fr in sides.items():
+            if fr is not None and fr.validity_failures:
+                rows.append({
+                    "frame": j, "direction": direction, "adopted": direction == adopted,
+                    "phases": list(fr.phase_names), "failed": list(fr.validity_failures),
+                })
+        other = sides["backward" if adopted == "forward" else "forward"]
+        if adopted is None or other is None or other.refine_failed:
+            continue
+        sick = diverged_uiso(sides[adopted], max_abs_uiso)
+        if sick and not diverged_uiso(other, max_abs_uiso):
+            won.append(j)
+            reasons.extend(r for r in sick if r not in reasons)
+    return rows, won, reasons
 
 
 def _failed_frame(frame: FrameSpec, i: int) -> FrameRietveldResult:
@@ -231,7 +266,7 @@ def _run_anchored_sequential(
     assembled: dict[int, FrameRietveldResult] = {
         a.frame_index: _anchor_frame_result(a, frames[a.frame_index]) for a in anchors
     }
-    # #290 (admissibility ON): アンカーフレーム自身もサイズ (と opt-in の validity) を検める —
+    # #290 (admissibility ON): アンカーフレーム自身もサイズと Uiso (と opt-in の validity) を検める —
     #   ゴーストがアンカーの相集合に入ると区間側の検査では見えない
     if cfg.admissibility:
         for a in anchors:
@@ -279,6 +314,9 @@ def _run_anchored_sequential(
         choice = select_crossover(seg, fwd, bwd, cfg)
         path = assemble_path(seg, fwd, bwd, choice)
         assembled.update(path)
+        validity_rows, diverged_won, diverged_reasons = _candidate_validity(
+            seg, fwd, bwd, path, cfg.max_abs_uiso
+        )
         ledger.append("m10_segment_choice", {
             "left": seg.left.frame_index if seg.left else None,
             "right": seg.right.frame_index if seg.right else None,
@@ -290,6 +328,8 @@ def _run_anchored_sequential(
             "bic_basis": choice.bic_basis,
             "delta_bic": [dict(d) for d in choice.delta_bic],
             "equalized": [dict(e) for e in polish],
+            # #210: 候補ごとに落ちた妥当性検査 (採られなかった側も)。採否には使っていない
+            "validity_failures": validity_rows,
             # #290 (ON のときだけ — OFF の台帳は旧版と同じ): 非許容だった候補フレームと理由
             #   (採られなかった側を含む) と、採用経路に残った「収束せず」のフレーム
             **({
@@ -301,6 +341,13 @@ def _run_anchored_sequential(
                 "unconverged_frames": sorted(choice.unconverged),
             } if cfg.admissibility else {}),
         })
+        if diverged_won:
+            warnings.append(
+                f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: フレーム {diverged_won} で、Uiso が発散した側"
+                f" ({', '.join(diverged_reasons[:5])}) が発散していない側に勝っています (#210) — bic は物理的に"
+                "ありえない解でも自由度だけで良くなります。この相集合を結論に使わず、"
+                'anchor_config の {"admissibility": true} で回し直すか相集合を見直してください'
+            )
         if choice.unconverged:
             warnings.append(
                 f"segment[{seg.frame_indices[0]}..{seg.frame_indices[-1]}]: admissibility (#290) —"

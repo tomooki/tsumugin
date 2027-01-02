@@ -912,6 +912,10 @@ FRAME_RESULT_FIELDS: dict[str, tuple[str, str]] = {
         "M10 admissibility (#290) で満たさなかった条件。**非空 = 「収束せず」** — ③ はそのフレームの "
         "相集合・相分率を結論に使わない (既定 OFF と M9 逐次では常に空)",
     ),
+    "validity_failures": (
+        "validity_failures",
+        "落ちた妥当性検査の名前と値 (#210)。validity_passed=False が格子の伸びなのか Uiso の発散なのかを分ける",
+    ),
     "n_params": (
         "n_params",
         "実際に精密化した変数の数 (#262; M10 のみ)。相集合の比較の bic の母数 — ③ が ΔBIC を検算する",
@@ -1871,6 +1875,9 @@ SPEC_INPUT_BASIS: dict[str, tuple[str, str]] = {
     ),
     "anchor_config.significance_sigma": (
         BASIS_FREE, "争点の相に要する wt > k·esd の k (#290)。esd の倍数であり閾値の分率ではない"
+    ),
+    "anchor_config.max_abs_uiso": (
+        BASIS_FREE, "原子の |Uiso| の上限 [Å²] (#210; 発散だけを外す)。相分率ではない"
     ),
     "anchor_config.require_frame_validity": (
         BASIS_FREE, "フレームの validity_passed を admissibility に含めるか (bool, #210)。相分率ではない"

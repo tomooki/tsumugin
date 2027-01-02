@@ -77,6 +77,10 @@ class AnchorConfig:
     :param significance_sigma: 争点の相に要する ``wt > k·esd`` の k (既定 3.0)。esd が無い相は下限だけ。
     :param require_frame_validity: フレームの ``validity_passed`` も admissibility に含めるか
         (#210; 既定 False)。`check_validity` は格子を CIF 値と比べるので operando では既定で課さない。
+    :param max_abs_uiso: 原子の |Uiso| の上限 [Å²] (#210; 既定 10)。0 で無効。**発散した ADP** (その相は
+        もう散乱していないのに、自由度だけで χ² を下げる) を外すためのもので、範囲外の検査ではない: 正しい解でも
+        軽元素の Uiso は −0.35 まで外れ、無秩序な水を自由に精密化すると 3 まで上がる (実測)。発散は 10²–10¹² になる。
+        ``admissibility=True`` で経路から外し、False でも発散した側が選ばれたら警告する。
     """
 
     anchor_confidence_min: float = 0.5
@@ -103,10 +107,11 @@ class AnchorConfig:
     min_weight_fraction: float = 0.01
     significance_sigma: float = 3.0
     require_frame_validity: bool = False
+    max_abs_uiso: float = 10.0
 
     def __post_init__(self) -> None:
         for name in ("min_crystallite_size_nm", "max_cell_drift", "min_weight_fraction",
-                     "significance_sigma"):
+                     "significance_sigma", "max_abs_uiso"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"AnchorConfig.{name} は数値である必要があります: {value!r}")
@@ -196,7 +201,7 @@ class Anchor:
     :param phase_n_params: そのうち相ごとの数 (相分率を除く)。
     :param phase_n_clamped: 上下限で止まって変数から外れた、相ごとの数。
     :param atom_occupancy: 段階 B の占有率 (#193)。以下 ``atom_*`` / ``clamped_atom_params`` は
-        `FrameRietveldResult` の同名フィールドへの貫通 (意味は同じ)。
+        `FrameRietveldResult` の同名フィールドへの貫通 (意味は同じ)。``validity_failures`` (#210) も同じ。
     """
 
     frame_index: int
@@ -229,6 +234,7 @@ class Anchor:
     atom_uiso: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     atom_uiso_esd: Mapping[str, Mapping[str, float | None]] = field(default_factory=dict)
     clamped_atom_params: tuple[str, ...] | None = None
+    validity_failures: tuple[str, ...] = ()
 
     @property
     def phase_names(self) -> tuple[str, ...]:

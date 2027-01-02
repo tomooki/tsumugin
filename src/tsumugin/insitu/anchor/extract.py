@@ -16,7 +16,7 @@ from ...autorietveld.model import AutoRietveldResult, PhaseSpec, coerce_cell_esd
 from ...autorietveld.stagepolicy import accepted_n_params
 from ...gpxstore import child_context, gpx_context
 from ..model import Cell, ChargeConstraintConfig, FrameSpec
-from ..engine import _artifact_of, _atom_params_of, _exports_of
+from ..engine import _artifact_of, _atom_params_of, _exports_of, _validity_failures_of
 from .admissibility import crystallite_sizes_nm
 from .model import Anchor, AnchorConfig
 
@@ -154,6 +154,7 @@ def _refine_anchor(
         frame_index=i, axis_value=frame.axis_value, phase_specs=tuple(specs),
         refined_cells=cells, rwp=float(res.final_rwp), gof=float(res.final_gof),
         phase_fractions=fracs, confidence=float(confidence), validity_passed=res.validity.passed,
+        validity_failures=_validity_failures_of(res),
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res), fallback=fallback,
         phase_n_params=dict(getattr(res, "phase_n_params", {})),
         phase_n_clamped=dict(getattr(res, "phase_n_clamped", {})),

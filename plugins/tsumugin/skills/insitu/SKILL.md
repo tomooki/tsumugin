@@ -451,13 +451,18 @@ Rwp 改善 ∧ 妥当性) を満たせば自動追加**する。`elements` を�
 | `min_crystallite_size_nm` | 5.0 | 全相の結晶子サイズ ≥ 5 nm (`fixed_crystallite_size_nm` で固定した相は判定しない)。TOPAS の既定の段列はサイズを解かないので、ピーク幅を全部サイズとみなした**下限**で判定する (`frames[].crystallite_size_nm` もその値 — 結晶子サイズとして引用しない)。真の 5 nm 未満のナノ相も落ちるので、その系は下限を下げ根拠を報告に書く |
 | `max_cell_drift` | 0.05 | 格子長 a,b,c が軸ごとに区間を挟むアンカーの値の範囲 ±5% に入る (**分率**で書く) |
 | `min_weight_fraction` / `significance_sigma` | 0.01 / 3.0 | 区間の争点の相 (両アンカーに共通でない相) が > 1 wt% かつ > 3·esd。`min_weight_fraction` は **wt% 基準 (Scale ではない)** で**分率**で書く (0.01 = 1 wt%) |
-| `require_frame_validity` | false | `validity_passed` も課す (#210) |
+| `max_abs_uiso` | 10.0 | 原子の \|Uiso\| ≤ 10 Å² (全相)。**発散した ADP** (散乱しなくなった相が自由度だけで χ² を下げる) を外す。少し範囲を外れただけの Uiso は落とさない (#210) |
+| `require_frame_validity` | false | `validity_passed` も課す (#210)。格子を CIF 値と比べる検査を含むので、格子が動く operando では使わない |
 
 - 不採用の理由は `crossovers[].rejected` (`{frame, direction, reasons}`; `size:<相>=…` / `cell_drift:<相>.a=…` /
-  `insignificant:<相>=…` / `validity_failed`)。`crossovers[].admissibility` = `"kept"` / `"unconverged"`。
+  `insignificant:<相>=…` / `uiso_diverged:<相>.<原子>=…` / `validity_failed`)。`crossovers[].admissibility` = `"kept"` / `"unconverged"`。
 - **`frames[i].inadmissible` が空でないフレームは「収束せず」** (採用経路で条件を満たさない fit; アンカー
   フレーム自身も検める)。そのフレームの相集合・相分率を結論に使わない — `parametric_fit` の転移推定
   (`fraction_series` / `cell_series`) はこのフレームを除く。連続して出るなら相集合/アンカーを見直す。
+- **OFF のままでも、候補ごとに落ちた妥当性検査が `crossovers[].validity_failures` に残る** (`{frame, direction,
+  adopted, phases, failed}`; 採られなかった側も。フレームには `frames[].validity_failures`)。`adopted: true` の行に
+  `uiso_…` が並んだら、その相集合を結論にする前に中身を見る。`warnings` に「Uiso が発散した側 … が勝っています」が
+  出たら (#210)、`admissibility: true` で回し直すか相集合を見直す — bic の大差は根拠にならない。
 - admissibility は経路の**選択と印**だけを変え、fit そのものは変えない。真の相でも発散した fit (サイズが
   1 nm クランプ・mustrain 負) は非許容になる — 対処は閾値でなくレシピ/出発値。
 

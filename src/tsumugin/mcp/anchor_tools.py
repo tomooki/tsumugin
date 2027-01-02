@@ -151,6 +151,11 @@ def _anchor_summary(ledger) -> tuple[list[dict], list[dict]]:
                     for d in p.get("delta_bic", ())
                 ],
                 "equalized": [dict(e_) for e_ in p.get("equalized", ())],
+                # #210: 候補 (前方・後方) ごとに落ちた妥当性検査。採られなかった側も並ぶ。
+                "validity_failures": [
+                    {**r, "phases": list(r["phases"]), "failed": list(r["failed"])}
+                    for r in p.get("validity_failures", ())
+                ],
                 # #290 相ごとの admissibility ("" 未適用 = 既定 OFF / kept / unconverged)・
                 # 非許容だった候補フレームと理由 (採られなかった側を含む)・「収束せず」のフレーム。
                 "admissibility": str(p.get("admissibility", "")),
@@ -208,10 +213,12 @@ def anchored_sequential(
         結晶子サイズ ≥ ``min_crystallite_size_nm`` (既定 5 nm)・格子長が軸ごとに区間を挟むアンカーの
         値の範囲 ±``max_cell_drift`` (既定 0.05)・争点の相 (両アンカーに共通でない相) の重量分率 >
         ``min_weight_fraction`` (既定 0.01; **wt% 基準 = phase_weight_fractions、Scale ではない**) かつ
-        > ``significance_sigma``·esd (既定 3) を検める (``require_frame_validity`` で validity も, #210)。
+        > ``significance_sigma``·esd (既定 3)・原子の |Uiso| ≤ ``max_abs_uiso`` (既定 10 Å²; 発散だけを外す,
+        #210) を検める (``require_frame_validity`` で validity も)。
         非許容な経路は許容な経路がある限り勝たず、理由は ``crossovers[].rejected``、採用経路で条件を
         満たさないフレームは ``frames[].inadmissible`` (非空 = 「収束せず」) と
-        ``crossovers[].unconverged_frames`` に出る。
+        ``crossovers[].unconverged_frames`` に出る。OFF でも、候補ごとに落ちた妥当性検査は
+        ``crossovers[].validity_failures`` に残り、Uiso の発散した側が選ばれたら ``warnings`` に出る (#210)。
         ``max_workers`` (int, 既定 1) で互いに独立な精密化 (アンカーの確定・区間の前方/後方パス) を並列に
         回す (#249) — **TOPAS の runner だけ** (結果は逐次とビット同一)。GSAS-II では逐次で回り ``warnings``
         に 1 行出る。未知キーは error dict。None は全既定 (`AnchorConfig.from_dict`)
