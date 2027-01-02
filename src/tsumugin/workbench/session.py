@@ -109,6 +109,7 @@ _ACTOR_BY_KIND: dict[str, str] = {
     "refine_failed": "CORE ①",
     "m7_stage": "CORE ①",
     "m7_stage_error": "GUARD",
+    "m7_stage_cell_hold": "GUARD",
     # 安定自動 Rietveld の診断ゲート (WS-1)。いずれも「段が黙って壊れている/効いていない」を
     # 可視化するガードレール由来なので GUARD 扱いにする (CORE ① の通常進行と色を分ける)。
     "m7_stage_unconverged": "GUARD",
@@ -331,6 +332,9 @@ def _text_for_kind(kind: str, payload: dict[str, Any], *, mode_from: str = "") -
         # 追えなくて詰まった (段が黙って revert された理由が GUI から見えない)。
         reason = payload.get("error")
         return f"stage {payload.get('stage')} error" + (f": {reason}" if reason else "")
+    if kind == "m7_stage_cell_hold":
+        held = ", ".join(str(p) for p in payload.get("phases") or ())
+        return f"stage {payload.get('stage')}: cell diverged → retry with cell held ({held})"
     if kind == "m7_stage_unconverged":
         # 未収束は Rwp に現れない (改善していても収束していないことがある) ので、
         # 判断材料 (max shft/sig と使った追加サイクル数) をそのまま文面に出す。

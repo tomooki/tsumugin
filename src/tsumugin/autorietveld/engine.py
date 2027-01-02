@@ -103,8 +103,11 @@ from .constraint_groups import (
 from ..errors import InvalidPhaseSpecError
 from .stagepolicy import (
     StageMetrics,
+    cell_failure_phase,
     check_freeze_threshold,
     decide_stage,
+    failed_stage_warnings,
+    next_cell_hold,
     revert_reason,
     reverted_after_clamp,
     should_refine_cell,
@@ -705,6 +708,31 @@ def _restart_stopped_cells(
     if released:
         _release_frozen(gpx, released)
     return released, names
+
+
+#: それだけでは「格子のほかに解放するもの」にならない段フラグ (`_cell_hold_after_failure`)。
+_NOT_A_RELEASE = frozenset({"cell", "cell_phases", "freeze_others", "scale"})
+
+
+def _cell_hold_after_failure(
+    g2phases, g2hists, stage, free: "Sequence[int]", tried: "Sequence[frozenset[int]]",
+    failed: "Sequence[int]",
+) -> "frozenset[int] | None":
+    """格子の発散で失敗した段をやり直すときに格子を止める相 (`stagepolicy.next_cell_hold`, #190)。
+
+    `StabilityOptions.bound_cell` では防げない: 箱は精密化の**後**に値を丸めるだけで、発散は計算の途中で
+    起きる (実測: ±1% でも同じ段が同じ失敗をする)。相分率が読めなければ相の並び順で試す。
+    """
+    try:
+        fractions = _phase_fraction_map(g2phases, g2hists)
+    except Exception:  # noqa: BLE001 — 順番を決めるだけなので、読めなくても続ける
+        fractions = {}
+    by_id = {ph.id: fractions.get(ph.name, 0.0) for ph in g2phases}
+    return next_cell_hold(
+        sorted(free, key=lambda p: (by_id.get(p, 0.0), p)), tried, failed,
+        others_released=any(v is not False and k not in _NOT_A_RELEASE
+                            for k, v in stage.flags.items()),
+    )
 
 
 def _record_cell_restart(
@@ -3662,6 +3690,13 @@ def run_auto_rietveld(
         # 相 id → 格子が箱の端で止まった段の直前の格子 (`_restart_stopped_cells` の開始点)。
         cells_before_stop: dict[int, list[float]] = {}
 
+        # 格子の発散で失敗した段のやり直し (#190): いま格子を止めている相・試した組・最初の失敗。
+        cell_hold: frozenset[int] = frozenset()
+        holds_tried: list[frozenset[int]] = []
+        first_failure: tuple[str | None, str | None] | None = None
+        # 相 id → 格子を止めたまま受理された段 (後の段が格子ごと受理されたら外す)。
+        cells_held: dict[int, str] = {}
+
         pending = list(stages)
         restart_cells = True
         while pending:
@@ -3705,11 +3740,18 @@ def run_auto_rietveld(
             inf_cause: str | None = None
             # 段の例外の要約 (note に載せる — ledger にしか無いと ② の出力から理由が読めない)。
             error_note: str | None = None
+            free_cells: list[int] = []
+            # 格子の発散で失敗したか (None = 違う)。中身は発散したと分かっている相 id。
+            cell_failure: list[int] | None = None
             try:
                 auto_frozen = _apply_stage(
                     gpx, g2hists, g2phases, phase_infos, atom_flag_maps, radiations, stage,
                     fixed_profile, auto_freeze_minor_cells,
                 )
+                free_cells = [ph.id for ph in g2phases if ph.data["General"]["Cell"][0]]
+                for ph in g2phases:
+                    if ph.id in cell_hold:
+                        ph.set_refinements({"Cell": False})
                 if may_restart:
                     freed_cells, cells_restarted = _restart_stopped_cells(
                         gpx, g2phases, stage, clamped_vars, cells_before_stop
@@ -3812,6 +3854,7 @@ def run_auto_rietveld(
                 # 短絡評価の順序 (格子 → プロファイル) は従来の ``or`` と同じに保つ。
                 if not _cells_physical(g2phases):
                     inf_cause = "gate:cell"
+                    cell_failure = [ph.id for ph in g2phases if not _cells_physical([ph])]
                 elif not _profiles_physical(g2hists, radiations, histograms).passed:
                     inf_cause = "gate:profile"
                 elif clamps.unresolved:
@@ -3823,6 +3866,10 @@ def run_auto_rietveld(
             except Exception as exc:  # 精密化失敗 → inf 変換 (REQ-403)
                 inf_cause = "error"
                 error_note = f"error={type(exc).__name__}: {str(exc)[:160]}"
+                if isinstance(exc, RefinementFailedError):
+                    diverged, which = cell_failure_phase(str(exc))
+                    if diverged:
+                        cell_failure = [] if which is None else [which]
                 rwp, gof, nvar, converged = float("inf"), float("inf"), 0, False
                 rwp_penalized = None
                 # 失敗した精密化の penalty は**測れていない**。前段の値を残すと「この段の試行で
@@ -3911,6 +3958,39 @@ def run_auto_rietveld(
                     pending.insert(0, stage)
                     restart_cells = False
                     continue
+                # 【格子の発散で失敗した段 (#190)】: 発散した相の格子だけを止めて同じ段をやり直す。段を
+                #   丸ごと捨てると、その段が解放した他の相の格子・プロファイル・座標まで失う
+                #   (実測 CaTeO3 frame030 + 量がほぼ 0 の delta: 最終 Rwp 33.2% → 12.2%)。
+                hold = (
+                    _cell_hold_after_failure(
+                        g2phases, g2hists, stage, free_cells, holds_tried, cell_failure or ()
+                    )
+                    if cell_failure is not None or cell_hold
+                    else None
+                )
+                if hold is not None:
+                    if first_failure is None:
+                        first_failure = (inf_cause, error_note)
+                    ledger.append(
+                        "m7_stage_cell_hold",
+                        {
+                            "stage": stage.label,
+                            "phases": [ph.name for ph in g2phases if ph.id in hold],
+                            "revert_reason": inf_cause or decision.reason,
+                            "error": error_note,
+                            "trial_rwp": finite_or_none(trial_rwp),
+                            "note": "格子の発散で失敗した段を、これらの相の格子を止めてやり直す",
+                        },
+                    )
+                    _record_clamps(ledger, stage.label, True, clamps)
+                    cell_hold = hold
+                    holds_tried.append(hold)
+                    pending.insert(0, stage)
+                    restart_cells = may_restart
+                    continue
+                if first_failure is not None:
+                    # どの組でも通らなかった: 最後の試行ではなく、最初の失敗を段の理由として残す。
+                    inf_cause, error_note = first_failure
             else:
                 prev_rwp, prev_gof, prev_nvar = rwp, gof, nvar
                 prev_penalized, prev_penalty = rwp_penalized, last_penalty
@@ -4073,6 +4153,19 @@ def run_auto_rietveld(
                 _record_cell_restart(ledger, stage.label, False, cells_restarted, freed_cells)
             if not may_restart:
                 note_extras.append("cell_restart_reverted")
+            if first_failure is not None:
+                if reverted:
+                    note_extras.append("cell_hold_reverted")
+                else:
+                    held_names = [ph.name for ph in g2phases if ph.id in cell_hold]
+                    note_extras.append(f"cell_held={','.join(held_names)}")
+            if not reverted:
+                for pid in free_cells:
+                    if pid in cell_hold:
+                        cells_held[pid] = stage.label
+                    else:
+                        cells_held.pop(pid, None)
+            cell_hold, holds_tried, first_failure = frozenset(), [], None
             if not reverted:
                 # 解いた Size・格子は精密化された。もう一度止まったものは下で足し直す。
                 pinned_sizes -= released
@@ -4177,6 +4270,13 @@ def run_auto_rietveld(
                 {"stage": stage_results[at].label, "reverted_stages": labels},
             )
 
+        held_cell_warnings = tuple(
+            f"相 {ph.name!r} の格子は段 {cells_held[ph.id]!r} で発散したため、その段の直前の値で固定した"
+            "まま (以後の段でも精密化されていない)。この相の格子を結果として報告しない [参考]"
+            for ph in g2phases
+            if ph.id in cells_held
+        )
+
         # --- 決まらなかったパラメータの報告 (+ opt-in の最終研磨) ---
         # 【なぜ最終なのか】: ここで残っている ``esd >= |値|`` は「まだ決まっていない」ではなく
         #   **「このデータ・このモデルでは決まらない」**という所見である。段の途中の同じ値は
@@ -4266,7 +4366,8 @@ def run_auto_rietveld(
             passed=validity.passed and prof_report.passed,
             checks=validity.checks + prof_report.checks,
             warnings=validity.warnings + prof_report.warnings + mustrain_warnings
-            + clamp_warnings + pre_warnings,
+            + clamp_warnings + failed_stage_warnings(stage_results) + held_cell_warnings
+            + pre_warnings,
         )
         hist_profile = tuple({k: v for k, (v, _) in d.items()} for d in prof_full)
         # 解放フラグは捨てない (esd の有無とは別の問いに答える — model.py の宣言を参照)。

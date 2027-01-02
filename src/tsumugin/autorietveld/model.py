@@ -1648,3 +1648,14 @@ class AutoRietveldResult:
     #   相のもの。上の ``phase_n_params`` には入らない)。止まった値もデータが選んだものなので、相を足した
     #   罰に数える — 数えないと、余分な相ほど変数が端で止まりやすい分だけ採られやすくなる。
     phase_n_clamped: Mapping[str, int] = field(default_factory=dict)
+
+    @property
+    def failed_stages(self) -> tuple[str, ...]:
+        """計算が成り立たずに revert された段のラベル (#190)。「改善しなかった」段は含まない。
+
+        これらの段が解放したパラメータは結果に入っていないので、件数の違う結果どうしの Rwp は
+        「同じ手順を最後まで回した」比較ではない。
+        """
+        from .stagepolicy import failed_stages
+
+        return tuple(s.label for s in failed_stages(self.stage_results))

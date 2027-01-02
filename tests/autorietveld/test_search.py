@@ -765,3 +765,24 @@ def test_run_recipe_search_raises_a_phase_spec_error_instead_of_failing_every_ca
 
     with pytest.raises(InvalidPhaseSpecError, match="Ox"):
         run_recipe_search([_H], [_P], runner=runner, names=("default", "serious"))
+
+
+def test_failed_stages_reach_the_table_and_warn_for_the_selected_candidate():
+    """#190: 段が失敗して打ち切られた候補どうしを、手順の比較として読ませない (順位は変えない)。"""
+    broken = dataclasses.replace(
+        _result(10.0),
+        stage_results=(
+            *_result(10.0).stage_results,
+            dataclasses.replace(_stage("S2 coords", rwp=10.0, n_params=30, converged=True, reverted=True),
+                    revert_reason="error"),
+            dataclasses.replace(_stage("S3 uiso", rwp=10.0, n_params=30, converged=True, reverted=True),
+                    revert_reason="worse"),
+        ),
+    )
+    summary = summarize_search(_outcomes(("broken", broken), ("clean", _result(12.0))))
+    assert summary.selected.candidate.name == "broken"
+    rows = summary.to_dict()["candidates"]
+    assert [r["failed_stages"] for r in rows] == [["S2 coords"], []]
+    assert any("broken" in w and "S2 coords" in w for w in summary.warnings)
+    clean = summarize_search(_outcomes(("clean", _result(9.0)), ("broken", broken)))
+    assert not any("失敗して revert" in w for w in clean.warnings)

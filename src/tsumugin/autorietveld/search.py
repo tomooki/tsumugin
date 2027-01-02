@@ -361,6 +361,9 @@ class CandidateOutcome:
             "tier": tier,
             "tier_label": TIER_LABELS[tier],
             "error": self.error,
+            # 計算が成り立たずに revert された段 (#190)。残っている候補の Rwp は、その段の解放が
+            #   抜けた fit の値なので、件数の違う候補どうしを「同じ手順の比較」と読まない。
+            "failed_stages": list(self.result.failed_stages) if self.result else [],
             # 【負けた候補の成果物へのハンドル】: 採用 fit の ``gpx_path`` だけでは、保存の目的
             #   (負けた手順がどんな解だったかを開く/MEM に掛ける) に ③ が届かない。"" = 未保存。
             "gpx_path": (self.result.gpx_path or "") if self.result else "",
@@ -623,10 +626,11 @@ def summarize_search(
 ) -> RecipeSearchResult:
     """候補結果から順位・選択・警告を組み立てる (純関数, GSAS 非依存)。
 
-    警告は 5 種:
+    警告は 6 種:
 
     - **実行失敗** — 何が落ちたかを黙らせない
     - **収束フォールバック** — 全候補が未収束だったので信頼度が低い
+    - **失敗した段** — 採用した候補に、計算が成り立たず捨てられた段がある (順位は変えない, #190)
     - **妥当性 fail** — 採用した候補が物理妥当性ゲートを通っていない (降格しても残る所見)
     - **観測集合の相違** — 候補表の Rwp 列を素直に比べてはいけないという事実
     - **順序依存** (REQ-SAR-501) — 最良と次点が僅差なのに格子/相分率が有意に違う
@@ -686,6 +690,13 @@ def summarize_search(
         warnings.append(
             f"採用候補 {selected.candidate.name!r} は物理妥当性ゲートに合格していません "
             "(降格したうえで最良だったため採用。所見として扱うこと)"
+        )
+    failed = selected.result.failed_stages  # type: ignore[union-attr]
+    if failed:
+        warnings.append(
+            f"採用候補 {selected.candidate.name!r} は {len(failed)} 段が失敗して revert されています "
+            f"({', '.join(failed)}) — それらの段の解放は結果に入っていません "
+            "(候補ごとの失敗段は candidates[].failed_stages)"
         )
     # 【観測集合が違う候補があることを隠さない】: 適応層 (S2) はデータレンジを変えうるので、
     #   その候補の Rwp/BIC は他候補と**同じ観測集合の上に無い**。順位付けでは別扱いにして

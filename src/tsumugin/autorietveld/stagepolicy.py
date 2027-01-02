@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import math
 import numbers
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -29,13 +30,18 @@ if TYPE_CHECKING:
     from .model import AutoRietveldResult, StageResult
 
 __all__ = [
+    "FAILED_STAGE_REASONS",
     "REVERT_CAUSES",
     "StageDecision",
     "StageMetrics",
     "accepted_n_params",
     "accepted_stage",
+    "cell_failure_phase",
     "check_freeze_threshold",
     "decide_stage",
+    "failed_stage_warnings",
+    "failed_stages",
+    "next_cell_hold",
     "reverted_after_clamp",
     "revert_reason",
     "should_refine_cell",
@@ -49,6 +55,15 @@ DEFAULT_WORSEN_EPS = 1e-6
 #: ``gate:profile`` = プロファイルの非物理化 / ``gate:size_clamp`` = GSAS が書き戻しで丸めた
 #: Size を置き直して回し直しても丸めが残った (記録 Rwp の状態を保存できない)。
 REVERT_CAUSES = frozenset({"error", "gate:cell", "gate:profile", "gate:size_clamp"})
+
+
+#: 「改善しなかった」ではなく**計算が成り立たなかった**段の revert 理由 (#190)。``worse`` と
+#: ``unconverged`` は解放を試した結果なので含めない。
+FAILED_STAGE_REASONS = REVERT_CAUSES | {"non_finite"}
+
+#: GSAS-II が格子の発散で返す失敗文。``metric tensor`` は逆格子計量の対角が負/NaN、``arccos`` は計量から
+#: 角度を戻せない (``GSASIIlattice.acosd``)。後者は相を名指さない。
+_CELL_FAILURE = re.compile(r"metric tensor(?: for phase #(\d+))?|\barccos\b")
 
 
 @dataclass(frozen=True)
@@ -152,6 +167,72 @@ def revert_reason(decision: StageDecision, *, cause: "str | None") -> "str | Non
     if cause is not None:
         return cause
     return decision.reason
+
+
+def failed_stages(stage_results: "Sequence[StageResult]") -> "tuple[StageResult, ...]":
+    """計算が成り立たずに revert された段 (`FAILED_STAGE_REASONS`)。「悪化した」段は含まない (#190)。"""
+    return tuple(s for s in stage_results if s.revert_reason in FAILED_STAGE_REASONS)
+
+
+def failed_stage_warnings(stage_results: "Sequence[StageResult]") -> "tuple[str, ...]":
+    """失敗で revert した段の警告 (#190 / #292, 両エンジン共通)。
+
+    失敗は不変条件どおり rwp=inf → revert に縮退するので、最終 Rwp からは「その段を入れたが
+    効かなかった」としか見えない。系列・③ が見る ``validity.warnings`` に理由ごと載せる。
+    """
+    return tuple(
+        f"段 '{s.label}' は失敗 ({s.revert_reason}) したため revert しました (この段の解放は結果に"
+        "入っていません。error = バックエンドの失敗か段の組み立ての誤り・non_finite = Rwp が有限でない・"
+        f"gate:* = 物理的でない状態): {s.note}"
+        for s in failed_stages(stage_results)
+    )
+
+
+def cell_failure_phase(message: str) -> "tuple[bool, int | None]":
+    """失敗文が格子の発散か、どの相か (相 id) を読む (#190)。
+
+    :returns: ``(格子の発散か, 相 id)``。相を名指さない文は ``(True, None)``
+    """
+    found = _CELL_FAILURE.search(message)
+    if found is None:
+        return False, None
+    return True, None if found[1] is None else int(found[1])
+
+
+def next_cell_hold(
+    free: "Sequence[int]",
+    tried: "Sequence[Collection[int]]",
+    failed: "Collection[int]",
+    *,
+    others_released: bool,
+) -> "frozenset[int] | None":
+    """格子の発散で失敗した段を、**どの相の格子を止めて**やり直すかを決める (#190)。
+
+    発散は多くの場合 1 つの相 (量がほぼ 0 の相など) で起きる。全相の格子を止めると、決まるはずの
+    主相の格子まで失うので、少ない相から順に試す。
+
+    1. 名指された相があれば、いま止めている組にその相を足す
+    2. 1 相ずつ ``free`` の順 (呼び手が相分率の小さい順に並べる)
+    3. 全相
+
+    :param free: この段で格子が自由な相の id
+    :param tried: すでに試した組 (最後が直前の試行)
+    :param failed: 直前の試行で発散したと分かっている相の id
+    :param others_released: 段が格子のほかにも何かを解放するか。偽なら全相を止める組は出さない
+        (その段ですることが無くなる)
+    :returns: 次に止める組。試すものが無ければ ``None``
+    """
+    done = {frozenset(t) for t in tried}
+    options: list[frozenset[int]] = []
+    named = frozenset(failed) & frozenset(free)
+    if named:
+        options.append(frozenset(tried[-1] if tried else ()) | named)
+    options.extend(frozenset({p}) for p in free)
+    options.append(frozenset(free))
+    for hold in options:
+        if hold and hold not in done and (others_released or hold != frozenset(free)):
+            return hold
+    return None
 
 
 def reverted_after_clamp(
