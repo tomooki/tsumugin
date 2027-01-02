@@ -134,6 +134,18 @@ def test_convergence_differences_on_noisy_data_are_not_residual_regions():
     assert diff.same_basin is True and diff.regions == () and "実質同じ" in diff.residual_note
 
 
+def test_small_share_of_a_large_chi2_is_still_a_difference():
+    """χ² の大きいデータでは、ΔBIC で決着する差でも χ² の 0.1 % に満たない。「実質同じ」と言わない。"""
+    y = _observed(_phase("A", 4.0)) * (1 + 0.5 * np.sin(40 * GRID))  # 仮説に合わない系統誤差
+    one = _fit(y, [_phase("A", 4.0)])[0]
+    other = dataclasses.replace(one, id="hyp-0009", phases=(
+        one.phases[0].with_updates(scale=1.0008 * one.phases[0].scale),))
+    diff = _diff(y, one, other)
+    assert diff.regions and diff.residual_note is None
+    gap = sum(r.difference for r in diff.regions) / diff.covered
+    assert 10 < gap < 1e-3 * one.metrics.chi2
+
+
 def test_recalculation_error_larger_than_the_gap_is_not_shown_as_a_gap():
     y = np.random.default_rng(0).poisson(_observed(_phase("A", 4.0), _phase("B", 5.3))).astype(float)
     good = _fit(y, [_phase("A", 4.0), _phase("B", 5.3)])[0]
@@ -223,6 +235,13 @@ def test_engine_without_a_scale_floor_does_not_claim_a_phase_survived():
     rows = _diff(y, a, dataclasses.replace(a, id="hyp-0001"), backend=NoFloor()).to_dict()
     vanished = {r["phase_ref"]: r["a"]["vanished"] for r in rows["phases"]["common"]}
     assert vanished == {"A": None, "B": True}
+    # 0 ではないが極端に小さいスケールでは、消えたかどうか分からない
+    x, z = (
+        dataclasses.replace(good, id=i, phases=(*good.phases, _phase("B", 5.3, scale)))
+        for i, scale in (("hyp-0000", 1e-9), ("hyp-0001", 1e-12))
+    )
+    diff = _diff(y, x, z, backend=NoFloor())
+    assert diff.same_basin is None and "極端に小さ" in diff.basin_note
 
 
 def test_failed_hypothesis_gets_no_winner_no_deltas():

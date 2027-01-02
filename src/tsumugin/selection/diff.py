@@ -27,8 +27,12 @@ _MAX_REGIONS = 8
 # 背景の高いデータでは Rwp の全体が 1 % に満たないので、χ² でも見る (雑音の水準より良い一致は求めない)
 _RWP_TOLERANCE = 0.5  # ポイント
 _CHI2_TOLERANCE = 0.05
-# 2 仮説の χ² の差 (点ごとの絶対値の和) が χ² のこの割合以下なら、収束の仕方の違いとみなす
+# 2 仮説の χ² の差 (点ごとの絶対値の和) がどちらの値も超えなければ、収束の仕方の違いとみなす。割合だけで
+# 見ると、χ² の大きいデータで弱い相の寄与が「差なし」に埋もれる
 _SAME_PATTERN = 1e-3
+_SAME_PATTERN_CHI2 = 10.0  # 僅差とみなす ΔBIC と同じ
+# 下限を公開しないエンジンで、他の相に比べてスケールがこれより小さい相は、消えているかもしれない
+_DOUBTFUL_SCALE = 1e-6
 # 同じ解とみなす幅。格子 0.1 % のずれは線幅より小さい
 _SAME_LENGTH = 1e-3
 _SAME_ANGLE_DEG = 0.1
@@ -302,6 +306,17 @@ def _basin(
         return None, "同じ名前の相の構造 (CIF) が違うため、同じ解かどうかは比べられません。"
     if any(p.vanished_a or p.vanished_b for p in common):
         return None, "スケールが 0 まで下がった相があるため、同じ解かどうかは比べられません。"
+    for side, h in (("a", a), ("b", b)):
+        largest = max(p.scale for p in h.phases)
+        if any(
+            getattr(p, f"vanished_{side}") is None
+            and getattr(p, side).scale < _DOUBTFUL_SCALE * largest
+            for p in common
+        ):
+            return None, (
+                f"{h.id} にスケールが極端に小さく、消えたかどうか分からない相があるため、"
+                "同じ解かどうかは比べられません。"
+            )
     if any(not math.isfinite(p.a.lattice.volume() + p.b.lattice.volume()) for p in common):
         return None, "格子の角度が分からない相があるため、同じ解かどうかは比べられません。"
     ratios = [p.b.scale / p.a.scale for p in common]
@@ -346,7 +361,8 @@ def _residual(
     chi_a, chi_b = (weights * (y - calc) ** 2 for calc in calculated)
     gap = float(np.abs(chi_b - chi_a).sum())
     fits = (float(chi_a.sum()), float(chi_b.sum()))
-    if gap <= max(1e-9 * float(np.sum(weights * y**2)), _SAME_PATTERN * min(fits)):
+    same = min(_SAME_PATTERN_CHI2, _SAME_PATTERN * min(fits))
+    if gap <= max(1e-9 * float(np.sum(weights * y**2)), same):
         return (), None, "2 つの仮説の計算パターンは実質同じで、残差に意味のある差はありません。"
     missed = abs((fits[1] - fits[0]) - (b.metrics.chi2 - a.metrics.chi2))
     if missed > 0.1 * gap:
