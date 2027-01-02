@@ -26,7 +26,9 @@ Tsumugin is built around that problem:
 - **Evidence, not R-factors, decides between models.** Phase count is selected by BIC, because
   R<sub>wp</sub> decreases monotonically as you add phases and will always prefer the larger model.
 - **Physical validity is a gate, not a footnote.** Every refinement passes a validity check
-  (occupancies, ADPs, lattice collapse, bond distances) that can fail a fit with a good R<sub>wp</sub>.
+  (occupancies, ADPs, lattice, phase-fraction sum) that can fail a fit with a good R<sub>wp</sub>.
+  Atoms refined impossibly close together raise a warning, and bond lengths, bond-valence sums and
+  charge balance are checked before any structural value is marked publishable.
 - **Nothing is destroyed.** All state changes go to an append-only, hash-chained ledger; "undo" is
   a forward-appended revert, never a deletion.
 - **Proposals are separated from application.** The system proposes structure revisions, extra
