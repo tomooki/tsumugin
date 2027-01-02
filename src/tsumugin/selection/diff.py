@@ -161,6 +161,9 @@ def diff_hypotheses(
     :param background_terms: 精密化で相と一緒に合わせた背景の項数
     :param failed_ids: 記録の上では有限でも、失敗として扱う仮説の id (joint 検証だけが失敗したなど)
     """
+    if a.id == b.id:
+        # 別々の解析の仮説は番号が重なる。id で答えるので、どちらのことか区別できなくなる
+        raise ValueError(f"2 つの仮説の id が同じです: {a.id} (replace で別の id を付けてください)")
     evidence = evidence or BICBackend()
     failed = tuple(h.id for h in (a, b) if h.id in failed_ids or not _refined(h))
     scores = {
@@ -297,6 +300,8 @@ def _basin(
         return None, "同じ名前の相の構造 (CIF) が違うため、同じ解かどうかは比べられません。"
     if any(p.vanished_a or p.vanished_b for p in common):
         return None, "スケールが 0 まで下がった相があるため、同じ解かどうかは比べられません。"
+    if any(not math.isfinite(p.a.lattice.volume() + p.b.lattice.volume()) for p in common):
+        return None, "格子の角度が分からない相があるため、同じ解かどうかは比べられません。"
     ratios = [p.b.scale / p.a.scale for p in common]
     ma, mb = a.metrics, b.metrics
     same = (
@@ -373,17 +378,17 @@ def _recalculated(
 
     pattern = np.asarray(backend.simulate(h.phases, x), dtype=float)
     calc = pattern + solve(basis, y - pattern)
-    found = rwp(calc)
-    if _reproduced(found, h, weights, y):
-        return calc, found
+    if terms:
+        return calc, rwp(calc)
     # 背景を合わせない GSAS-II の精密化は、ヒストグラムのスケールも動かす。その値は仮説に残らないので、
-    # 全体のスケールを合わせ直す。エンジンが足す定数の背景は、スケールを 2 倍にした計算との差で分ける
+    # 全体のスケールを合わせ直したものと、記録の Rwp に近い方を採る。エンジンが足す定数の背景は、スケールを
+    # 2 倍にした計算との差で分ける
     doubled = [p.with_updates(scale=2.0 * p.scale) for p in h.phases]
     peaks = np.asarray(backend.simulate(doubled, x), dtype=float) - pattern
     fixed = pattern - peaks
-    rescaled = fixed + solve(np.column_stack([peaks, basis]), y - fixed)
-    again = rwp(rescaled)
-    return (rescaled, again) if _reproduced(again, h, weights, y) else (calc, found)
+    rescaled = fixed + solve(peaks[:, None], y - fixed)
+    best = min((calc, rescaled), key=lambda c: abs(rwp(c) - h.metrics.rwp))
+    return best, rwp(best)
 
 
 def _regions(

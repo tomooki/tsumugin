@@ -108,6 +108,23 @@ def test_solutions_that_met_are_one_basin_and_leave_no_region():
     assert diff.same_basin is None and "CIF" in diff.basin_note
 
 
+def test_two_analyses_with_the_same_id_are_refused():
+    y = _observed(_phase("A", 4.0))
+    good, wrong = _fit(y, [_phase("A", 4.0)])[0], _fit(y, [_phase("B", 4.4)])[0]
+    with pytest.raises(ValueError, match="hyp-0000"):
+        _diff(y, good, wrong)
+
+
+def test_slightly_drifted_histogram_scale_does_not_make_regions():
+    """背景を合わせない経路では、記録の Rwp に近い方 (スケールを合わせ直した計算) を使う。"""
+    y = _observed(_phase("A", 4.0), _phase("B", 5.3, 0.3), background=False)
+    good = _fit(y, [_phase("A", 4.0)], terms=0)[0]
+    drifted = dataclasses.replace(good, id="hyp-0009", phases=(
+        good.phases[0].with_updates(scale=1.01 * good.phases[0].scale),))
+    diff = _diff(y, good, drifted, terms=0)
+    assert diff.residual_note is None and diff.regions == ()
+
+
 def test_repeated_names_are_paired_by_structure_first():
     y = _observed(_phase("A", 4.0))
     good = _fit(y, [_phase("A", 4.0)])[0]
@@ -268,6 +285,11 @@ def test_tool_carries_the_warnings_about_either_hypothesis():
         session, search_result=dataclasses.replace(session.search_result, warnings=notes)
     )
     assert diff_tool(session, "hyp-0000", "hyp-0001")["warnings"] == [notes[0], notes[2]]
+    # エンジンの警告 (特殊位置の吸着など) は別の欄にある
+    session = dataclasses.replace(
+        session, search_result=dataclasses.replace(session.search_result, backend_warnings=("吸着",))
+    )
+    assert diff_tool(session, "hyp-0000", "hyp-0001")["warnings"] == [notes[0], notes[2], "吸着"]
 
 
 def test_tool_reports_the_cif_angles_topas_used():
@@ -290,9 +312,24 @@ def test_tool_reports_the_cif_angles_topas_used():
     class Topas(SimulatedBackend):
         name = "topas"
 
-    session = dataclasses.replace(
-        session, backend=Topas(), search_result=dataclasses.replace(result, hypotheses=hyps)
-    )
+    def with_hypotheses(found):
+        return dataclasses.replace(
+            session, backend=Topas(), search_result=dataclasses.replace(result, hypotheses=found)
+        )
+
+    # CIF を読めなければ、渡された 90 度を精密化の結果のように見せない
+    lost = {
+        k: dataclasses.replace(h, phases=(h.phases[0].with_updates(phase_ref="A", structure_ref="無い.cif"),))
+        for k, h in hyps.items()
+    }
+    out = diff_tool(with_hypotheses(lost), "hyp-0000", "hyp-0001")
+    row = out["phases"]["common"][0]
+    assert row["a"]["lattice"]["beta"] is None and row["a"]["volume"] is None
+    assert row["delta"]["volume_pct"] is None and out["basin"]["same_basin"] is None
+    assert any("CIF を読めない" in w for w in out["warnings"])
+    json.dumps(out, allow_nan=False)
+
+    session = with_hypotheses(hyps)
     cell = diff_tool(session, "hyp-0000", "hyp-0001")["phases"]["only_in_a"][0]["lattice"]
     assert [cell[k] for k in ("alpha", "beta", "gamma")] == [
         float(v) for v in tuple(_cif_cell(cif))[3:]

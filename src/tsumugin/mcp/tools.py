@@ -660,9 +660,12 @@ def diff_hypotheses(session: AnalysisSession, hypothesis_a: str, hypothesis_b: s
         return {"error": f"同じ仮説 {hypothesis_a} どうしは比べられません", "error_type": "ValueError"}
     pair = [result.hypotheses[hid] for hid in ids]
     always = 0
+    unknown_angles: set[str] = set()
     if getattr(session.backend, "name", "") == "topas":
         always = 1  # 指定が無くても定数の背景を常に合わせる
-        pair = [with_cif_angles(h) for h in pair]
+        read = [with_cif_angles(h) for h in pair]
+        pair = [h for h, _ in read]
+        unknown_angles = {ref for _, refs in read for ref in refs}
     response = _diff_hypotheses(
         *pair,
         backend=session.backend,
@@ -672,12 +675,18 @@ def diff_hypotheses(session: AnalysisSession, hypothesis_a: str, hypothesis_b: s
         evidence=session.evidence,
         failed_ids=[hid for hid in ids if _failed(hid, result, session.verification)],
     ).to_dict()
+    joint = session.verification
+    joint_warnings = () if joint is None else (*joint.warnings, *joint.backend_warnings)
     response["warnings"] = [
         w
-        for w in result.warnings
+        for w in (*result.warnings, *result.backend_warnings, *joint_warnings)
         if any(hid in w for hid in ids) or not any(hid in w for hid in result.hypotheses)
     ]
-    if session.verification is not None:
+    if unknown_angles:
+        response["warnings"].append(
+            f"相 {sorted(unknown_angles)} の CIF を読めないため、格子の角度と体積は分かりません。"
+        )
+    if joint is not None:
         response["warnings"].append(
             "joint 検証の結果ではなく、主パターンだけの精密化を比べています。"
         )

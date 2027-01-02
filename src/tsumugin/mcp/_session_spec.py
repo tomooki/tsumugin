@@ -260,23 +260,28 @@ def _angles_overridden_by_cif(phase: PhaseInstance) -> bool:
     return any(abs(g - float(c)) > 0.01 for g, c in zip(given, tuple(cell)[3:]))
 
 
-def with_cif_angles(hypothesis: Hypothesis) -> Hypothesis:
-    """CIF の角度で計算したのに、渡された角度のまま返すエンジン (TOPAS) の相の角度を揃える。"""
-    from ..autorietveld.cell_refine import _cif_cell
+def with_cif_angles(hypothesis: Hypothesis) -> tuple[Hypothesis, tuple[str, ...]]:
+    """CIF の角度で計算したのに、渡された角度のまま返すエンジン (TOPAS) の相の角度を揃える。
 
-    phases = []
+    CIF を読めない相は角度を NaN (応答では null) にし、その ``phase_ref`` を 2 つ目に返す。
+    """
+    from ..autorietveld.cif_normalize import read_structure_cif
+
+    phases, unknown = [], []
     for phase in hypothesis.phases:
         if phase.structure_ref is not None:
             try:
-                alpha, beta, gamma = (float(v) for v in tuple(_cif_cell(phase.structure_ref))[3:])
-            except Exception:  # CIF を読めないことはエンジンの側が報告する
-                pass
-            else:
-                phase = phase.with_updates(
-                    lattice=replace(phase.lattice, alpha=alpha, beta=beta, gamma=gamma)
-                )
+                cell = read_structure_cif(phase.structure_ref)
+                angles = (cell.alpha, cell.beta, cell.gamma)
+            except Exception:  # 読み手が投げる例外の型は CIF の壊れ方で違う
+                angles = (math.nan,) * 3
+                unknown.append(phase.phase_ref)
+            alpha, beta, gamma = angles
+            phase = phase.with_updates(
+                lattice=replace(phase.lattice, alpha=alpha, beta=beta, gamma=gamma)
+            )
         phases.append(phase)
-    return replace(hypothesis, phases=tuple(phases))
+    return replace(hypothesis, phases=tuple(phases)), tuple(unknown)
 
 
 def pattern_from_spec(
