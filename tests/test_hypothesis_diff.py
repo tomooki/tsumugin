@@ -68,8 +68,9 @@ def test_missing_phase_shows_up_where_its_peaks_are():
         assert region.chi2_a > region.chi2_b
         # 相の足りない a には、説明できていない強度が残る
         assert region.net_a > 0.1 and abs(region.net_b) < 0.01
-    gaps = [abs(r.chi2_b - r.chi2_a) for r in diff.regions]
+    gaps = [r.difference for r in diff.regions]
     assert gaps == sorted(gaps, reverse=True)
+    assert diff.covered > 0.9
     # 相の組が違うので、同じ解かどうかは答えない
     assert out["basin"]["same_basin"] is None and out["basin"]["note"]
     json.dumps(out, allow_nan=False)
@@ -116,6 +117,72 @@ def test_repeated_names_are_paired_by_structure_first():
     diff = _diff(y, a, b)
     assert [(p.a.structure_ref, p.b.structure_ref) for p in diff.common] == [("2.cif", "2.cif")]
     assert [p.structure_ref for p, _ in diff.only_a] == ["1.cif"]
+
+
+def test_same_lattice_variants_are_paired_by_the_closest_cell():
+    y = _observed(_phase("A", 4.0), _phase("A", 4.2))
+    x, z = _fit(y, [_phase("A", 4.0), _phase("A", 4.2)], [_phase("A", 4.2), _phase("A", 4.0)])
+    diff = _diff(y, x, z)
+    assert diff.same_basin is True
+    assert all(abs(p.a.lattice.a - p.b.lattice.a) < 1e-3 for p in diff.common)
+    alone = dataclasses.replace(z, phases=(_phase("A", 4.2),))
+    assert [round(p.lattice.a, 2) for p, _ in _diff(y, x, alone).only_a] == [4.0]
+
+
+def test_nearby_cell_that_misses_the_peaks_is_another_solution():
+    y = _observed(_phase("A", 4.0))
+    good = _fit(y, [_phase("A", 4.0)])[0]
+    near = dataclasses.replace(good, id="hyp-0009", phases=(
+        good.phases[0].with_updates(lattice=LatticeParams(4.035, 4.035, 4.035)),))
+    assert _diff(y, good, near).same_basin is False
+    # 格子が同じでも、片方だけ当てはまっていなければ別の解
+    stuck = dataclasses.replace(good, id="hyp-0009", metrics=dataclasses.replace(
+        good.metrics, chi2=good.metrics.chi2 + 5000.0, rwp=good.metrics.rwp + 20))
+    assert _diff(y, good, stuck).same_basin is False
+
+
+def test_common_scale_factor_does_not_split_a_basin():
+    """背景を合わせない GSAS-II では、全体の倍率が相の外 (ヒストグラム) へ逃げる。"""
+    y = _observed(_phase("A", 4.0), _phase("B", 5.3))
+    good = _fit(y, [_phase("A", 4.0), _phase("B", 5.3)])[0]
+
+    def scaled(*factors):
+        return dataclasses.replace(good, id="hyp-0009", phases=tuple(
+            p.with_updates(scale=p.scale * f) for p, f in zip(good.phases, factors)))
+
+    assert _diff(y, good, scaled(1.2, 1.2)).same_basin is True
+    assert _diff(y, good, scaled(1.0, 1.2)).same_basin is False
+
+
+def test_wrong_pattern_is_caught_under_a_high_background():
+    # Rwp の全体が 1 % に満たないので、Rwp の差だけでは見分けられない
+    y = _observed(_phase("A", 4.0)) + 2e5
+    good, other = _fit(y, [_phase("A", 4.0)], [_phase("B", 4.4)])
+    stale = dataclasses.replace(good, phases=(_phase("A", 4.2, 1000.0),))
+    diff = _diff(y, stale, other)
+    assert diff.regions == () and diff.residual_note
+
+
+def test_spread_out_difference_is_reported_with_its_coverage():
+    from tsumugin.selection.diff import _regions
+
+    x = np.arange(5.0, 150.0, 0.05)
+    y = np.full(x.size, 100.0)
+    regions, covered = _regions(x, y, 1 / y, 1.1 * y, y)
+    assert regions and 0 < covered < 0.1
+    assert _regions(x, y, 1 / y, y, y) == ((), None)
+
+
+def test_engine_without_a_scale_floor_does_not_claim_a_phase_survived():
+    class NoFloor(SimulatedBackend):
+        scale_floor = None
+
+    y = _observed(_phase("A", 4.0))
+    good = _fit(y, [_phase("A", 4.0)])[0]
+    a = dataclasses.replace(good, phases=(*good.phases, _phase("B", 5.3, 0.0)))
+    rows = _diff(y, a, dataclasses.replace(a, id="hyp-0001"), backend=NoFloor()).to_dict()
+    vanished = {r["phase_ref"]: r["a"]["vanished"] for r in rows["phases"]["common"]}
+    assert vanished == {"A": None, "B": True}
 
 
 def test_failed_hypothesis_gets_no_winner_no_deltas():
@@ -195,11 +262,41 @@ def test_tool_carries_the_warnings_about_either_hypothesis():
     session = _submitted(
         _observed(_phase("A", 4.0)), [("A", 4.0)], [("A", 4.0), ("Z", 7.77)], [("B", 4.4)]
     )
+    # 他の仮説だけの警告は除き、全体への注意 (仮の構造、背景の多さ) は落とさない
     notes = ("hyp-0001 が怪しい", "hyp-0002 が怪しい", "全体の注意")
     session = dataclasses.replace(
         session, search_result=dataclasses.replace(session.search_result, warnings=notes)
     )
-    assert diff_tool(session, "hyp-0000", "hyp-0001")["warnings"] == [notes[0]]
+    assert diff_tool(session, "hyp-0000", "hyp-0001")["warnings"] == [notes[0], notes[2]]
+
+
+def test_tool_reports_the_cif_angles_topas_used():
+    """TOPAS は CIF の角度で計算し、渡された角度 (既定 90) のまま相を返す。"""
+    from pathlib import Path
+
+    from tsumugin.autorietveld.cell_refine import _cif_cell
+
+    cif = next(
+        str(p) for p in sorted(Path("docs/benchmark/testdata").rglob("*.cif"))
+        if any(abs(float(v) - 90) > 1 for v in tuple(_cif_cell(str(p)))[3:])
+    )
+    session = _submitted(_observed(_phase("A", 4.0)), [("A", 4.0)], [("B", 4.4)])
+    result = session.search_result
+    hyps = {
+        k: dataclasses.replace(h, phases=(h.phases[0].with_updates(structure_ref=cif),))
+        for k, h in result.hypotheses.items()
+    }
+
+    class Topas(SimulatedBackend):
+        name = "topas"
+
+    session = dataclasses.replace(
+        session, backend=Topas(), search_result=dataclasses.replace(result, hypotheses=hyps)
+    )
+    cell = diff_tool(session, "hyp-0000", "hyp-0001")["phases"]["only_in_a"][0]["lattice"]
+    assert [cell[k] for k in ("alpha", "beta", "gamma")] == [
+        float(v) for v in tuple(_cif_cell(cif))[3:]
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -221,3 +318,15 @@ def test_gsas_residual_reproduces_the_refinement(terms):
     assert diff.residual_note is None and diff.regions
     assert all(r.chi2_a > r.chi2_b for r in diff.regions[:3])
     assert diff.regions[0].net_a > 0.05
+
+
+@pytest.mark.gsas
+@pytest.mark.skipif(not gsasii_available(), reason="GSAS-II 未導入")
+def test_gsas_same_fit_from_another_start_is_one_basin():
+    backend = GSASIIBackend()
+    y = backend.simulate([_phase("A", 4.0)], GRID)
+    y = y * (5000.0 / y.max()) + 1.0
+    x, z = _fit(y, [_phase("A", 4.0)], [_phase("A", 4.0, 20.0)], terms=0, backend=backend)
+    assert abs(x.phases[0].scale / z.phases[0].scale - 1) > 0.02  # 倍率はヒストグラムへ逃げている
+    diff = _diff(y, x, z, terms=0, backend=backend)
+    assert diff.same_basin is True and diff.residual_note is None

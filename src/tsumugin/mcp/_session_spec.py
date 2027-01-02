@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 import numpy as np
 
 from ..joint.model import JointHistogram
-from ..model import PhaseInstance
+from ..model import Hypothesis, PhaseInstance
 from ..reference.kalpha import KAlpha2
 from ..search.matcher import UnmatchedPeakReport, explained_by_kalpha2
 from ..search.peaks import looks_smoothed
@@ -33,6 +34,7 @@ __all__ = [
     "smoothed_note",
     "uncounted_note",
     "uneven_step_note",
+    "with_cif_angles",
 ]
 
 _LATTICE_KEYS = frozenset({"a", "b", "c", "alpha", "beta", "gamma"})
@@ -256,6 +258,25 @@ def _angles_overridden_by_cif(phase: PhaseInstance) -> bool:
     except Exception:  # CIF を読めないことはエンジンの側が報告する
         return False
     return any(abs(g - float(c)) > 0.01 for g, c in zip(given, tuple(cell)[3:]))
+
+
+def with_cif_angles(hypothesis: Hypothesis) -> Hypothesis:
+    """CIF の角度で計算したのに、渡された角度のまま返すエンジン (TOPAS) の相の角度を揃える。"""
+    from ..autorietveld.cell_refine import _cif_cell
+
+    phases = []
+    for phase in hypothesis.phases:
+        if phase.structure_ref is not None:
+            try:
+                alpha, beta, gamma = (float(v) for v in tuple(_cif_cell(phase.structure_ref))[3:])
+            except Exception:  # CIF を読めないことはエンジンの側が報告する
+                pass
+            else:
+                phase = phase.with_updates(
+                    lattice=replace(phase.lattice, alpha=alpha, beta=beta, gamma=gamma)
+                )
+        phases.append(phase)
+    return replace(hypothesis, phases=tuple(phases))
 
 
 def pattern_from_spec(

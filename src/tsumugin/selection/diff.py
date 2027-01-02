@@ -13,19 +13,25 @@ from dataclasses import dataclass
 import numpy as np
 
 from .._json import finite_or_none
-from ..backends.base import RefinementBackend, RefinementResult, default_weights, vanished_phases
+from ..backends.base import RefinementBackend, default_weights, vanished_phases
 from ..evidence.base import EvidenceBackend
 from ..evidence.ic import BICBackend
 from ..evidence.ranking import rank
-from ..model import Hypothesis, PhaseInstance, RefinementMetrics
-from ..multistart.basin import cluster_basins
+from ..model import Hypothesis, PhaseInstance
 
 __all__ = ["HypothesisDiff", "PhasePair", "ResidualRegion", "diff_hypotheses"]
 
 _HALF_WIDTH_DEG = 0.5  # 1 つの区間の半幅。実験室データの線 1 本と、格子のずれで割れた対が収まる
 _MAX_REGIONS = 8
-# 計算し直したパターンの Rwp が記録と食い違ってよい幅 (ポイント)。超えたら別のパターンを見ているので使わない
-_RWP_TOLERANCE = 0.5
+# 計算し直したパターンの当てはまりが記録と食い違ってよい幅。超えたら別のパターンを見ているので使わない。
+# 背景の高いデータでは Rwp の全体が 1 % に満たないので、χ² でも見る (雑音の水準より良い一致は求めない)
+_RWP_TOLERANCE = 0.5  # ポイント
+_CHI2_TOLERANCE = 0.05
+# 同じ解とみなす幅。格子 0.1 % のずれは線幅より小さい
+_SAME_LENGTH = 1e-3
+_SAME_ANGLE_DEG = 0.1
+_SAME_SCALE_RATIO = 0.02
+_SAME_RWP = 0.1
 _ANGLES = ("alpha", "beta", "gamma")
 
 
@@ -35,8 +41,9 @@ class PhasePair:
 
     a: PhaseInstance
     b: PhaseInstance
-    vanished_a: bool = False  # スケールが下限まで落ち、格子が意味を持たない
-    vanished_b: bool = False
+    # スケールが下限まで落ち、格子が意味を持たない。None はエンジンが下限を公開せず判定できない
+    vanished_a: bool | None = False
+    vanished_b: bool | None = False
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,7 @@ class ResidualRegion:
     two_theta: tuple[float, float]
     chi2_a: float
     chi2_b: float
+    difference: float  # 点ごとの χ² の差の絶対値の和。a と b が別の線を外していても打ち消し合わない
     # (観測 - 計算) の区間内の和を、観測と計算の大きい方の和で割った値。正は説明できていない強度が残り、
     # 負は観測に無い強度を計算している。分母が 0 以下なら None
     net_a: float | None
@@ -63,9 +71,10 @@ class HypothesisDiff:
     evidence_b: float | None
     close_competitor: bool | None  # 精密化に失敗した仮説があれば None
     common: tuple[PhasePair, ...]
-    only_a: tuple[tuple[PhaseInstance, bool], ...]  # (相, スケールが下限まで落ちたか)
-    only_b: tuple[tuple[PhaseInstance, bool], ...]
+    only_a: tuple[tuple[PhaseInstance, bool | None], ...]  # (相, スケールが下限まで落ちたか)
+    only_b: tuple[tuple[PhaseInstance, bool | None], ...]
     regions: tuple[ResidualRegion, ...]
+    covered: float | None  # 2 仮説の χ² の差のうち regions が占める割合
     residual_note: str | None
     same_basin: bool | None
     basin_note: str | None
@@ -105,10 +114,12 @@ class HypothesisDiff:
                     {
                         "two_theta": [round(x, 4) for x in r.two_theta],
                         "chi2": _values(r.chi2_a, r.chi2_b),
+                        "difference": r.difference,
                         "net_unexplained": {"a": r.net_a, "b": r.net_b},
                     }
                     for r in self.regions
                 ],
+                "covered": self.covered,
                 "note": self.residual_note,
             },
             "basin": {
@@ -156,20 +167,21 @@ def diff_hypotheses(
         h.id: None if h.id in failed else finite_or_none(evidence.score(h.metrics).value)
         for h in (a, b)
     }
-    gone_a, gone_b = (set(vanished_phases(backend, h.phases)) for h in (a, b))
+    gone_a, gone_b = (_vanished(backend, h.phases) for h in (a, b))
     pairs, only_a, only_b = _match(a.phases, b.phases)
     common = tuple(
-        PhasePair(a.phases[i], b.phases[j], vanished_a=i in gone_a, vanished_b=j in gone_b)
+        PhasePair(a.phases[i], b.phases[j], vanished_a=gone_a[i], vanished_b=gone_b[j])
         for i, j in pairs
     )
 
     regions: tuple[ResidualRegion, ...] = ()
+    covered: float | None = None
     if failed:
         residual_note: str | None = f"精密化に失敗した仮説 {list(failed)} があるため、残差を比べていません。"
     elif two_theta is None or intensity is None:
         residual_note = "観測パターンが無いため、残差を比べていません。"
     else:
-        regions, residual_note = _residual(a, b, backend, two_theta, intensity, background_terms)
+        regions, covered, residual_note = _residual(a, b, backend, two_theta, intensity, background_terms)
 
     same_basin, basin_note = _basin(a, b, common, comparable=not (failed or only_a or only_b))
     return HypothesisDiff(
@@ -180,9 +192,10 @@ def diff_hypotheses(
         evidence_b=scores[b.id],
         close_competitor=None if failed else rank((a, b), evidence)[1].close_competitor,
         common=common,
-        only_a=tuple((a.phases[i], i in gone_a) for i in only_a),
-        only_b=tuple((b.phases[j], j in gone_b) for j in only_b),
+        only_a=tuple((a.phases[i], gone_a[i]) for i in only_a),
+        only_b=tuple((b.phases[j], gone_b[j]) for j in only_b),
         regions=regions,
+        covered=covered,
         residual_note=residual_note,
         same_basin=same_basin,
         basin_note=basin_note,
@@ -193,6 +206,14 @@ def diff_hypotheses(
 def _refined(h: Hypothesis) -> bool:
     m = h.metrics
     return m is not None and math.isfinite(m.chi2) and math.isfinite(m.rwp)
+
+
+def _vanished(
+    backend: RefinementBackend, phases: Sequence[PhaseInstance]
+) -> tuple[bool | None, ...]:
+    gone = vanished_phases(backend, phases)
+    unknown = None if getattr(backend, "scale_floor", None) is None else False
+    return tuple(True if i in gone or p.scale <= 0 else unknown for i, p in enumerate(phases))
 
 
 def _metric(h: Hypothesis, key: str) -> float | None:
@@ -209,7 +230,7 @@ def _multistart(h: Hypothesis) -> dict | None:
     return None if found is None else dict(found)
 
 
-def _phase_dict(phase: PhaseInstance, vanished: bool) -> dict:
+def _phase_dict(phase: PhaseInstance, vanished: bool | None) -> dict:
     cell = phase.lattice
     return {
         "phase_ref": phase.phase_ref,
@@ -230,54 +251,66 @@ def _lattice_delta(a: PhaseInstance, b: PhaseInstance) -> dict:
         **{f"{k}_pct": percent(getattr(a.lattice, k), getattr(b.lattice, k)) for k in ("a", "b", "c")},
         **{f"{k}_deg": finite_or_none(getattr(b.lattice, k) - getattr(a.lattice, k)) for k in _ANGLES},
         "volume_pct": percent(a.lattice.volume(), b.lattice.volume()),
-        "scale_pct": percent(a.scale, b.scale),
     }
+
+
+def _length_gap(a: PhaseInstance, b: PhaseInstance) -> float:
+    pairs = ((getattr(a.lattice, k), getattr(b.lattice, k)) for k in ("a", "b", "c"))
+    return max(abs(y - x) / x if x > 0 else math.inf for x, y in pairs)
 
 
 def _match(
     a: Sequence[PhaseInstance], b: Sequence[PhaseInstance]
 ) -> tuple[list[tuple[int, int]], list[int], list[int]]:
-    """``phase_ref`` の同じ相を 1 対 1 で対にする。同じ名前が複数あるときは、CIF の同じ相を先に選ぶ。"""
-    left = list(range(len(b)))
+    """``phase_ref`` の同じ相を 1 対 1 で対にする。
+
+    同じ名前が複数あるときは、CIF の同じもの、格子の近いものの順に選ぶ。
+    """
+    candidates = sorted(
+        (p.structure_ref != q.structure_ref, _length_gap(p, q), i, j)
+        for i, p in enumerate(a)
+        for j, q in enumerate(b)
+        if p.phase_ref == q.phase_ref
+    )
     pairs: dict[int, int] = {}
-    for same_structure in (True, False):
-        for i, phase in enumerate(a):
-            if i in pairs:
-                continue
-            for j in left:
-                if b[j].phase_ref == phase.phase_ref and (
-                    not same_structure or b[j].structure_ref == phase.structure_ref
-                ):
-                    pairs[i] = j
-                    left.remove(j)
-                    break
-    return sorted(pairs.items()), [i for i in range(len(a)) if i not in pairs], left
+    for _, _, i, j in candidates:
+        if i not in pairs and j not in pairs.values():
+            pairs[i] = j
+    return (
+        sorted(pairs.items()),
+        [i for i in range(len(a)) if i not in pairs],
+        [j for j in range(len(b)) if j not in pairs.values()],
+    )
 
 
 def _basin(
     a: Hypothesis, b: Hypothesis, common: tuple[PhasePair, ...], *, comparable: bool
 ) -> tuple[bool | None, str | None]:
-    """同じ相の組から始めた 2 つの解が、同じ解に落ちたか (``cluster_basins`` と同じ基準)。"""
+    """同じ相の組から始めた 2 つの解が、同じ解に落ちたか。
+
+    格子が近くても片方だけデータに合っていれば別の解なので、当てはまりも比べる。スケールは全体の倍率が
+    仮説の外 (GSAS-II のヒストグラムのスケール) へ逃げうるので、相どうしの比だけを見る。
+    """
     if not comparable or not common:
         return None, "相の組が違うか、精密化に失敗しているため、同じ解かどうかは比べられません。"
     if any(p.a.structure_ref != p.b.structure_ref for p in common):
         return None, "同じ名前の相の構造 (CIF) が違うため、同じ解かどうかは比べられません。"
     if any(p.vanished_a or p.vanished_b for p in common):
         return None, "スケールが 0 まで下がった相があるため、同じ解かどうかは比べられません。"
-
-    def result(phases: tuple[PhaseInstance, ...], m: RefinementMetrics) -> RefinementResult:
-        return RefinementResult(
-            phases=phases, chi2=m.chi2, rwp=m.rwp, n_obs=m.n_obs, n_params=m.n_params,
-            converged=True, n_cycles=0,
+    ratios = [p.b.scale / p.a.scale for p in common]
+    ma, mb = a.metrics, b.metrics
+    same = (
+        all(_length_gap(p.a, p.b) <= _SAME_LENGTH for p in common)
+        and all(
+            abs(getattr(p.b.lattice, k) - getattr(p.a.lattice, k)) <= _SAME_ANGLE_DEG
+            for p in common
+            for k in _ANGLES
         )
-
-    found = cluster_basins(
-        [
-            result(tuple(p.a for p in common), a.metrics),
-            result(tuple(p.b for p in common), b.metrics),
-        ]
+        and max(ratios) <= (1.0 + _SAME_SCALE_RATIO) * min(ratios)
+        and abs(mb.rwp - ma.rwp) <= _SAME_RWP
+        and abs(mb.chi2 - ma.chi2) <= max(10.0, 0.01 * min(ma.chi2, mb.chi2))
     )
-    return len(found) == 1, None
+    return same, None
 
 
 def _residual(
@@ -287,7 +320,7 @@ def _residual(
     two_theta: np.ndarray,
     intensity: np.ndarray,
     background_terms: int,
-) -> tuple[tuple[ResidualRegion, ...], str | None]:
+) -> tuple[tuple[ResidualRegion, ...], float | None, str | None]:
     x = np.asarray(two_theta, dtype=float)
     y = np.asarray(intensity, dtype=float)
     weights = default_weights(y)
@@ -296,14 +329,20 @@ def _residual(
         try:
             calc, rwp = _recalculated(h, backend, x, y, weights, background_terms)
         except Exception as exc:  # エンジンごとに例外の型が違う。他の項目の比較は捨てない
-            return (), f"{h.id} の計算パターンを得られず、残差を比べていません ({type(exc).__name__}: {exc})。"
-        if not abs(rwp - h.metrics.rwp) <= _RWP_TOLERANCE:
-            return (), (
-                f"{h.id} の計算パターンを作り直すと Rwp が {rwp:.2f} % になり、精密化の {h.metrics.rwp:.2f} %"
+            return (), None, f"{h.id} の計算パターンを得られず、残差を比べていません ({type(exc).__name__}: {exc})。"
+        if not _reproduced(rwp, h, weights, y):
+            return (), None, (
+                f"{h.id} の計算パターンを作り直すと Rwp が {rwp:.3g} % になり、精密化の {h.metrics.rwp:.3g} %"
                 " と合わないため、残差を比べていません。"
             )
         calculated.append(calc)
-    return _regions(x, y, weights, *calculated), None
+    return (*_regions(x, y, weights, *calculated), None)
+
+
+def _reproduced(rwp: float, h: Hypothesis, weights: np.ndarray, y: np.ndarray) -> bool:
+    chi2 = (rwp / 100.0) ** 2 * float(np.sum(weights * y**2))
+    allowed = _CHI2_TOLERANCE * max(h.metrics.chi2, float(y.size))
+    return abs(rwp - h.metrics.rwp) <= _RWP_TOLERANCE and abs(chi2 - h.metrics.chi2) <= allowed
 
 
 def _recalculated(
@@ -335,7 +374,7 @@ def _recalculated(
     pattern = np.asarray(backend.simulate(h.phases, x), dtype=float)
     calc = pattern + solve(basis, y - pattern)
     found = rwp(calc)
-    if abs(found - h.metrics.rwp) <= _RWP_TOLERANCE:
+    if _reproduced(found, h, weights, y):
         return calc, found
     # 背景を合わせない GSAS-II の精密化は、ヒストグラムのスケールも動かす。その値は仮説に残らないので、
     # 全体のスケールを合わせ直す。エンジンが足す定数の背景は、スケールを 2 倍にした計算との差で分ける
@@ -343,22 +382,28 @@ def _recalculated(
     peaks = np.asarray(backend.simulate(doubled, x), dtype=float) - pattern
     fixed = pattern - peaks
     rescaled = fixed + solve(np.column_stack([peaks, basis]), y - fixed)
-    return (rescaled, rwp(rescaled)) if abs(rwp(rescaled) - h.metrics.rwp) <= _RWP_TOLERANCE else (calc, found)
+    again = rwp(rescaled)
+    return (rescaled, again) if _reproduced(again, h, weights, y) else (calc, found)
 
 
 def _regions(
     x: np.ndarray, y: np.ndarray, weights: np.ndarray, calc_a: np.ndarray, calc_b: np.ndarray
-) -> tuple[ResidualRegion, ...]:
-    """χ² の差が最も大きい点から順に、重ならない区間を取る。χ² の差の大きい順に返す。"""
+) -> tuple[tuple[ResidualRegion, ...], float | None]:
+    """χ² の差が最も大きい点から順に取った、重ならない区間 (差の大きい順) と、それらが占める差の割合。
+
+    差が広い範囲に散らばっていると、どの区間も小さい。区間の一覧だけでは「差が無い」と区別できないので、
+    割合も返す。2 仮説の計算が丸めの差しか無いときは空と None。
+    """
     chi_a, chi_b = weights * (y - calc_a) ** 2, weights * (y - calc_b) ** 2
-    left = np.abs(chi_b - chi_a)
-    # 丸めの差だけの 2 仮説に区間を作らない
-    floor = max(0.01 * float(left.sum()), 1e-9 * float(np.sum(weights * y**2)))
+    gap = np.abs(chi_b - chi_a)
+    total = float(gap.sum())
+    if total <= 1e-9 * float(np.sum(weights * y**2)):
+        return (), None
     free = np.ones(x.size, dtype=bool)
     found: list[ResidualRegion] = []
     for _ in range(4 * _MAX_REGIONS):
-        center = int(np.argmax(np.where(free, left, -1.0)))
-        if not free[center] or not left[center] > 0:
+        center = int(np.argmax(np.where(free, gap, -1.0)))
+        if not free[center] or not gap[center] > 0:
             break
         lo = hi = center
         while lo > 0 and free[lo - 1] and x[center] - x[lo - 1] <= _HALF_WIDTH_DEG:
@@ -367,12 +412,20 @@ def _regions(
             hi += 1
         part = slice(lo, hi + 1)
         free[part] = False
-        sum_a, sum_b = float(chi_a[part].sum()), float(chi_b[part].sum())
-        if abs(sum_b - sum_a) <= floor:
-            continue
         seen, got_a, got_b = (float(v[part].sum()) for v in (y, calc_a, calc_b))
         size = max(seen, got_a, got_b)
         net_a, net_b = (((seen - got) / size) if size > 0 else None for got in (got_a, got_b))
-        found.append(ResidualRegion((float(x[lo]), float(x[hi])), sum_a, sum_b, net_a, net_b))
-    found.sort(key=lambda r: (-abs(r.chi2_b - r.chi2_a), r.two_theta))
-    return tuple(found[:_MAX_REGIONS])
+        found.append(
+            ResidualRegion(
+                two_theta=(float(x[lo]), float(x[hi])),
+                chi2_a=float(chi_a[part].sum()),
+                chi2_b=float(chi_b[part].sum()),
+                difference=float(gap[part].sum()),
+                net_a=net_a,
+                net_b=net_b,
+            )
+        )
+    found.sort(key=lambda r: (-r.difference, r.two_theta))
+    # 最大の区間に比べて無視できる区間は並べない (落とした分は割合に表れる)
+    kept = tuple(r for r in found[:_MAX_REGIONS] if r.difference >= 0.01 * found[0].difference)
+    return kept, sum(r.difference for r in kept) / total

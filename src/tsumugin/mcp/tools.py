@@ -52,6 +52,7 @@ from ._session_spec import (
     smoothed_note,
     uncounted_note,
     uneven_step_note,
+    with_cif_angles,
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
 from ..selection.diff import diff_hypotheses as _diff_hypotheses
@@ -637,8 +638,8 @@ def diff_hypotheses(session: AnalysisSession, hypothesis_a: str, hypothesis_b: s
     :returns: ``fit`` (rwp / gof / chi2 / n_params / n_obs の a・b・delta)、``evidence`` (``better`` は良い方の
       id、``close_competitor``)、``phases`` (``common`` は格子と差、``only_in_a`` / ``only_in_b``)、
       ``residual.regions`` (当てはまりの差が大きい 2θ の区間。``net_unexplained`` が正なら説明できていない
-      強度が残り、負なら観測に無い強度を計算している)、``basin``、``warnings`` (投入時の警告のうち、どちらかの
-      仮説についてのもの)。残差・basin を調べられなかったときは ``note`` に理由。
+      強度が残り、負なら観測に無い強度を計算している) と ``residual.covered`` (差の全体に占める割合)、
+      ``basin``、``warnings`` (投入時の警告のうち、他の仮説だけについてのものを除く)。残差・basin を調べられなかったときは ``note`` に理由。
       無い id や同じ id は ``{"error", "error_type"}``
     """
     result = session.search_result
@@ -657,10 +658,13 @@ def diff_hypotheses(session: AnalysisSession, hypothesis_a: str, hypothesis_b: s
         }
     if hypothesis_a == hypothesis_b:
         return {"error": f"同じ仮説 {hypothesis_a} どうしは比べられません", "error_type": "ValueError"}
-    # TOPAS は指定が無くても定数の背景を常に合わせる
-    always = 1 if getattr(session.backend, "name", "") == "topas" else 0
+    pair = [result.hypotheses[hid] for hid in ids]
+    always = 0
+    if getattr(session.backend, "name", "") == "topas":
+        always = 1  # 指定が無くても定数の背景を常に合わせる
+        pair = [with_cif_angles(h) for h in pair]
     response = _diff_hypotheses(
-        *(result.hypotheses[hid] for hid in ids),
+        *pair,
         backend=session.backend,
         two_theta=session.two_theta,
         intensity=session.intensity,
@@ -668,7 +672,11 @@ def diff_hypotheses(session: AnalysisSession, hypothesis_a: str, hypothesis_b: s
         evidence=session.evidence,
         failed_ids=[hid for hid in ids if _failed(hid, result, session.verification)],
     ).to_dict()
-    response["warnings"] = [w for w in result.warnings if any(hid in w for hid in ids)]
+    response["warnings"] = [
+        w
+        for w in result.warnings
+        if any(hid in w for hid in ids) or not any(hid in w for hid in result.hypotheses)
+    ]
     if session.verification is not None:
         response["warnings"].append(
             "joint 検証の結果ではなく、主パターンだけの精密化を比べています。"
