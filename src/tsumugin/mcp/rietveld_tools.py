@@ -158,6 +158,8 @@ def _result_to_dict(result: AutoRietveldResult, inp: AnalysisInput) -> dict[str,
         #   ③ が 2 つの値を**同じ列**として比較しないための分離。
         "final_rwp": finite_or_none(result.final_rwp),
         "final_gof": finite_or_none(result.final_gof),
+        # 除外窓の外だけで測り直した Rwp (#192)。null = 補正が要らない (除外窓なし・TOPAS)。
+        "rwp_included": finite_or_none(result.rwp_included),
         # 拘束を χ² に入れたときだけ非 None (None = penalty なし = final_rwp と同義)。
         #   ここを落とすと ③ から見て「拘束がどれだけ引いているか」が結果に一切現れない。
         "final_rwp_penalized": finite_or_none(result.final_rwp_penalized),

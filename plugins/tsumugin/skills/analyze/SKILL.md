@@ -450,7 +450,8 @@ spec の `backend` キー**で選ぶ (`insitu` skill の「どのエンジンで
      多相なら複数相)。`accepted[]` の各相の CIF/formula を `PhaseSpec` に配線して精密化へ進む
      (提案のみ・採否は ③)。外部形式の生データは手順 0 で `convert_pattern` して渡す。
 2. **`auto_rietveld` を呼ぶ**。返る `specs` ハンドルを保持する。
-3. **結果を読む**: `final_rwp`/`final_gof`、`validity.passed` と項目別 `checks`、`stages[*].reverted`。
+3. **結果を読む**: `final_rwp`/`final_gof` (`excluded_regions` を使った GSAS の fit では `final_rwp` が小さく出るので、
+   **`rwp_included`** = 残した点だけの Rwp を使う, #192)、`validity.passed` と項目別 `checks`、`stages[*].reverted`。
    目標に届いていれば **3′ の収束確認へ進む** (Rwp が良いことは収束したことではない)。
    ⚠ **`validity.passed` は原子間距離を見ていない** — 見るのは格子の参照からのずれ・Uiso・占有率・
    相分率の和・収束だけ。座標を解放した構造が C–N が 1 Å を切るような**化学的にあり得ない結合**に

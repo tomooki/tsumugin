@@ -155,6 +155,7 @@ def _refine_anchor(
         refined_cells=cells, rwp=float(res.final_rwp), gof=float(res.final_gof),
         phase_fractions=fracs, confidence=float(confidence), validity_passed=res.validity.passed,
         validity_failures=_validity_failures_of(res),
+        rwp_included=getattr(res, "rwp_included", None),
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res), fallback=fallback,
         phase_n_params=dict(getattr(res, "phase_n_params", {})),
         phase_n_clamped=dict(getattr(res, "phase_n_clamped", {})),
