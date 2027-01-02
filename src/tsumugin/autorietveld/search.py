@@ -1094,9 +1094,12 @@ def _template_candidate(
 
         # 【pass 2 と同じ受理規則で回す (セルフレビュー H2)】: pass 1 は「pass 2 と同じ段 0–4」を回して判断を
         #   決める (REQ-FTJ-1B-301)。受理規則 (収束判定) が違うと、pass 1 で受理された段 1 が pass 2 で
-        #   棄却され、格子の再試行が要るかの判断が別の軌跡の上で下されたことになる。
+        #   棄却され、格子の再試行が要るかの判断が別の軌跡の上で下されたことになる。呼び手の実行設定も
+        #   pass 2 と同じく重ねる (#191)。
         kwargs = dict(run_kwargs)
-        kwargs["stability"] = _TEMPLATE_STABILITY
+        kwargs["stability"] = merge_stability(
+            run_kwargs.get("stability"), _TEMPLATE_STABILITY  # type: ignore[arg-type]
+        )
         kwargs["blas_threads"] = 1
         with gpx_context(group.child(role="template_pass1", label=trial)):  # type: ignore[attr-defined]
             return run_auto_rietveld(

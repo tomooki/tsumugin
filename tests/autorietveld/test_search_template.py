@@ -290,3 +290,24 @@ def test_a_compile_side_flag_error_is_a_template_failure_not_a_user_error(monkey
     out, _, cands = _search()
     assert [c.name for c in cands.seen] == ["default"]
     assert any("コンパイル" in w for w in out.warnings)
+
+
+def test_pass1_and_pass2_of_the_template_run_under_the_same_settings(monkeypatch):
+    """#191: pass 1 は pass 2 と同じ受理規則で判断を決める。呼び手の拘束も両方に効かせる。"""
+    from tsumugin.autorietveld import engine
+    from tsumugin.autorietveld.model import StabilityOptions
+
+    seen = []
+
+    def fake_run(hists, phases, *, recipe, stability, **_kw):
+        seen.append(stability)
+        return _result(recipe, phases)
+
+    monkeypatch.setattr(engine, "run_auto_rietveld", fake_run)
+    out = run_recipe_search(
+        [_hist()], [A, B], names=("template",), save_gpx=False,
+        stability=StabilityOptions(bound_cell=0.01),
+    )
+    assert out.selected.candidate.name == "template" and len(seen) >= 3  # pass 1 の試行 + pass 2
+    assert set(seen) == {out.selected.candidate.stability}
+    assert seen[0].bound_cell == 0.01 and seen[0].require_convergence and seen[0].extra_cycles == 2
