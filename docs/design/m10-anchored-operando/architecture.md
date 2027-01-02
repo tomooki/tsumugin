@@ -113,13 +113,16 @@ k* = argmin_k total_bic(k)            # k ∈ [L, R-1]
 - **相ごとの admissibility** (#290, `admissibility.py`, `AnchorConfig.admissibility`, **既定 OFF**): ON のとき
   bic の比較の**前に**各候補フレームを、結晶子サイズ ≥ `min_crystallite_size_nm` (5 nm; 全相)・格子長が
   軸ごとに区間を挟むアンカーの値の範囲 ±`max_cell_drift` (5%)・争点の相 (両アンカーに共通でない相) の
-  wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・(opt-in) `validity_passed` で検める。
+  wt > `min_weight_fraction` (1%) かつ > `significance_sigma`·esd (3σ)・原子の |Uiso| ≤ `max_abs_uiso`
+  (10 Å²; 発散だけを外す, #210)・(opt-in) `validity_passed` で検める。
   候補 k を (失敗の数, 非許容の数) の辞書式で絞ってから bic で比べる (結合ゲートの僅差帯もこの集合に限る)。
-  同一相集合区間は許容な方向を優先、片方向区間は印だけ。アンカーフレーム自身はサイズ (と validity) だけ。
+  同一相集合区間は許容な方向を優先、片方向区間は印だけ。アンカーフレーム自身はサイズと Uiso (と validity) だけ。
   採用経路に残った非許容フレームは `FrameRietveldResult.inadmissible` (= 「収束せず」) と
   `CrossoverChoice.unconverged`、候補の理由は `CrossoverChoice.rejected` → ledger → ② `crossovers[].rejected`。
   「収束せず」は `cell_series`/`fraction_series` (転移推定の入力) から落ちる。観測量が無いものは判定しない。
-  fit (warm-start の連鎖) は変えない。OFF は旧挙動とビット同一。動機: BIC は残差を雑音と仮定するので、
+  fit (warm-start の連鎖) は変えない。OFF は経路の選定が旧挙動と同一で、
+  候補ごとに落ちた妥当性検査の記録 (ledger と ② の `validity_failures`) と、発散した側が勝ったときの警告だけが
+  増える (#210)。動機: BIC は残差を雑音と仮定するので、
   背景の合わせ残しを nm 級の幅広い相が吸うと罰則をいくら上げても勝つ (#210 の ΔBIC は罰の 2 桁上)。
 
 `assemble_path` が L..k を fwd から・k+1..R を bwd から連結し `FrameRietveldResult` 列を構成。crossover が

@@ -263,7 +263,8 @@ anchored_sequential(frames, phases,
   {"admissibility": true}` (既定 OFF) で比較の前に相ごとの admissibility (結晶子 ≥ 5 nm・格子が軸ごとに
   区間を挟むアンカーの値の範囲 ±5%・争点の相は > 1 wt% かつ > 3 esd; `min_weight_fraction` は **wt% 基準**
   で Scale ではない) を掛ける。`crossovers[].rejected` に不採用の理由、`frames[i].inadmissible` が非空の
-  フレームは**「収束せず」** — 相分率を結論に使わず相集合を見直す。
+  フレームは**「収束せず」** — 相分率を結論に使わず相集合を見直す。OFF でも、候補ごとに落ちた妥当性検査は
+  `crossovers[].validity_failures` に残り、Uiso の発散した側が選ばれたら `warnings` に出る (#210)。
 
 - **bic でも偽相が残るなら結合距離ゲートを足す** (FR-335)。bic は「相を増やせば残差が減る」ことは
   罰するが、**増えた相の構造が物理的に有り得るか**は見ない。転移域で新相のセルが崩壊したまま僅差で

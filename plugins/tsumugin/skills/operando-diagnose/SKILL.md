@@ -220,7 +220,8 @@ repair_frames(result, frames, phases,
 軸ごとに区間を挟むアンカーの値の範囲 ±5%・争点の相 (両アンカーに共通でない相) は > 1 wt% かつ > 3 esd
 (`min_weight_fraction` は **wt% 基準** — Scale 基準の `auto_freeze_minor_cells` とは座標系が違う)。
 `crossovers[].rejected` に不採用の理由、`frames[i].inadmissible` が非空のフレームは**「収束せず」** —
-相分率を結論に使わず、連続するブロックなら相集合/アンカーを見直す (J5/J6)。
+相分率を結論に使わず、連続するブロックなら相集合/アンカーを見直す (J5/J6)。OFF で回した系列でも、
+`crossovers[].validity_failures` の `adopted: true` の行と、`warnings` の「Uiso が発散した側」で同じ病理が分かる (#210)。
 
 > ⚠ これは実際に起きた: per-frame 3 相固定 fit が **Rwp 8% のまま**、計量の近い tetragonal に
 > 残留 monoclinic の強度を肩代わりさせ「tetra が増減する」非物理描像を生成した。当時 M10 は

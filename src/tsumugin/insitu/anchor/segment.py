@@ -13,7 +13,7 @@ from __future__ import annotations
 from ...autorietveld.model import PhaseSpec, coerce_cell_esd
 from ...autorietveld.stagepolicy import accepted_n_params
 from ...gpxstore import child_context, gpx_context
-from ..engine import _artifact_of, _atom_params_of, _exports_of
+from ..engine import _artifact_of, _atom_params_of, _exports_of, _validity_failures_of
 from .._warmstart import call_runner, seed_fractions
 from ..charge import alkali_fields
 from .admissibility import crystallite_sizes_nm
@@ -89,6 +89,7 @@ def _frame_result(
         rwp=float(res.final_rwp), gof=float(res.final_gof), refined_cells=cells,
         phase_fractions=fracs, phase_names=tuple(phase_names),
         validity_passed=res.validity.passed,
+        validity_failures=_validity_failures_of(res),
         refine_failed=not (float(res.final_rwp) < float("inf")),
         n_obs=int(getattr(res, "n_obs", 0)), n_params=accepted_n_params(res),
         phase_n_params=dict(getattr(res, "phase_n_params", {})),

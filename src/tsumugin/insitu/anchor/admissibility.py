@@ -16,7 +16,8 @@
 2. **格子長**が軸ごとに区間を挟むアンカーの値の範囲 ±``max_cell_drift`` に入る
 3. **区間の争点の相** (両アンカーに共通でない相) が有意: wt > ``min_weight_fraction`` かつ
    > ``significance_sigma``·esd (両アンカーが確定した微量相は落とさない)
-4. (opt-in) ``validity_passed``
+4. 原子の |Uiso| ≤ ``max_abs_uiso`` (全相; 発散だけを外す, #210)
+5. (opt-in) ``validity_passed``
 
 観測量が無いもの (サイズを返さない runner・重量分率の無い相・出発格子の無い相) は**判定しない**
 — 判定できないことを「違反」と読むと、健全な経路を偽陰性で落とす。admissibility は経路の
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from ..model import Cell, FrameRietveldResult
     from .model import Anchor, AnchorConfig
 
-__all__ = ["frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility"]
+__all__ = ["diverged_uiso", "frame_inadmissibility", "crystallite_sizes_nm", "pass_inadmissibility"]
 
 _LENGTHS = ("a", "b", "c")
 
@@ -77,6 +78,19 @@ def crystallite_sizes_nm(res: object, names: "Iterable[str] | None" = None) -> d
     return out
 
 
+def diverged_uiso(fr: "FrameRietveldResult", limit: float) -> tuple[str, ...]:
+    """Uiso が発散した相の理由 (相ごとに最も外れた原子 1 つ; #210)。``limit`` [Å²] が 0 なら空。"""
+    out: list[str] = []
+    for phase, atoms in fr.atom_uiso.items() if limit > 0 else ():
+        bad = {label: float(u) for label, u in atoms.items() if not abs(float(u)) <= limit}
+        if not bad:
+            continue
+        worst = max(bad, key=lambda k: math.inf if math.isnan(bad[k]) else abs(bad[k]))
+        more = f" (この相で {len(bad)} 原子)" if len(bad) > 1 else ""
+        out.append(f"uiso_diverged:{phase}.{worst}={bad[worst]:.3g}Å²{more}")
+    return tuple(out)
+
+
 def pass_inadmissibility(
     fr: "FrameRietveldResult", start: "Anchor", other: "Anchor | None", cfg: "AnchorConfig",
 ) -> tuple[str, ...]:
@@ -110,7 +124,7 @@ def frame_inadmissibility(
     """フレームが満たさない admissibility 条件を理由文字列の列で返す (空 = 許容)。
 
     理由の書式: ``size:<相>=…`` / ``cell_drift:<相>.<a|b|c>=…`` / ``insignificant:<相>=…`` /
-    ``validity_failed``。
+    ``uiso_diverged:<相>.<原子>=…`` / ``validity_failed``。
 
     :param fr: フレームの結果
     :param start_cells: パスの出発アンカーの精密化格子
@@ -118,7 +132,7 @@ def frame_inadmissibility(
     :param specs: 相名→PhaseSpec (``fixed_crystallite_size_nm`` を見る)
     :param other_cells: 区間の反対側のアンカーの精密化格子 (None = 無い)
     :param significance_phases: 有意性を検める相 (None = 全相)
-    :param anchor_frame: アンカーフレーム自身の判定 — サイズ (と opt-in の validity) だけ。格子は
+    :param anchor_frame: アンカーフレーム自身の判定 — サイズと Uiso (と opt-in の validity) だけ。格子は
         アンカー自身が基準、相集合はアンカーの確定の判断なので有意性も見ない
     """
     if not cfg.admissibility or fr.refine_failed:
@@ -166,7 +180,9 @@ def frame_inadmissibility(
                     f"insignificant:{name}={wt:.2%}wt<={cfg.significance_sigma:g}σ"
                     f" (σ={float(esd):.2%}wt)"
                 )
-    # 4. validity (opt-in, #210)
+    # 4. 発散した Uiso (#210)
+    reasons.extend(diverged_uiso(fr, cfg.max_abs_uiso))
+    # 5. validity (opt-in, #210)
     if cfg.require_frame_validity and not fr.validity_passed:
         reasons.append("validity_failed")
     return tuple(reasons)
