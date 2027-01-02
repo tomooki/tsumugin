@@ -97,6 +97,11 @@ def test_submitted_hypotheses_are_listed_compared_and_accepted():
     compared = call("compare_hypotheses", hypothesis_ids=ids)
     assert [c["id"] for c in compared["compared"]] == ids
 
+    diff = call("diff_hypotheses", hypothesis_a=ids[0], hypothesis_b=ids[1])
+    assert diff["evidence"]["better"] == ids[0]
+    assert diff["fit"]["rwp"]["a"] == submitted["ranked"][0]["rwp"]
+    assert diff["residual"]["note"] is None and diff["residual"]["regions"]
+
     accepted = call("accept_hypothesis", hypothesis_id=ids[0], by="agent")
     assert accepted["status"] == "accepted"
     assert call("revert", hypothesis_id=ids[0])["status"] == "superseded"

@@ -1,6 +1,6 @@
 ---
 name: hypothesis-search
-description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP ツール (submit_analysis / list_hypotheses / compare_hypotheses / propose_discriminating_measurements / accept_hypothesis / revert / export_gpx / list_review_queue / resolve_review_item) を駆動し、候補相集合から仮説を木探索・evidence (BIC) でランキングし、化学的妥当性 (chem_context) で非物理な相を降格し、僅差競合には判別測定 (OED) を情報利得順に提案し、エスカレーション有無を確認した上で最終選択を承認境界付きで確定して gpx に書き出す。降格は除外でなく確率補正であり、判別測定・最終採択・レビュー項目の解決はユーザー承認を挟む。
+description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP ツール (submit_analysis / list_hypotheses / compare_hypotheses / diff_hypotheses / propose_discriminating_measurements / accept_hypothesis / revert / export_gpx / list_review_queue / resolve_review_item) を駆動し、候補相集合から仮説を木探索・evidence (BIC) でランキングし、化学的妥当性 (chem_context) で非物理な相を降格し、僅差競合には判別測定 (OED) を情報利得順に提案し、エスカレーション有無を確認した上で最終選択を承認境界付きで確定して gpx に書き出す。降格は除外でなく確率補正であり、判別測定・最終採択・レビュー項目の解決はユーザー承認を挟む。
 ---
 
 # tsumugin: Agentic 多仮説 相同定・裁定 (③ 判断層)
@@ -19,6 +19,7 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 | `submit_analysis` | 探索+裁定 | 観測 (2θ/intensity) + 候補相集合 → 精密化 → evidence ランキング + `escalations` (以降のツールが使う結果を確立) |
 | `list_hypotheses` | 一覧 | session の探索結果 → ranked/unknown_phase_flag/未マッチ/はっきりしない山 |
 | `compare_hypotheses` | 裁定 (+化学降格) | hypothesis_ids (+ `chem_context`) → evidence/確率/close_competitor。`chem_context` で非物理相を**降格** |
+| `diff_hypotheses` | 2 仮説の違い | hypothesis_a + hypothesis_b → フィット・evidence・相・格子・残差 (2θ の区間)・basin の差 (再精密化しない) |
 | `propose_discriminating_measurements` | 測定計画 (OED) | (session) → 僅差競合を判別する測定を**情報利得順**に提案 (非破壊・提案のみ) |
 | `accept_hypothesis` | 最終選択 | hypothesis_id + by (agent/human) → 採択。応答の `escalations` も見る (Issue #125) |
 | `list_review_queue` | 確認事項の一覧 | (include_resolved) → 未解決 (既定) or 全件の ReviewItem 一覧 (投入時に自動で積まれる) |
@@ -97,6 +98,24 @@ description: 多仮説の相同定・裁定を進める (③ 判断層)。MCP �
 - **降格は除外ではない (Dara 教訓)**。低スコア相・仮説も `compared` に残り件数は不変。
   「化学的に不自然だから確率を下げる」だけで、候補から消しはしない。最終判断は evidence と化学の
   両方を見て ③ が下す。`chem_demotion_applied` で降格を配線したかを確認する。
+
+### 2b. 順位の理由を確かめる (`diff_hypotheses`)
+
+`diff_hypotheses(hypothesis_a, hypothesis_b)` で、2 つの仮説の何が違うかを見る。**採択の前に 1 位と 2 位を比べる**。
+相を 1 つ足した仮説が勝ったときと、僅差 (`close_competitor`) のときは必ず見て、違いをユーザーに示す。差はすべて b - a。
+
+- `residual.regions` は当てはまりの差が大きい 2θ の区間 (χ² の差の大きい順、最大 8 つ)。`net_unexplained` は
+  正なら説明できていない強度が残り、負なら観測に無い強度を計算している。**a と b の値を比べて読む** — 線幅を合わせて
+  いないので、正しい相でも 0 にはならない。足した相の線がある区間で改善していなければ、その相は別の誤差 (背景、線幅、
+  格子のずれ) を吸収しているだけかもしれない。
+- `phases.common` の `delta` は同じ名前の相の格子の差 (長さと体積は %、角度は度)。`sigma` が空の側は誤差を推定できて
+  おらず、格子が初期値のままのこともあるので、差を根拠にしない。`same_structure_ref` が false なら CIF が違う。
+  `vanished` の相の格子は意味を持たない (`delta` は null)。
+- `evidence.better` は良い方の id。`n_params` の差も見て、母数の少なさだけで勝っていないか確かめる。化学的妥当性の
+  降格は入っていない (手順 2 の結果と合わせて判断する)。
+- `basin.same_basin` が true なら、初期値が違っても同じ解に落ちている。別の仮説として数えない。`multistart_a` / `_b` が
+  null なのは、この経路では初期値を振った確認をしていないため。「大域最適を確かめた」とは言わない。
+- `residual.note` / `basin.note` に理由があるときは、その項目を調べられていない。「差が無い」と読まない。
 
 ### 3. 僅差なら判別測定を提案する (OED)
 

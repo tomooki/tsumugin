@@ -37,6 +37,7 @@ def test_skill_drives_the_m4_tools():
         "submit_analysis",
         "list_hypotheses",
         "compare_hypotheses",
+        "diff_hypotheses",
         "propose_discriminating_measurements",
         "accept_hypothesis",
         "revert",

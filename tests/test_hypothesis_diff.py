@@ -1,0 +1,223 @@
+"""2 仮説の差分 (FR-422 / Issue #125): ① ``diff_hypotheses`` と ② の到達。"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+
+import numpy as np
+import pytest
+
+from tsumugin.backends.gsasii import GSASIIBackend, gsasii_available
+from tsumugin.backends.simulated import SimulatedBackend
+from tsumugin.mcp.__main__ import build_session
+from tsumugin.mcp.tools import SESSION_TRANSITIONS, diff_hypotheses as diff_tool
+from tsumugin.model import LatticeParams, PhaseInstance
+from tsumugin.pipeline import analyze_single_pattern
+from tsumugin.selection import diff_hypotheses
+
+GRID = np.arange(20.0, 80.0, 0.05)
+
+
+def _phase(ref: str, a: float, scale: float = 1.0, **extra) -> PhaseInstance:
+    return PhaseInstance(ref, LatticeParams(a, a, a), scale=scale, **extra)
+
+
+def _observed(*phases: PhaseInstance, background: bool = True) -> np.ndarray:
+    y = SimulatedBackend().simulate([dataclasses.replace(p, scale=1000 * p.scale) for p in phases], GRID)
+    return y + (50 + 0.5 * GRID if background else 0.0)
+
+
+def _fit(y: np.ndarray, *sets, terms: int = 6, backend=None):
+    backend = backend or SimulatedBackend()
+    found = analyze_single_pattern(GRID, y, sets, backend=backend, background_terms=terms)
+    hyps = {r.hypothesis.id: r.hypothesis for r in found.ranked}
+    return [hyps[k] for k in sorted(hyps)]
+
+
+def _diff(y, a, b, *, terms: int = 6, backend=None, **extra):
+    return diff_hypotheses(
+        a, b, backend=backend or SimulatedBackend(), two_theta=GRID, intensity=y,
+        background_terms=terms, **extra,
+    )
+
+
+def _center(a: float, s: int) -> float:
+    return 2 * np.degrees(np.arcsin(1.5406 * np.sqrt(s) / (2 * a)))
+
+
+def test_missing_phase_shows_up_where_its_peaks_are():
+    y = _observed(_phase("A", 4.0), _phase("B", 5.3, 0.3))
+    one, two = _fit(y, [_phase("A", 4.0)], [_phase("B", 5.3), _phase("A", 4.0)])
+    diff = _diff(y, one, two)
+    out = diff.to_dict()
+
+    assert [p["phase_ref"] for p in out["phases"]["common"]] == ["A"]
+    assert out["phases"]["only_in_a"] == []
+    assert [p["phase_ref"] for p in out["phases"]["only_in_b"]] == ["B"]
+    assert out["fit"]["rwp"]["delta"] == pytest.approx(two.metrics.rwp - one.metrics.rwp)
+    assert out["fit"]["rwp"]["delta"] < 0 and out["evidence"]["delta"] < 0
+    assert out["evidence"]["better"] == two.id
+    assert out["evidence"]["close_competitor"] is False
+
+    assert out["residual"]["note"] is None and diff.regions
+    lines = [_center(5.3, s) for s in (1, 2, 3, 4, 5, 6)]
+    for region in diff.regions:
+        lo, hi = region.two_theta
+        assert any(lo <= x <= hi for x in lines)
+        assert region.chi2_a > region.chi2_b
+        # 相の足りない a には、説明できていない強度が残る
+        assert region.net_a > 0.1 and abs(region.net_b) < 0.01
+    gaps = [abs(r.chi2_b - r.chi2_a) for r in diff.regions]
+    assert gaps == sorted(gaps, reverse=True)
+    # 相の組が違うので、同じ解かどうかは答えない
+    assert out["basin"]["same_basin"] is None and out["basin"]["note"]
+    json.dumps(out, allow_nan=False)
+
+
+def test_lattice_differences_are_b_minus_a_with_their_errors():
+    y = _observed(_phase("A", 4.0))
+    good = _fit(y, [_phase("A", 4.0)])[0]
+    moved = dataclasses.replace(good, id="hyp-0009", phases=(_phase("A", 4.04, 900.0),))
+    row = _diff(y, good, moved).to_dict()["phases"]["common"][0]
+    assert row["delta"]["a_pct"] == pytest.approx(1.0, abs=1e-3)
+    assert row["delta"]["volume_pct"] == pytest.approx(3.03, abs=0.01)
+    assert row["delta"]["alpha_deg"] == 0
+    assert row["a"]["sigma"]["a"] > 0 and row["b"]["sigma"] == {}
+
+
+def test_pattern_that_does_not_reproduce_the_recorded_rwp_is_not_compared():
+    y = _observed(_phase("A", 4.0))
+    good, other = _fit(y, [_phase("A", 4.0)], [_phase("B", 4.4)])
+    stale = dataclasses.replace(good, phases=(_phase("A", 4.04, 1000.0),))
+    diff = _diff(y, stale, other)
+    assert diff.regions == () and "Rwp" in diff.residual_note and good.id in diff.residual_note
+
+
+def test_solutions_that_met_are_one_basin_and_leave_no_region():
+    y = _observed(_phase("A", 4.0), _phase("B", 5.3))
+    # 相の順序が違っても名前で対にする
+    x, z = _fit(y, [_phase("A", 4.0), _phase("B", 5.31)], [_phase("B", 5.3), _phase("A", 4.005)])
+    diff = _diff(y, x, z)
+    assert diff.same_basin is True and diff.regions == ()
+    far = dataclasses.replace(z, phases=(z.phases[0], _phase("A", 4.2, z.phases[1].scale)))
+    assert _diff(y, x, far).same_basin is False
+    other_cif = dataclasses.replace(z, phases=(z.phases[0], z.phases[1].with_updates(structure_ref="x.cif")))
+    diff = _diff(y, x, other_cif)
+    assert diff.same_basin is None and "CIF" in diff.basin_note
+
+
+def test_repeated_names_are_paired_by_structure_first():
+    y = _observed(_phase("A", 4.0))
+    good = _fit(y, [_phase("A", 4.0)])[0]
+    p1, p2 = _phase("A", 4.0, structure_ref="1.cif"), _phase("A", 4.1, structure_ref="2.cif")
+    a = dataclasses.replace(good, phases=(p1, p2))
+    b = dataclasses.replace(good, id="hyp-0001", phases=(p2,))
+    diff = _diff(y, a, b)
+    assert [(p.a.structure_ref, p.b.structure_ref) for p in diff.common] == [("2.cif", "2.cif")]
+    assert [p.structure_ref for p, _ in diff.only_a] == ["1.cif"]
+
+
+def test_failed_hypothesis_gets_no_winner_no_deltas():
+    y = _observed(_phase("A", 4.0))
+    good, bad = _fit(y, [_phase("A", 4.0)], [_phase("A", 4.1)])
+    inf = float("inf")
+    bad = dataclasses.replace(
+        bad, metrics=dataclasses.replace(bad.metrics, chi2=inf, rwp=inf, gof=inf)
+    )
+    for diff in (_diff(y, good, bad), _diff(y, good, good.__class__(
+        "hyp-0001", good.phases, metrics=good.metrics), failed_ids=["hyp-0001"])):
+        out = diff.to_dict()
+        assert out["failed_ids"] == ["hyp-0001"]
+        assert out["evidence"]["better"] is None and out["evidence"]["close_competitor"] is None
+        assert out["fit"]["rwp"]["delta"] is None
+        assert out["phases"]["common"][0]["delta"] is None
+        assert out["residual"]["regions"] == [] and out["residual"]["note"]
+        assert out["basin"]["same_basin"] is None
+        json.dumps(out, allow_nan=False)
+
+
+def test_vanished_phase_gives_no_lattice_difference():
+    y = _observed(_phase("A", 4.0))
+    good = _fit(y, [_phase("A", 4.0)])[0]
+    gone = _phase("B", 5.3, SimulatedBackend.scale_floor)
+    a = dataclasses.replace(good, phases=(*good.phases, gone))
+    b = dataclasses.replace(a, id="hyp-0001")
+    diff = _diff(y, a, b)
+    rows = {r["phase_ref"]: r for r in diff.to_dict()["phases"]["common"]}
+    assert rows["B"]["a"]["vanished"] and rows["B"]["delta"] is None
+    assert rows["A"]["delta"] is not None
+    assert diff.same_basin is None
+
+
+def test_engine_that_cannot_simulate_keeps_the_rest():
+    class Broken(SimulatedBackend):
+        def simulate(self, phases, two_theta):
+            raise RuntimeError("計算できない")
+
+    y = _observed(_phase("A", 4.0))
+    a, b = _fit(y, [_phase("A", 4.0)], [_phase("B", 4.4)])
+    diff = _diff(y, a, b, backend=Broken())
+    assert diff.regions == () and "RuntimeError" in diff.residual_note
+    assert diff.evidence_a is not None
+
+
+# ---------------------------------------------------------------------------
+# ② の入口
+# ---------------------------------------------------------------------------
+
+
+def _submitted(y, *sets, **extra):
+    spec = [[{"phase_ref": r, "lattice": {"a": a, "b": a, "c": a}} for r, a in s] for s in sets]
+    return SESSION_TRANSITIONS["submit_analysis"](
+        build_session("simulated"), GRID.tolist(), y.tolist(), spec, **extra
+    )[1]
+
+
+@pytest.mark.parametrize("terms", [None, 0])
+def test_tool_uses_the_background_of_the_submission(terms):
+    y = _observed(_phase("A", 4.0), _phase("B", 5.3, 0.3), background=terms is None)
+    session = _submitted(y, [("A", 4.0)], [("A", 4.0), ("B", 5.3)], background_terms=terms)
+    out = diff_tool(session, "hyp-0000", "hyp-0001")
+    assert out["residual"]["note"] is None and out["residual"]["regions"]
+
+
+def test_tool_refuses_ids_it_cannot_compare():
+    assert diff_tool(build_session("simulated"), "x", "y")["error_type"] == "no_search_result"
+    session = _submitted(_observed(_phase("A", 4.0)), [("A", 4.0)], [("B", 4.4)])
+    out = diff_tool(session, "hyp-0000", "hyp-0007")
+    assert out["error_type"] == "unknown_hypothesis" and out["unknown_ids"] == ["hyp-0007"]
+    assert diff_tool(session, ["hyp-0000"], "hyp-0001")["error_type"] == "unknown_hypothesis"
+    assert diff_tool(session, "hyp-0000", "hyp-0000")["error_type"] == "ValueError"
+
+
+def test_tool_carries_the_warnings_about_either_hypothesis():
+    session = _submitted(
+        _observed(_phase("A", 4.0)), [("A", 4.0)], [("A", 4.0), ("Z", 7.77)], [("B", 4.4)]
+    )
+    notes = ("hyp-0001 が怪しい", "hyp-0002 が怪しい", "全体の注意")
+    session = dataclasses.replace(
+        session, search_result=dataclasses.replace(session.search_result, warnings=notes)
+    )
+    assert diff_tool(session, "hyp-0000", "hyp-0001")["warnings"] == [notes[0]]
+
+
+# ---------------------------------------------------------------------------
+# 実 GSAS-II: 計算し直したパターンが、精密化の Rwp を再現すること
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.gsas
+@pytest.mark.skipif(not gsasii_available(), reason="GSAS-II 未導入")
+@pytest.mark.parametrize("terms", [0, 6])
+def test_gsas_residual_reproduces_the_refinement(terms):
+    backend = GSASIIBackend()
+    truth = [_phase("A", 4.0, 1.0), _phase("B", 5.3, 0.5)]
+    y = backend.simulate(truth, GRID)
+    y = y * (5000.0 / y.max()) + (100 + GRID if terms else 30.0)
+    one, two = _fit(y, [_phase("A", 4.0)], [_phase("A", 4.0), _phase("B", 5.3)],
+                    terms=terms, backend=backend)
+    diff = _diff(y, one, two, terms=terms, backend=backend)
+    assert diff.residual_note is None and diff.regions
+    assert all(r.chi2_a > r.chi2_b for r in diff.regions[:3])
+    assert diff.regions[0].net_a > 0.05

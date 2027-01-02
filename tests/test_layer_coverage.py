@@ -352,7 +352,8 @@ PACKAGE_COVERAGE: dict[str, str] = {
     #   FR-403 の 4 条件 (all_high_r/unknown_phase/close_competitor/guard_escalated) は ③ から可視。
     "selection": (FOUNDATIONAL, "最終選択 + エスカレーション (M2)。accept/revert の裏方。"
                   "escalations は ② list_hypotheses/accept_hypothesis の応答・list_review_queue/"
-                  "resolve_review_item 経由で ③ から到達可能 (Issue #125 解決)"),
+                  "resolve_review_item 経由で ③ から到達可能 (Issue #125 解決)。2 仮説の差分 (FR-422) は "
+                  "② diff_hypotheses"),
     "sequential": (FOUNDATIONAL, "時系列基盤 (変化点/熱ベースライン, M2)。insitu/parametric が内包"),
     "export": (FOUNDATIONAL, "gpx 書き出し (FR-505)。export_gpx ツールの裏方"),
     "multistart": (FOUNDATIONAL, "マルチスタート大域最適確認 (FR-230)。autorietveld が内包・単独 ② 未露出は M-later"),

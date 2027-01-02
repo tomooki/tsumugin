@@ -54,6 +54,7 @@ from ._session_spec import (
     uneven_step_note,
 )
 from ..search.tree import HypothesisTreeSearch, SearchResult
+from ..selection.diff import diff_hypotheses as _diff_hypotheses
 from ..selection.engine import FinalSelectionEngine, detect_escalations
 from ..selection.review_queue import EscalationReason
 from ..sequential.trajectory import Trajectory
@@ -77,6 +78,7 @@ __all__ = [
     "AnalysisSession",
     "accept_hypothesis",
     "compare_hypotheses",
+    "diff_hypotheses",
     "export_gpx",
     "get_trajectory",
     "identify_pattern",
@@ -624,6 +626,54 @@ def compare_hypotheses(
             for rk in ranked
         ],
     }
+
+
+def diff_hypotheses(session: AnalysisSession, hypothesis_a: str, hypothesis_b: str) -> dict:
+    """2 仮説の差分 (フィット・evidence・相・格子・残差・basin) を返す。再精密化はしない。FR-422
+
+    差はすべて b - a。順位の理由を採択の前に確かめるためのもので、化学的妥当性の降格は含まない
+    (``compare_hypotheses`` の ``chem_context``)。
+
+    :returns: ``fit`` (rwp / gof / chi2 / n_params / n_obs の a・b・delta)、``evidence`` (``better`` は良い方の
+      id、``close_competitor``)、``phases`` (``common`` は格子と差、``only_in_a`` / ``only_in_b``)、
+      ``residual.regions`` (当てはまりの差が大きい 2θ の区間。``net_unexplained`` が正なら説明できていない
+      強度が残り、負なら観測に無い強度を計算している)、``basin``、``warnings`` (投入時の警告のうち、どちらかの
+      仮説についてのもの)。残差・basin を調べられなかったときは ``note`` に理由。
+      無い id や同じ id は ``{"error", "error_type"}``
+    """
+    result = session.search_result
+    if result is None:
+        return {
+            "error": "投入された解析がありません。先に submit_analysis を呼んでください",
+            "error_type": "no_search_result",
+        }
+    ids = (hypothesis_a, hypothesis_b)
+    unknown = [hid for hid in ids if not isinstance(hid, str) or hid not in result.hypotheses]
+    if unknown:
+        return {
+            "error": f"今回の投入に無い仮説 id です: {unknown} (有効な id は list_hypotheses)",
+            "error_type": "unknown_hypothesis",
+            "unknown_ids": unknown,
+        }
+    if hypothesis_a == hypothesis_b:
+        return {"error": f"同じ仮説 {hypothesis_a} どうしは比べられません", "error_type": "ValueError"}
+    # TOPAS は指定が無くても定数の背景を常に合わせる
+    always = 1 if getattr(session.backend, "name", "") == "topas" else 0
+    response = _diff_hypotheses(
+        *(result.hypotheses[hid] for hid in ids),
+        backend=session.backend,
+        two_theta=session.two_theta,
+        intensity=session.intensity,
+        background_terms=max(session.background_terms, always),
+        evidence=session.evidence,
+        failed_ids=[hid for hid in ids if _failed(hid, result, session.verification)],
+    ).to_dict()
+    response["warnings"] = [w for w in result.warnings if any(hid in w for hid in ids)]
+    if session.verification is not None:
+        response["warnings"].append(
+            "joint 検証の結果ではなく、主パターンだけの精密化を比べています。"
+        )
+    return response
 
 
 def accept_hypothesis(
@@ -1211,7 +1261,7 @@ def resolve_review_item(session: AnalysisSession, item_id: str, *, note: str = "
 
 # 【ツールレジストリ】: **総数の正は `tests/test_mcp_server.py` のカウント検査** (この内訳コメントは
 #   歴史を要約するだけで、数を数え直す規範ではない — Issue #127 で 24 のまま陳腐化していた教訓)。
-#   現在 36: session 系 12 (M4 8 + M6 相同定 2 + Review Queue 2 [#125]) + M11 identify_pattern +
+#   session 系 13 (M4 8 + M6 相同定 2 + Review Queue 2 + 仮説の差分 1 [#125]) + M11 identify_pattern +
 #   OED propose_discriminating_measurements (#104) + compare_structure_models + echem 2
 #   (align_echem #103 / alkali_budget FR-318) + interop 2 (#108) + M8 実構造 Rietveld 3 +
 #   M9 in situ 逐次 3 + M8-③ MEM 4 (mem_density/propose_structure_revisions/edit_cif/
@@ -1224,6 +1274,7 @@ MCP_TOOLS: Mapping[str, object] = {
     "submit_analysis": submit_analysis,
     "list_hypotheses": list_hypotheses,
     "compare_hypotheses": compare_hypotheses,
+    "diff_hypotheses": diff_hypotheses,
     "accept_hypothesis": accept_hypothesis,
     "revert": revert,
     "get_trajectory": get_trajectory,

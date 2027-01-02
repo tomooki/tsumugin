@@ -249,7 +249,8 @@ def test_create_mcp_server_wires_all_eight_tools():
     #     create_instrument_params/inspect_instrument_params/calibrate_instrument) → 43
     # +1: export_brml_frames (Bruker .brml の operando 系列をフレームへ書き出す, 設計 #281 T6) → 45
     # +1: measure_detection_limit (相選択の検出限界の陽性対照, #262 要望 3) → 46
-    assert len(MCP_TOOLS) == 46
+    # +1: diff_hypotheses (2 仮説の差分, FR-422 / Issue #125) → 47
+    assert len(MCP_TOOLS) == 47
 
 
 def _collect_tool_names(server: object) -> list[str]:

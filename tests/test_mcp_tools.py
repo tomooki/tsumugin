@@ -188,8 +188,10 @@ def test_eight_tools_registered_in_mcp_tools():
     #   + export_claims_csv 1 (fit-then-judge 1A: 出版状態の列付き CSV)
     #   + export_brml_frames 1 (Bruker .brml の operando 系列の書き出し, 設計 #281 T6)
     #   + measure_detection_limit 1 (相選択の検出限界の陽性対照, #262 要望 3)
-    #   = 46 ツール登録
+    #   + diff_hypotheses 1 (2 仮説の差分, FR-422)
+    #   = 47 ツール登録
     expected = {
+        "diff_hypotheses",
         "submit_analysis",
         "list_hypotheses",
         "compare_hypotheses",
